@@ -1,4 +1,4 @@
--- Skyprint 3.2, the auto-cloner for Plane Crazy.
+-- Skyprint 3.3, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,20 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 3.3 (settings, after the game's update 104)
+--   * Copy settings: a switch pressed too soon after its block's menu had opened never reached the game's server. The block showed it, but the
+--     plane then hung at "Waiting for the server to respond" until you joined again. It now waits as long as the game needs (measured). Of
+--     several numbers typed at the same moment the ones in the middle got lost as well; they go in one by one now.
+--   * Compress blocks squeeze one after another, some 55 a second. On a big plane most of the powered ones had their turn late and were read as
+--     not Powered. Now it counts when a block is told to squeeze, and its size is read once it has.
+--   * Reading a plane's settings missed every block behind a compress block that acts at spawn: since the update those have moved by the time the
+--     plane says it has loaded. The blocks' places are now taken the moment the plane comes in, so all of them are found.
+--   * When a player flew another plane after you had saved one of theirs, the other plane's values went into blocks of the saved build that stood
+--     in the same spots. Now a flight only goes to the build that it was, and the last few planes of a player are remembered, not just one.
+--   * A plane that was flying already when the script started: settings of parts that had moved are left out instead of landing on a wrong block.
+--   * Pasting settings is twice as fast (20 blocks a second), and the estimated time of a build is worked out from the speeds of 3.2.
+--   * When the game does hang at "Waiting for the server to respond", the script says what to do.
 --
 -- New in 3.2
 --   * Faster: the script aims at the next block while the last one is still on its way, and clicks as soon as it is certain where the
@@ -50,7 +64,7 @@ local env = getgenv and getgenv() or _G
 
 -- Names read from the live game, place 166986752.
 local GAME = {
-	PLACE_VERSION = 7629, -- the version the last full test ran on; the window says so when the game is newer
+	PLACE_VERSION = 7630, -- the version the last full test ran on; the window says so when the game is newer
 	BUILDS = "^P[Il]ayerAircraft$", -- workspace folder, one Model per player name
 	ZONES = "BuildingZones", -- workspace model, one Part per plot, with an ObjectValue "Owner" (Player)
 	TEMPLATES = "BlockModeIs", -- ReplicatedStorage folder, one Model per block type
@@ -513,12 +527,14 @@ function FIX.speedText()
 	return ("speed %d/%d"):format(S.level, S.cap)
 end
 
--- How long a build takes, worked out before it starts (a rough guess: once it runs, the card shows what it really takes).
--- Measured in the live game at speed 7: 0.26 s from one block to the next block of the same type, and about 3 s each time a new block
--- type has to be picked from the menu (the camera goes up to the next floor then too). There is one pick for every (floor, block type).
--- A pick (with the turns that come with it) takes about 1.2 s at a pace that watches: 210 blocks with 59 picks took 120 to 124 s, and the
--- first 765 blocks of a 788 block build 360 s.
-function FIX.paceSeconds(p) return 0.11 + p.hover + p.press + p.after + p.aim + p.poll end
+-- How long a build takes, worked out before it starts (once it runs, the card shows what it really takes).
+-- MEASURED in the game with 3.2 on builds of 62 to 783 blocks: at the speeds that watch for what happens a block takes 0.27 s (speeds 5 to 7) or
+-- 0.35 s (3 and 4), and each change of block type 0.8 s more: one for every (floor, block type). Speeds 1 and 2 are mostly their fixed waits, and a
+-- change of type takes them about 3 s. (783 blocks with 127 changes: 313 s worked out, 303 s in the game.)
+function FIX.paceSeconds(p)
+	if p.watch then return p.quick and 0.27 or 0.35 end
+	return 0.14 + 1.36 * (p.hover + p.press + p.after + p.aim + p.poll)
+end
 -- The pace a build of n blocks is made at: the number picked on the speed button, or what Auto climbs to for that size.
 function FIX.paceFor(n)
 	local S = FIX.speed
@@ -539,15 +555,14 @@ function FIX.picksOf(list)
 	end
 	return k
 end
--- Seconds for n blocks that need `picks` picks when everything goes well (15 % more for the odd block that is placed again).
+-- Seconds for n blocks that need `picks` picks when everything goes well.
 function FIX.estimate(n, picks)
 	local pace = FIX.paceFor(n)
-	return (n * FIX.paceSeconds(pace) + picks * (pace.watch and 1.2 or 3)) * 1.15
+	return n * FIX.paceSeconds(pace) + picks * (pace.watch and 0.8 or 3)
 end
--- A build that needs a lot of scaffold (every scaffold block is placed and taken out again, and switching between it and the real blocks
--- picks the block type again and again) or that has blocks the game refuses (they are tried again and again) takes much longer: a 62-block
--- build with 37 scaffold blocks and 4 refused blocks took 6 minutes where the estimate for a clean run was 70 seconds.
-FIX.ESTIMATE_WORST = 5
+-- A build with a lot of scaffold (every scaffold block is placed and taken out again), with many small floors, or with blocks the game refuses
+-- (they are tried again) takes longer than that.
+FIX.ESTIMATE_WORST = 2.5
 -- "about 1\u{2013}6 min", "about 10\u{2013}55 min", "about 1\u{2013}4 h", "about 40 min to 3 h": the range from `lo` to `hi` seconds, rounded the way people read it.
 function FIX.rangeText(lo, hi)
 	local a, b = math.max(1, lo / 60), hi / 60
@@ -2028,7 +2043,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "3.2"
+FIX.VERSION = "3.3"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -9657,12 +9672,13 @@ end)
 -- menu; a number is a TextBox (focus, text, enter); an on/off is a button that reacts to the mouse going down. The game then sends the
 -- change itself (UpdateValue, with its own security code), the same as when you do it by hand.
 FIX.SET = { WAIT = 30, AGAIN = 3, MATCH = 0.35, SWEEPS = 2, KEEP = 40,
-	WATCH = 600, EVERY = 5, TICK = 0.25, SPAWN_DONE = 2 } -- (a flying plane is looked at again every EVERY s for WATCH s, and a block the moment a key changes it)
--- (SPAWN_DONE: a compress block or an angle lock that acts within this many seconds of being first seen acted at spawn, that is Powered;
--- measured: about 0.6 s after the plane loaded. Later it was a key press.)
+	WATCH = 600, EVERY = 5, TICK = 0.25, BATCH = 1.5, SPAWN_DONE = 2, SAME = 0.5, SHELF = 5 } -- (a flying plane is looked at again every EVERY s for WATCH s, and a block the moment a key changes it; what comes in is put away every BATCH s)
+-- (SPAWN_DONE: a compress block or an angle lock that is told to act up to this many seconds after its plane has loaded is Powered; see
+-- FIX.setNote. Later it was a key press.)
 FIX.setsLive = FIX.setsLive or {} -- [player] = their plane, while it flies and is being watched
 FIX.SET_READ = {}
-FIX.book = FIX.book or {} -- [player] = { at = os.time(), list = { { name, at = Vector3 from their seat, set } } }
+FIX.book = FIX.book or {} -- [player] = { at = os.time(), list = { { name, at = Vector3 from their seat, set } } }: the plane they flew last
+FIX.shelf = FIX.shelf or {} -- [player] = the other planes they flew while you were here, newest first (kept in memory only)
 
 function FIX.setNum(v) return math.floor(v * 1000 + 0.5) / 1000 end
 function FIX.setChild(b, name, class)
@@ -9845,37 +9861,72 @@ end
 FIX.SET_READ.Wheel = FIX.setReadFriction("Wheel")
 FIX.SET_READ.FrictionBlock = FIX.setReadFriction("BlockStd")
 
--- Compress blocks and angle locks act once (squeeze, lock) and are then marked Done. Powered ones act at spawn (measured: about 0.6 s
--- after the plane loaded); the others when their key is pressed. Returns "waiting", "spawn", "key", or "done" (it had acted before it
--- was first seen, so when is not known).
+-- Compress blocks and angle locks act once (squeeze, lock). MEASURED (7629): the game marks a compress block Started when it is told to act, and
+-- compress blocks and angle locks Done when they have acted. All powered ones are told together, 0.6 s after the plane has loaded, but compress
+-- blocks then squeeze one after another, some 55 a second: the last of 222 was done 4 s after it had been told. So on a big plane it counts when a
+-- block was told, not when it acted. The others are told when their key is pressed.
+FIX.SET_ACTS = { CompressionBlock = "Distance", AngleLock = "Angle" } -- (and the setting that shows only once they have acted)
+FIX.SET_MARKS = { "Started", "Done" }
 FIX.setSeen = FIX.setSeen or setmetatable({}, { __mode = "k" })
-function FIX.setDoneHow(b)
-	local seen = FIX.setSeen[b]
-	if not seen then
-		seen = { t0 = os.clock(), was = b:GetAttribute("Done") == true }
-		FIX.setSeen[b] = seen
-		if not seen.was then
-			pcall(function()
-				local conn
-				conn = b:GetAttributeChangedSignal("Done"):Connect(function()
-					if seen.doneAt == nil then seen.doneAt = os.clock() end
-					if conn then conn:Disconnect() end
-				end)
-			end)
-		end
+function FIX.setTold(b)
+	for _, mark in ipairs(FIX.SET_MARKS) do
+		if b:GetAttribute(mark) == true then return true end
 	end
-	if b:GetAttribute("Done") ~= true then return "waiting" end
-	if seen.was then return "done" end
-	local at = seen.doneAt or os.clock()
-	return (at - seen.t0 <= FIX.SET.SPAWN_DONE) and "spawn" or "key"
+	return false
+end
+
+-- Notes when a block is told to act. `fresh`: its plane is just coming in, so it cannot have been told by a key yet, and its time counts from
+-- when the plane has loaded (FIX.setLoaded).
+function FIX.setNote(b, fresh)
+	local seen = FIX.setSeen[b]
+	if seen then return seen end
+	local now, told = os.clock(), FIX.setTold(b)
+	seen = { was = told and not fresh, at = told and now or nil, t0 = not fresh and now or nil }
+	FIX.setSeen[b] = seen
+	if not told then
+		pcall(function()
+			local conns = {}
+			for _, mark in ipairs(FIX.SET_MARKS) do
+				conns[#conns + 1] = b:GetAttributeChangedSignal(mark):Connect(function()
+					if seen.at == nil and FIX.setTold(b) then seen.at = os.clock() end
+					if seen.at ~= nil then
+						for _, c in ipairs(conns) do c:Disconnect() end
+					end
+				end)
+			end
+		end)
+	end
+	return seen
+end
+function FIX.setLoaded(plane)
+	local now = os.clock()
+	for _, b in ipairs(plane:GetChildren()) do
+		local seen = FIX.setSeen[b]
+		if seen and seen.t0 == nil then seen.t0 = now end
+	end
+end
+
+-- "spawn" (Powered), "key", "waiting" (not told, and the powered ones have been by now), or nil when it cannot be said: it had been told before
+-- it was first seen, or the powered ones have not been told yet either. (MEASURED: a plane that went back to its plot after 1.5 s had none told.)
+function FIX.setDoneHow(b)
+	local seen = FIX.setNote(b)
+	if seen.was then return nil end
+	local told = seen.at ~= nil or FIX.setTold(b)
+	local after = seen.t0 and (seen.at or os.clock()) - seen.t0 or 0
+	if told then return after <= FIX.SET.SPAWN_DONE and "spawn" or "key" end
+	return after > FIX.SET.SPAWN_DONE and "waiting" or nil
+end
+-- { Powered } as far as it is known, and whether what it did shows by now.
+function FIX.setReadAct(b)
+	local how = FIX.setDoneHow(b)
+	local s = {}
+	if how then s.Powered = how == "spawn" end
+	return s, b:GetAttribute("Done") == true
 end
 -- A compress block: squeezed, its part is 2.5 x (1 + Distance) tall (measured: Distance 1 -> 5, 0.5 -> 3.75).
 FIX.SET_READ.CompressionBlock = function(b)
-	local how = FIX.setDoneHow(b)
-	if how == "waiting" then return { Powered = false } end
-	local s = {}
-	if how == "spawn" then s.Powered = true elseif how == "key" then s.Powered = false end
-	local c = FIX.setChild(b, "CompressedBlock", "BasePart")
+	local s, acted = FIX.setReadAct(b)
+	local c = acted and FIX.setChild(b, "CompressedBlock", "BasePart")
 	if c then
 		local d = c.Size.Y / 2.5 - 1
 		if d >= -0.55 and d <= 1.05 then s.Distance = FIX.setNum(math.clamp(d, -0.5, 1)) end
@@ -9885,12 +9936,9 @@ end
 -- An angle lock: locked, its Other part is turned Angle - 90 degrees from its Main part (an unused one sits at -90; measured -18.42 ->
 -- -108.42).
 FIX.SET_READ.AngleLock = function(b)
-	local how = FIX.setDoneHow(b)
-	if how == "waiting" then return { Powered = false } end
-	local s = {}
-	if how == "spawn" then s.Powered = true elseif how == "key" then s.Powered = false end
+	local s, acted = FIX.setReadAct(b)
 	local m, o = FIX.setChild(b, "Main", "BasePart"), FIX.setChild(b, "Other", "BasePart")
-	if m and o then
+	if acted and m and o then
 		local _, _, z = m.CFrame:ToObjectSpace(o.CFrame):ToEulerAnglesXYZ()
 		local a = math.deg(z) + 90
 		if a >= -90.5 and a <= 90.5 then s.Angle = FIX.setNum(math.clamp(a, -90, 90)) end
@@ -9898,26 +9946,46 @@ FIX.SET_READ.AngleLock = function(b)
 	return s
 end
 
+-- Where every block of a plane stands (from its seat), taken the moment it comes into the game; `places` gets the blocks it does not have yet.
+-- MEASURED (7630): all blocks are there within a tenth of a second, standing where they were built, but the plane says that it has loaded only 1
+-- to 3 s after that, and by then a compress block that acts at spawn has moved everything behind it. (Up to 7626 it acted later than that.)
+-- From the same moment on it is noted when a compress block or an angle lock is told to act.
+function FIX.placesOf(plane, places)
+	local seat = plane:FindFirstChild(GAME.SEAT)
+	local frame = seat and seat:IsA("Model") and seat:GetPivot()
+	for _, b in ipairs(plane:GetChildren()) do
+		if places[b] == nil and b:IsA("Model") then
+			if FIX.SET_ACTS[b.Name] then FIX.setNote(b, true) end
+			if frame then places[b] = frame:PointToObjectSpace(b:GetPivot().Position) end
+		end
+	end
+	return places
+end
+
 -- One block of a flying plane: { name, at (from its seat, `frame`), set, inst }, or nil when no settings of it show.
 function FIX.readBlock(b, frame)
 	local read = b:IsA("Model") and FIX.SET_READ[b.Name]
 	if not read then return nil end
 	local ok, set = pcall(read, b)
-	if not (ok and type(set) == "table" and next(set) ~= nil) then return nil end
+	if not (ok and type(set) == "table" and (next(set) ~= nil or FIX.SET_ACTS[b.Name])) then return nil end -- (those show theirs a little later)
 	local okAt, at = pcall(function() return frame:PointToObjectSpace(b:GetPivot().Position) end)
 	if not okAt then return nil end
 	return { name = b.Name, at = at, set = set, inst = b }
 end
 
 -- The settings that show on a flying plane: a list of { name, at (from its seat), set, inst }, or nil when it has no seat.
-function FIX.readPlane(plane)
+-- `places` (from FIX.placesOf) says where the blocks stood at first.
+function FIX.readPlane(plane, places)
 	local seat = plane:FindFirstChild(GAME.SEAT)
 	if not (seat and seat:IsA("Model")) then return nil end
 	local frame = seat:GetPivot()
 	local list = {}
 	for _, b in ipairs(plane:GetChildren()) do
 		local one = FIX.readBlock(b, frame)
-		if one then list[#list + 1] = one end
+		if one then
+			one.at = places and places[b] or one.at
+			list[#list + 1] = one
+		end
 	end
 	return list
 end
@@ -9942,21 +10010,32 @@ function FIX.setMerge(list, more)
 end
 
 ---- how far the settings of a plane or a build are
--- What a block's settings still miss that only shows later: "speed" (a motor's speed shows only while its key is held) or "angle" (a
--- servo motor's angle shows once its key was used). nil when everything that can show for it has shown.
+-- What a block's settings still miss that only shows later: "speed" (a motor's speed shows only while its key is held), "angle" (a servo motor's
+-- angle shows once its key was used) or "act" (a powered compress block or angle lock that has not had its turn yet). nil when everything
+-- that can show for it has shown.
 function FIX.setNeed(name, set)
 	set = set or {}
 	if name == "MotorBlock" and set.Speed == nil then return "speed" end
 	if name == "MotorBlock2" and set.Speed ~= nil and set[".MaxAngle"] == nil then return "angle" end
+	local shows = FIX.SET_ACTS[name]
+	if shows and set.Powered ~= false and set[shows] == nil then return "act" end
 	return nil
 end
+-- Are there compress blocks or angle locks in the list that a key can still set off? (What they do shows then.)
+function FIX.setCanAct(list)
+	for _, b in ipairs(list) do
+		local shows = FIX.SET_ACTS[b.name]
+		if shows and b.set[shows] == nil then return true end
+	end
+	return false
+end
 
--- How far the settings read off a player's plane are: nil when nothing was read, else { total, done, speed, angle (blocks still waiting
+-- How far the settings read off a player's plane are: nil when nothing was read, else { total, done, speed, angle, act (blocks still waiting
 -- for those), ready, live (their plane is up and being watched), late (read while it was already flying), at }.
 function FIX.setState(owner)
 	local e = owner and FIX.book[owner]
 	if not e then return nil end
-	local st = { total = #e.list, done = 0, speed = 0, angle = 0, at = e.at, late = e.late or nil, live = FIX.setsLive[owner] ~= nil }
+	local st = { total = #e.list, done = 0, speed = 0, angle = 0, act = 0, at = e.at, late = e.late or nil, live = FIX.setsLive[owner] ~= nil }
 	for _, b in ipairs(e.list) do
 		local need = FIX.setNeed(b.name, b.set)
 		if need then st[need] = st[need] + 1 else st.done = st.done + 1 end
@@ -9966,11 +10045,12 @@ function FIX.setState(owner)
 	return st
 end
 
--- "the speed of 3 motors and the angle of 1 servo motor"
-function FIX.setMissText(speed, angle)
+-- "the speed of 3 motors and the angle of 1 servo motor". `t`: { speed, angle, act } as FIX.setState and FIX.setTally count them.
+function FIX.setMissText(t)
 	local parts = {}
-	if speed > 0 then parts[#parts + 1] = ("the speed of %d motor%s"):format(speed, speed == 1 and "" or "s") end
-	if angle > 0 then parts[#parts + 1] = ("the angle of %d servo motor%s"):format(angle, angle == 1 and "" or "s") end
+	if t.speed > 0 then parts[#parts + 1] = ("the speed of %d motor%s"):format(t.speed, t.speed == 1 and "" or "s") end
+	if t.angle > 0 then parts[#parts + 1] = ("the angle of %d servo motor%s"):format(t.angle, t.angle == 1 and "" or "s") end
+	if t.act > 0 then parts[#parts + 1] = ("the size of %d compress block%s or angle lock%s"):format(t.act, t.act == 1 and "" or "s", t.act == 1 and "" or "s") end
 	return table.concat(parts, " and ")
 end
 
@@ -9987,8 +10067,8 @@ function FIX.setStateText(owner)
 		text = ("Settings: %d blocks read (%s), but mid-flight: their plane was already flying when the script started, so blocks on parts that had moved may not line up with their build. When they spawn again while you are here, a full read replaces it."):format(st.total, FIX.ago(st.at))
 		return text .. " Copy settings sets what lines up; keys are never copied."
 	else
-		text = ("Settings: %d of %d blocks complete (%s). Still missing %s: those show only when they use those keys."):format(
-			st.done, st.total, FIX.ago(st.at), FIX.setMissText(st.speed, st.angle))
+		text = ("Settings: %d of %d blocks complete (%s). Still missing %s."):format(st.done, st.total, FIX.ago(st.at), FIX.setMissText(st))
+		if st.speed + st.angle > 0 then text = text .. " Motors show theirs only when they use those keys." end
 		text = text .. (st.live and " Their plane is up and being watched."
 			or " They come in the next time this player flies and uses them while you are here.")
 	end
@@ -9999,8 +10079,9 @@ function FIX.setStateText(owner)
 end
 
 -- How many blocks of a saved build can have settings (cap), have some (with), and have all that can show (done).
+-- MEASURED (7629): a text block without a text is not on the flying plane at all. So once settings were read, one that had nothing does not count.
 function FIX.setTally(snap)
-	local t = { cap = 0, with = 0, done = 0, speed = 0, angle = 0 }
+	local t, blank = { cap = 0, with = 0, done = 0, speed = 0, angle = 0, act = 0 }, 0
 	for _, r in ipairs(snap and snap.records or {}) do
 		if FIX.SET_READ[r.name] then
 			t.cap = t.cap + 1
@@ -10008,9 +10089,12 @@ function FIX.setTally(snap)
 				t.with = t.with + 1
 				local need = FIX.setNeed(r.name, r.set)
 				if need then t[need] = t[need] + 1 else t.done = t.done + 1 end
+			elseif FIX.SET_READ[r.name] == FIX.setReadText then
+				blank = blank + 1
 			end
 		end
 	end
+	if t.with > 0 then t.cap = t.cap - blank end
 	return t
 end
 
@@ -10023,7 +10107,7 @@ function FIX.setsSavedText(snap)
 			.. FIX.retypeNote(snap)
 	end
 	local bits = {}
-	if t.speed + t.angle > 0 then bits[#bits + 1] = "still missing " .. FIX.setMissText(t.speed, t.angle) end
+	if t.speed + t.angle + t.act > 0 then bits[#bits + 1] = "still missing " .. FIX.setMissText(t) end
 	if t.cap > t.with then bits[#bits + 1] = ("%d block%s had nothing read"):format(t.cap - t.with, t.cap - t.with == 1 and "" or "s") end
 	local who = (snap.source and snap.source ~= "") and snap.source or "its owner"
 	return ("Settings: %d of %d blocks complete (%s). The rest come in when %s flies and uses those keys while you are here. Copy settings sets what is there (keys are not included)."):format(
@@ -10092,14 +10176,91 @@ function FIX.sameShape(a, b)
 	return ra ~= nil and rb ~= nil and ra.full == rb.full
 end
 
+-- How much two lists of blocks are alike, from 0 to 1: the blocks they have in common, counted kind by kind, out of the longer list.
+-- (Kinds that look exactly alike when parked count as one.)
+function FIX.likeness(a, b)
+	local kinds, kindOf, have, both = {}, {}, {}, 0
+	local function kind(name)
+		local k = kindOf[name]
+		if not k then
+			for _, other in ipairs(kinds) do
+				if FIX.sameShape(other, name) then k = other break end
+			end
+			if not k then
+				k = name
+				kinds[#kinds + 1] = name
+			end
+			kindOf[name] = k
+		end
+		return k
+	end
+	for _, x in ipairs(a) do
+		local k = kind(x.name)
+		have[k] = (have[k] or 0) + 1
+	end
+	for _, x in ipairs(b) do
+		local k = kind(x.name)
+		if (have[k] or 0) > 0 then
+			have[k] = have[k] - 1
+			both = both + 1
+		end
+	end
+	return both / math.max(#a, #b, 1)
+end
+
+-- The flight of `owner` that was this build, or nil. One player flies many planes. MEASURED: another plane of the same player had a third of the
+-- blocks in common with a saved one, 13 of them in the very same spots, and it used to write its own values into those.
+function FIX.flightOf(owner, snap)
+	local blocks = {}
+	for _, r in ipairs(snap.records) do
+		if FIX.SET_READ[r.name] then blocks[#blocks + 1] = r end
+	end
+	local best, score = nil, 0
+	local function try(e)
+		local like = e and FIX.likeness(e.list, blocks) or 0
+		if like > score then best, score = e, like end -- (just as much alike: the newer one stays)
+	end
+	try(FIX.book[owner])
+	for _, e in ipairs(FIX.shelf[owner] or {}) do try(e) end
+	return score >= FIX.SET.SAME and best or nil
+end
+
+-- In a look taken mid-flight parts of the plane may have moved, and in a stack of the same blocks a moved one can sit right where another one was
+-- built. So such a reading only counts where most of the blocks around it (within NEAR studs) line up with the build too.
+-- `cands`: the pairs that line up. Returns the readings to leave out, as a set.
+function FIX.looseOnes(list, cands)
+	local NEAR = 6
+	local fits, cells, loose = {}, {}, {}
+	for _, c in ipairs(cands) do fits[c.b] = true end
+	local function cell(p, x, y, z) return ("%d,%d,%d"):format(math.floor(p.X / NEAR) + x, math.floor(p.Y / NEAR) + y, math.floor(p.Z / NEAR) + z) end
+	for _, b in ipairs(list) do
+		local k = cell(b.at, 0, 0, 0)
+		cells[k] = cells[k] or {}
+		table.insert(cells[k], b)
+	end
+	for b in pairs(fits) do
+		local all, good = 0, 0
+		for x = -1, 1 do for y = -1, 1 do for z = -1, 1 do
+			for _, o in ipairs(cells[cell(b.at, x, y, z)] or {}) do
+				if o ~= b and (o.at - b.at).Magnitude <= NEAR then
+					all = all + 1
+					if fits[o] then good = good + 1 end
+				end
+			end
+		end end end
+		if all > 0 and good < all * 0.75 then loose[b] = true end
+	end
+	return loose
+end
+
 -- Gives a saved build the settings read off its owner's plane (blocks found by kind and by where they are from the seat).
 -- With `fixTypes` (only when a build is saved: the type is part of its ID), a block whose type was a guess between look-alikes
 -- takes the type the plane shows in that spot: a parked servo motor looks just like a motor, a flying one says what it is.
 -- Returns how many blocks got settings, and how many changed type.
 function FIX.bookApply(snap, owner, fixTypes)
 	owner = owner or (snap and snap.source)
-	local entry = owner and FIX.book[owner]
-	if not (entry and snap and snap.records) then return 0, 0 end
+	local entry = owner and snap and snap.records and FIX.flightOf(owner, snap)
+	if not entry then return 0, 0 end
 	local seat
 	for _, r in ipairs(snap.records) do
 		if r.name == GAME.SEAT then seat = r break end
@@ -10143,15 +10304,21 @@ function FIX.bookApply(snap, owner, fixTypes)
 		return x.i < y.i
 	end)
 	local n, retyped, usedR, usedB = 0, 0, {}, {}
+	local loose = entry.late and FIX.looseOnes(entry.list, cands) or {}
 	for _, c in ipairs(cands) do
-		if not usedR[c.r] and not usedB[c.b] then
+		if not usedR[c.r] and not usedB[c.b] and not loose[c.b] then
 			usedR[c.r], usedB[c.b] = true, true
 			if c.retype then
 				c.r.name, c.r.guess = c.b.name, nil
 				retyped = retyped + 1
 			end
-			c.r.set = FIX.setCopy(c.b.set)
-			n = n + 1
+			-- (what this flight did not show, like the speed of a motor whose key was not used, stays as an earlier one showed it)
+			local set = FIX.setCopy(c.b.set)
+			for k, v in pairs(not c.retype and c.r.set or {}) do
+				if set[k] == nil then set[k] = v end
+			end
+			c.r.set = next(set) ~= nil and set or nil
+			if next(c.b.set) ~= nil then n = n + 1 end
 		end
 	end
 	if retyped > 0 then snap.retyped = (snap.retyped or 0) + retyped end
@@ -10167,7 +10334,7 @@ function FIX.bookSave()
 		for _, b in ipairs(e.list) do
 			rows[#rows + 1] = { n = b.name, p = { FIX.setNum(b.at.X), FIX.setNum(b.at.Y), FIX.setNum(b.at.Z) }, s = b.set }
 		end
-		data[who] = { at = e.at, list = rows, v = 3, late = e.late or nil }
+		data[who] = { at = e.at, list = rows, v = 4, late = e.late or nil }
 	end
 	pcall(function()
 		FIX.ensureFolders()
@@ -10179,10 +10346,10 @@ function FIX.bookLoad()
 	if not ok or type(text) ~= "string" or text == "" then return end
 	local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
 	if not okJson or type(data) ~= "table" then return end
-	-- (only lists kept by this version: 2.23 got extra copies of blocks off moving parts, and before v3 a plane was looked at a second
-	-- after it had loaded, when its parts had often moved already. Saved builds keep what they got.)
+	-- (only lists kept by this version: 2.23 got extra copies of blocks off moving parts, and before v4 the places were taken when a plane had
+	-- loaded, when compress blocks may have moved its parts already. Saved builds keep what they got.)
 	for who, e in pairs(data) do
-		if type(e) == "table" and type(e.list) == "table" and e.v == 3 then
+		if type(e) == "table" and type(e.list) == "table" and e.v == 4 then
 			local list = {}
 			for _, row in ipairs(e.list) do
 				if type(row) == "table" and type(row.n) == "string" and type(row.p) == "table" and type(row.s) == "table" then
@@ -10232,6 +10399,22 @@ function FIX.bookPut(owner, list, during, flight, late)
 		old.at = os.time()
 		list = old.list
 	else
+		if old and FIX.likeness(old.list, list) < FIX.SET.SAME then
+			-- (another plane of theirs: the one before is kept for the builds you have or save of it, and this one may be back from before)
+			old.flight = nil
+			for _, b in ipairs(old.list) do b.inst = nil end
+			local shelf = FIX.shelf[owner] or {}
+			FIX.shelf[owner] = shelf
+			table.insert(shelf, 1, old)
+			old = nil
+			for i = 2, #shelf do
+				if FIX.likeness(shelf[i].list, list) >= FIX.SET.SAME then
+					old = table.remove(shelf, i)
+					break
+				end
+			end
+			while #shelf > FIX.SET.SHELF do table.remove(shelf) end
+		end
 		if old then
 			for _, b in ipairs(list) do
 				local hit = hitIn(old.list, b)
@@ -10287,7 +10470,6 @@ end
 -- The values that a block's keys drive: a motor's speed shows only while its key is held (a locked motor is a motor only then), a
 -- servo motor's angle once its key was used. Measured on other players' planes: these changes reach your game as they happen.
 FIX.SET_KEYS = { MotorBlock = { "AngularVelocity", "ActuatorType" }, MotorBlock2 = { "UpperAngle", "LimitsEnabled" } }
-FIX.SET_ACTS = { CompressionBlock = true, AngleLock = true } -- (blocks that act once and are then marked Done: looked at again then)
 
 -- Looks at a block of a flying plane again the moment one of the values its keys drive changes, and adds what it finds to `got`.
 -- The connections go into `conns`.
@@ -10315,7 +10497,7 @@ function FIX.watchKeys(plane, got, conns)
 			if h and h:IsA("HingeConstraint") then
 				for _, p in ipairs(props) do conns[#conns + 1] = h:GetPropertyChangedSignal(p):Connect(seen) end
 			end
-			if acts then conns[#conns + 1] = b:GetAttributeChangedSignal("Done"):Connect(seen) end
+			for _, mark in ipairs(acts and FIX.SET_MARKS or {}) do conns[#conns + 1] = b:GetAttributeChangedSignal(mark):Connect(seen) end
 		end
 	end
 end
@@ -10325,19 +10507,24 @@ end
 function FIX.watchPlane(plane, owner, late)
 	local kept = FIX.book[owner]
 	if late and kept and not kept.late then return end -- (what was read at a spawn is better than a look at a plane mid-flight)
-	-- The first look is taken the moment the plane has finished loading: every block still stands where it was built then. (Measured on
-	-- a big plane with compression blocks: 2713 of its 2716 blocks in place at that moment and 0.3 s later, most of them moved 1 s later.)
+	-- The places are taken while the plane is still coming in, the settings the moment it has finished loading (see FIX.placesOf).
+	local places = not late and {} or nil
+	if places then pcall(FIX.placesOf, plane, places) end
 	if not plane:GetAttribute("FinishedLoading") then
 		local loaded = false
 		local okC, conn = pcall(function()
 			return plane:GetAttributeChangedSignal("FinishedLoading"):Connect(function() loaded = true end)
 		end)
 		local stop = os.clock() + FIX.SET.WAIT
-		repeat task.wait() until loaded or FIX.dead or not plane.Parent or plane:GetAttribute("FinishedLoading") or os.clock() > stop
+		repeat
+			task.wait()
+			if places then pcall(FIX.placesOf, plane, places) end
+		until loaded or FIX.dead or not plane.Parent or plane:GetAttribute("FinishedLoading") or os.clock() > stop
 		if okC and conn then pcall(function() conn:Disconnect() end) end
 	end
 	if FIX.dead or not plane.Parent then return end
-	local ok, list = pcall(FIX.readPlane, plane)
+	pcall(FIX.setLoaded, plane)
+	local ok, list = pcall(FIX.readPlane, plane, places)
 	if not (ok and list and #list > 0) then return end
 	task.wait(FIX.SET.AGAIN)
 	if FIX.dead then return end
@@ -10349,24 +10536,30 @@ function FIX.watchPlane(plane, owner, late)
 	pcall(FIX.bookPut, owner, list, false, plane, late)
 	local got, conns = {}, {}
 	pcall(FIX.watchKeys, plane, got, conns)
-	local started, last = os.clock(), os.clock()
+	-- (what comes in is put away together: a big plane changes many times a second while its compress blocks squeeze, and each time the saved
+	-- builds of that player are matched and written)
+	local started, last, put = os.clock(), os.clock(), 0
+	local function putAway()
+		local batch = {}
+		for i = 1, #got do batch[i] = got[i] got[i] = nil end
+		put = os.clock()
+		if #batch > 0 then pcall(FIX.bookPut, owner, batch, true, plane) end
+	end
 	while not FIX.dead and plane.Parent do
 		local e, st = FIX.book[owner], FIX.setState(owner)
-		if not (e and e.flight == plane and st) or st.complete then break end
+		if not (e and e.flight == plane and st) then break end
+		if st.complete and #got == 0 and not FIX.setCanAct(e.list) then break end
 		task.wait(FIX.SET.TICK)
 		if FIX.dead or not plane.Parent then break end
-		if #got > 0 then
-			local batch = {}
-			for i = 1, #got do batch[i] = got[i] got[i] = nil end
-			pcall(FIX.bookPut, owner, batch, true, plane)
-		end
 		local now = os.clock()
-		if now - started < FIX.SET.WATCH and now - last >= FIX.SET.EVERY then
+		if #got > 0 and now - put >= FIX.SET.BATCH then putAway() end
+		if not st.complete and now - started < FIX.SET.WATCH and now - last >= FIX.SET.EVERY then
 			last = now
 			local ok3, more = pcall(FIX.readPlane, plane)
 			if ok3 and more and #more > 0 then pcall(FIX.bookPut, owner, more, true, plane) end
 		end
 	end
+	if not FIX.dead then putAway() end
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	if FIX.setsLive[owner] == plane then FIX.setsLive[owner] = nil end
 	local e = FIX.book[owner]
@@ -10425,9 +10618,11 @@ FIX.CONFIG = {
 	VIEWS = 6, -- camera spots tried on one block in one round
 	OPEN = 0.45, -- seconds a click gets to open the menu
 	SHOW = 0.35, -- seconds a value gets to show on the block
-	REST = 0.085, -- least seconds from one block to the next (one paste is up to 8 messages from the game to its server)
-	HOVER = { 3, 0.035 }, PRESS = { 2, 0.02 }, -- least frames and seconds the pointer rests on the block, and the button stays down
-	SWITCH = 0.1, -- least seconds from the click that opened a menu to the first switch that is pressed in it
+	REST = 0.05, -- least seconds from one block to the next (MEASURED: 23 pastes a second, 8 messages each, all reached the server)
+	HOVER = { 2, 0.012 }, PRESS = { 2, 0.01 }, -- least frames and seconds the pointer rests on the block, and the button stays down
+	UP = 0.15, -- most seconds to wait until the game has seen the mouse button come up again
+	SWITCH = { 0.4, 0.2, 4 }, -- a switch waits at least the first after the click that opened its menu, or the second plus so many pings
+	VALUE = 0.1, -- least seconds from one value set in a menu to the next, and to the next block
 }
 
 function FIX.configGui()
@@ -10561,6 +10756,7 @@ FIX.io.poke = function(look, point)
 	VIM:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 1)
 	FIX.frames(FIX.CONFIG.PRESS[1], FIX.CONFIG.PRESS[2])
 	VIM:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 1)
+	FIX.await(FIX.CONFIG.UP, function() return not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end)
 	FIX.pokedAt = os.clock()
 	keepIdentity()
 end
@@ -10606,6 +10802,25 @@ function FIX.configReveal(menu, row)
 	task.wait(0.2)
 end
 
+-- Waits until the next value can be set in the open menu. A value set too early still shows on the block, but its server never hears of it.
+-- MEASURED (7629, ping 57 ms):
+--   * A switch: pressed 0.03 s after the click that opened the menu, 12 of 12 were lost; 0.07 s: 5 of 12; 0.1 s: 2 of 12; 0.2 s: 1 of 12;
+--     0.35 s: none of 100. After one that got lost the plane does not spawn any more ("Waiting for the server to respond", until you join
+--     again), even when the same switch is set properly afterwards.
+--   * Numbers and pastes never need that wait. But of several numbers typed in the same moment only the first and the last arrive: of three
+--     sizes 4 ms apart the middle one was lost, 0.034 s apart all three were there on the plane.
+function FIX.configRest(switch)
+	local free = (FIX.valueAt or 0) + FIX.CONFIG.VALUE
+	if switch then
+		local ok, ping = pcall(function() return lp:GetNetworkPing() end)
+		local wait = FIX.CONFIG.SWITCH
+		ping = ok and type(ping) == "number" and math.clamp(ping, 0, 0.5) or 0.1
+		free = math.max(free, (FIX.pokedAt or 0) + math.max(wait[1], wait[2] + wait[3] * ping))
+	end
+	local early = free - os.clock()
+	if early > 0 then FIX.frames(3, early) end
+end
+
 -- Sets one setting of the block whose menu is open, and checks it on the block itself. True, or false and the reason.
 function FIX.configSet(m, key, want)
 	local cfg = m:FindFirstChild("Configuration")
@@ -10615,6 +10830,7 @@ function FIX.configSet(m, key, want)
 	local label = key:gsub("^%.", "")
 	local function taken() return FIX.setEqual(val.Value, want) end
 	for try = 1, 3 do -- (the first try goes in within one frame, the others give the game time)
+		FIX.configRest(type(want) == "boolean")
 		if cancel then return false, "stopped" end
 		local menu = FIX.configGui() -- (fetched every time: a paste or a switch can rebuild the rows)
 		if not menu then return false, "the game's configure menu is not there" end
@@ -10623,11 +10839,6 @@ function FIX.configSet(m, key, want)
 			local field = row and row:FindFirstChild("Field")
 			if not (field and field:IsA("GuiButton")) then return false, ("%s is not in its menu"):format(label) end
 			if type(firesignal) ~= "function" then FIX.configReveal(menu, row) end
-			-- MEASURED (7629): a menu opens as the mouse goes down on the block. A switch pressed before the game has seen that button come up
-			-- again shows as switched, but its server never hears of it, and the plane then does not spawn any more ("Waiting for the server
-			-- to respond", until you join again). A moment later it is fine.
-			local early = (FIX.pokedAt or 0) + FIX.CONFIG.SWITCH - os.clock()
-			if early > 0 then FIX.frames(3, early) end
 			FIX.pressGui(field, "MouseButton1Down")
 		else
 			local box
@@ -10645,7 +10856,9 @@ function FIX.configSet(m, key, want)
 				box:CaptureFocus()
 				box.Text = "a"
 				box:ReleaseFocus(true)
+				FIX.valueAt = os.clock()
 				task.wait(rest)
+				FIX.configRest()
 			end
 			box:CaptureFocus()
 			if rest > 0 then task.wait(rest) end
@@ -10654,15 +10867,18 @@ function FIX.configSet(m, key, want)
 			box:ReleaseFocus(true)
 			FIX.configUnfocus()
 		end
+		FIX.valueAt = os.clock()
 		if FIX.await(FIX.CONFIG.SHOW * try, taken) then return true end
 	end
 	return false, ("%s stayed %s"):format(label, type(val.Value) == "boolean" and (val.Value and "on" or "off") or '"' .. tostring(val.Value) .. '"')
 end
 
--- The order settings are typed in: switches first (one can show more boxes in the menu, as Servo does for MaxAngle), then by name.
+-- The order settings are typed in: numbers and texts first (they need no wait, see FIX.configRest), then switches, and last what only shows
+-- in the menu once a switch is on (the game marks those with a dot, as .MaxAngle, which needs Servo). By name otherwise.
 function FIX.setOrder(a, b)
-	local ab, bb = type(a.want) == "boolean", type(b.want) == "boolean"
-	if ab ~= bb then return ab end
+	local function rank(t) return t.key:sub(1, 1) == "." and 3 or type(t.want) == "boolean" and 2 or 1 end
+	local ra, rb = rank(a), rank(b)
+	if ra ~= rb then return ra < rb end
 	return a.key < b.key
 end
 
@@ -10776,7 +10992,7 @@ end
 function FIX.setRun(groups, mine, step)
 	local last = 0
 	local function pace()
-		local early = last + FIX.CONFIG.REST - os.clock()
+		local early = math.max(last + FIX.CONFIG.REST, (FIX.valueAt or 0) + FIX.CONFIG.VALUE) - os.clock()
 		if early > 0 then task.wait(early) end
 		last = os.clock()
 	end
@@ -10789,12 +11005,16 @@ function FIX.setRun(groups, mine, step)
 		return false
 	end
 	local function typeIn(job)
-		local good, why = true, nil
-		for _, t in ipairs(job.todo) do
-			local ok, w = FIX.configSet(job.m, t.key, t.want)
-			if not ok then
-				good, why = false, w
-				if cancel then break end
+		local good, why, again = true, nil, {}
+		for pass = 1, 2 do -- (a box that was not in the menu may be there now that the switches are set)
+			for _, t in ipairs(pass == 1 and job.todo or again) do
+				local ok, w = FIX.configSet(job.m, t.key, t.want)
+				if cancel then return false, w end
+				if not ok and pass == 1 then
+					again[#again + 1] = t
+				elseif not ok then
+					good, why = false, w
+				end
 			end
 		end
 		return good, why
@@ -10821,6 +11041,7 @@ function FIX.setRun(groups, mine, step)
 					how = "pasted"
 					good = FIX.await(FIX.CONFIG.SHOW, function() return not differs(job) end) ~= nil
 					if not good and not cancel then -- (what the paste left is typed)
+						FIX.valueAt = os.clock()
 						good, why = typeIn(job)
 						how = "typed"
 					end
@@ -10877,6 +11098,7 @@ FIX.on.settings = guarded(function(given, auto)
 	FIX.showPlanOff()
 	FIX.ui.mode(true)
 	running, paused = true, false
+	FIX.settingsRan = true
 	pcall(FIX.guardStart)
 	FIX.ui.pauseLook()
 	skipB.Visible, stopB.Visible, pauseB.Visible = false, true, true
@@ -10977,6 +11199,40 @@ FIX.on.settings = guarded(function(given, auto)
 	FIX.ui.toast(cancel and "Stopped" or "Settings copied", cancel and "warn" or nil)
 	FIX.ui.restudy()
 end)
+
+---------------------------------------------------------------- when the game stops answering
+-- MEASURED (7629): when a switch got lost on its way (see FIX.configRest), the game shows "Waiting for the server to respond..." the next time Play
+-- is pressed, and stays there. Only joining again ends it; the game has the build saved by itself. When that text stays, this is said.
+FIX.STUCK = 12 -- seconds (a plane of 963 blocks was up after 0.8 s; from then on the text counts blocks)
+function FIX.stuckNow(frame)
+	local text = frame:FindFirstChild("ProgressText")
+	return frame.Visible and text ~= nil and text.Text:find("Waiting for the server", 1, true) ~= nil
+end
+function FIX.stuckSay()
+	local body = "Join the game again: it has your build saved."
+	if FIX.settingsRan then body = body .. " Then press Copy settings once more, it sets only what is missing." end
+	pcall(FIX.alert, "The game does not answer", body, false, nil, 20)
+	pcall(FIX.ui.toast, "Your plane is stuck. " .. body, "warn")
+end
+function FIX.stuckLook(child)
+	if child.Name ~= "LoadingBar" then return end
+	task.spawn(function()
+		local frame = child:WaitForChild("Frame", 30)
+		if FIX.dead or not frame then return end
+		connect(frame:GetPropertyChangedSignal("Visible"), function()
+			if not frame.Visible then return end
+			task.delay(FIX.STUCK, function()
+				if not FIX.dead and FIX.stuckNow(frame) then FIX.stuckSay() end
+			end)
+		end)
+	end)
+end
+function FIX.stuckWatch()
+	local pg = lp:FindFirstChildOfClass("PlayerGui")
+	if not pg then return end
+	connect(pg.ChildAdded, FIX.stuckLook)
+	for _, child in ipairs(pg:GetChildren()) do FIX.stuckLook(child) end
+end
 
 FIX.on.dismiss = function()
 	local job = FIX.pending
@@ -11256,6 +11512,7 @@ FIX.ui.refresh()
 FIX.checkJob()
 pcall(FIX.watchPlanes)
 pcall(FIX.popupGuard)
+pcall(FIX.stuckWatch)
 if not FIX.canSave() then
 	out.Text = out.Text .. "\nYour executor cannot save files, so builds are only kept until you leave. Use Copy code to keep one."
 end
