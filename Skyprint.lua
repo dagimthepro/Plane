@@ -1,0 +1,11261 @@
+-- Skyprint 3.2, the auto-cloner for Plane Crazy.
+--
+-- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
+-- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
+-- compress blocks, texts and so on with the game's own configure menu.
+--
+-- Keys: Home pauses and goes on, End stops, Page Down skips this kind of block, Insert or Right Ctrl shows or hides the window.
+-- Saved builds, options and the note of an unfinished build are files in the executor's workspace folder PlaneCrazyCloner.
+--
+-- How a block gets placed: the game's own block table (ReplicatedStorage.ModuIes.BlockDef) says which grid cells a block fills and
+-- which cell it hangs on. The script works out the turn, the cell and a face to click from that, looks at the preview in your hand,
+-- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
+-- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
+-- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 3.2
+--   * Faster: the script aims at the next block while the last one is still on its way, and clicks as soon as it is certain where the
+--     preview is going to land. Measured in the game: 783 blocks in 303 s (427 s before), 62 blocks in 34 s.
+--   * Works with the game's update 104: the logic blocks (sensors, buttons, levers, displays, laser gates, Logic Board) are built like any
+--     other block, and those of their settings that can be seen on a flying plane are copied, the motors' new Invisible switch too.
+--     What is drawn on a Logic Board never shows to other players, so it can not be copied.
+--   * Copy settings: a switch that was pressed right after a menu had opened was lost on the game's server, and after that the plane did not
+--     spawn any more until you joined again. Fixed.
+--   * Nothing that costs Robux is clicked: blocks you have none of count as locked, the Gamepasses tab is left alone (a click on it can open
+--     the buy window), the game's offers are closed during a run, and while a buy window is open the script does not click at all.
+--   * Long blocks that the game moves one cell over next to other blocks are placed right the first time; thin blocks (trails) can be taken out.
+--   * Pausing while a block is being taken out gives you the mouse back in under a second.
+--
+-- New in 3.1
+--   * Pausing while a wrong block was being taken out left the game's Delete tool in your hand, so a click of yours could delete a
+--     block, and the wrong block stayed. Now the build tool is back before you get the mouse, and the wrong block comes out afterwards.
+--
+-- New in 3.0
+--   * New window: a drawing sheet with your build on it (drag it to turn it), and one route: Blocks, Colors, Settings.
+--   * Copy settings uses the game's Copy and Paste buttons: one block of every kind is set, and all others with the same settings get
+--     it pasted. A block's menu now opens in a few frames, from close up, so blocks deep inside a build are reached too.
+--   * Blocks are picked through the menu's own tabs instead of the search box, which froze the game for a moment every time.
+--   * Paint again works when every color already matches; before, it could say "painted" while the game had sent nothing.
+--   * Fast painting is careful now: the game kicks a player who asks twice for a part nobody can paint (the inside of a jet engine). Such
+--     parts are left out, and after the first no the camera does the rest.
+--   * The source is split into parts and every part was gone through; the notes of the old versions are out.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
+local env = getgenv and getgenv() or _G
+
+-- Names read from the live game, place 166986752.
+local GAME = {
+	PLACE_VERSION = 7629, -- the version the last full test ran on; the window says so when the game is newer
+	BUILDS = "^P[Il]ayerAircraft$", -- workspace folder, one Model per player name
+	ZONES = "BuildingZones", -- workspace model, one Part per plot, with an ObjectValue "Owner" (Player)
+	TEMPLATES = "BlockModeIs", -- ReplicatedStorage folder, one Model per block type
+	PREVIEW = "BuildObjects", -- under CurrentCamera
+	SEAT = "PilotSeat",
+	MODULES = "ModuIes", -- ReplicatedStorage folder. Spelled with a CAPITAL I, not a lowercase L.
+	BLOCK_DEF = "BlockDef", -- ModuleScript in it: block ID -> FixedName, Name, Model, ModelSizes, SkipThis
+	-- Path in PlayerGui to the build menu frame; it holds Container.BlockMenu (tiles) and Container.SearchBar.SearchBox.
+	MENU = { "BuildGUI2", "BuildMenu", "Container" },
+}
+
+local CFG = {
+	-- Tuning guesses, not game facts. Change these if something is off.
+	POS_TOL = 0.45, -- studs a block may be off and still count as built
+	APPROX_RADIUS = 1.8, -- same, for blocks that were not on a clean 90 degree turn in the source build
+	FLOOR_HEIGHT = 1, -- studs per floor
+	TOUCH_GAP = 0.5, -- studs a neighbour face may sit from the empty spot and still count as touching
+	VIEW_DIST = { 24, 16, 10 }, -- head-on camera distances tried first, far to near
+	TILT_DIST = { 16, 10 }, -- when every head-on view is blocked: angled views from this far away
+	TILT_ANGLES = { 35, 55 }, -- degrees away from head-on for those angled views (tried in 6 directions each)
+	-- Only if all of those are blocked does the camera go into the empty spot itself (about 1 stud from the face).
+	CAM_FRAMES = 8, -- frames a camera move is eased over (higher = smoother, slower)
+	AIM_FRAMES = 4, -- same, for the small moves while aiming
+	MAX_MOVES = 16, -- most mouse moves spent on ONE face of ONE block
+	PLACE_BUDGET = 6, -- seconds spent lining up one block (all faces together) before moving on
+	TRIES_PER_BLOCK = 1, -- tries per pass; a missed block waits for a new neighbour instead of being retried on the spot
+	MAX_ATTEMPTS = 3, -- total tries on one block over the whole run before it is given up on
+	GIVE_UP_TYPE = 12, -- misses of one block type (with none of that type ever placed) before the rest of that type is skipped (4 dropped a whole type of 41 blocks)
+	DEFER_LIMIT = 6, -- times a block that came out a whole number of cells from its spot waits for a neighbour before it counts as a miss
+	SLACK_AFTER = 2, -- from this many missed tries on, a block may be placed as near as the grid allows
+	SLACK_TOL = 1.9, -- studs sideways that last-resort placing may be off (never away from the face)
+	RETRY_SWEEPS = 1, -- when everything else is done, how many times to go back over every missed block
+	FLOOR_REPAIRS = 2, -- how many times a floor's missed blocks are gone over before the next floor goes on top of them
+	AUTO_CLEAN = true, -- when everything else is done, the scaffold cubes that still stand are taken out with the Delete tool
+	CLEAN_UNREACHED = 12, -- cubes in a row that could not be taken out before one cleaning pass gives up (the next pass tries them again)
+	TIDY = true, -- also take the scaffold out while the build goes on, as soon as no block that is still to be placed is near it
+	TIDY_EVERY = 12, -- placed blocks between two looks at what can go (more on a big build: one look per hundredth of it)
+	TIDY_MIN = 6, -- cubes that can go before the Delete tool is picked up for them (switching tools costs a few seconds)
+	TIDY_REACH = 2.5, -- studs: a cube this close to a block that is still to be placed stays (it may be what that block is placed against)
+	TIDY_BATCH = 40, -- cubes taken out in one go while building (the building carries on, and the next look takes the rest)
+	ERASE_MARGIN = 0.3, -- studs of clear face around the spot the Delete tool is aimed at (the click must land on that block even a pixel off)
+	ERASE_MARGIN_THIN = 0.12, -- the same for a block too thin for that (a plate seen from the side)
+	CLOSE_POPUPS = true, -- the game's pop-up window (FIX.POPUPS) is closed by itself the moment it shows
+	LAST_RESORTS = 2, -- when everything else is done: how many times every missed block is put back, with fresh support, for one more go
+	WRONG_SIDE_RETRIES = 1, -- how many fresh camera readings to take before a "wrong side" reading is believed
+	ERROR_LIMIT = 10, -- unexpected script errors (each one only skips a block) before the run gives up
+	HOVER_WAIT = 0.2, -- seconds the mouse rests on a button before the click
+	PICK_WAIT = 1.0, -- seconds to wait for the preview to appear after choosing a menu entry
+	PICK_ROUNDS = 2, -- automatic attempts per block type before it is skipped
+	PICK_BUDGET = 45, -- seconds spent on one block type (all attempts together) before it is skipped
+	NOPICK_LIMIT = 8, -- stop if this many types fail (locked ones do not count) and none was ever picked
+	VANISH_WAIT = 5, -- seconds your build or plot may be missing mid-run before it counts as gone
+	SEARCH_WAIT = 0.5, -- seconds the menu gets to filter after text goes into the Search box
+	BUILD_TOOL_KEY = Enum.KeyCode.One, -- the hotbar key of the build tool (it toggles, so it is only pressed when the menu is off screen)
+	NEXT_VARIANT_KEY = Enum.KeyCode.C, -- steps forward through a tile's size list (the game shows C on screen)
+	PREVIOUS_VARIANT_KEY = Enum.KeyCode.Z, -- steps back (the game shows Z on screen)
+	-- A menu tile whose visible text contains one of these is never clicked (purchase or event entries).
+	SKIP_TILE_WORDS = { "event", "robux", "buy", "gift", "premium", "vip", "gamepass", "purchase" },
+	-- Where the mouse may rest to make the preview appear, as fractions of the screen. Only spots whose ray really
+	-- hits your plot are used, so the mouse no longer tours the screen.
+	PARK_SPOTS = { { 0.5, 0.55 }, { 0.6, 0.5 }, { 0.4, 0.5 }, { 0.5, 0.4 }, { 0.5, 0.7 }, { 0.3, 0.55 },
+		{ 0.7, 0.55 }, { 0.3, 0.35 }, { 0.7, 0.35 }, { 0.3, 0.75 }, { 0.7, 0.75 } },
+	OVERVIEW = Vector3.new(0, 35, 20), -- camera offset from the plot centre while picking
+	-- Turned any way that fills the same space counts as correct for these (and for other plain box blocks).
+	ANY_ROTATION = { BlockStd = true, HalfBlock = true, BlockBeam = true },
+	-- A name containing one of these is always rotated exactly (guesses; being wrong only costs key presses).
+	KEEP_ROTATION = { "Seat", "Wedge", "Corner", "Thrust", "Engine", "Wheel", "Motor", "Hinge", "Piston",
+		"Servo", "Gun", "Cannon" },
+	ROT_CAM_DIST = { 22, 14, 8 }, -- distances behind the spot (toward +Z) tried for the rotation camera
+	ROT_CAM_HEIGHT = { 7, 3, 12 },
+	TOWER_MAX = 40, -- most scaffold blocks in one tower
+	MAX_TOWERS = 30, -- fewest extra towers/paths allowed for pieces that touch nothing; a build gets one per 6 blocks if that is more
+	-- Scaffold block types. Names are from the PLAIN table of the previous version of this script; they are
+	-- assumed to be plain blocks. Their sizes are read from the live templates, not hardcoded.
+	SCAFFOLD = { "BlockStd", "HalfBlock" },
+	GRID = 2.5, -- studs between preview positions (measured: the preview snaps in 2.5 stud cells)
+	HALF_STEP = 1.25, -- thin blocks hang off one side of a grid line by half a cell (measured)
+}
+-- Scaffold blocks may land anywhere in the nearest grid cell, so accept up to this far from the planned spot.
+CFG.FREE_RADIUS = CFG.GRID * 0.8
+
+-- The way the camera looks for turn keys when it cannot stay where it is (T and Y follow the camera, see FIX.turnsFor).
+local ROT_LOOK = Vector3.new(0, 0, -1)
+
+-- When several block types look identical, the first one listed here is used.
+local PLAIN = { BlockStd = 1, WedgeStd = 2, HalfBlock = 3, BlockBeam = 4 }
+local BIND = "PC_AutoCloner_Cam"
+
+-- An older copy keeps looking at flying planes for a while after it is closed (2.23 had no way to stop that). Its writes to the
+-- settings file are switched off first, so they cannot overwrite what this copy keeps.
+do
+	local old = env.__PC_AUTO_API and env.__PC_AUTO_API.fix
+	if type(old) == "table" then
+		old.dead = true
+		for _, k in ipairs({ "bookPut", "bookSave", "readPlane", "bookApply" }) do
+			if type(old[k]) == "function" then old[k] = function() return nil end end
+		end
+	end
+end
+if env.__PC_AUTO_DESTROY then pcall(env.__PC_AUTO_DESTROY) end
+
+local okVim, VIM = pcall(function() return game:GetService("VirtualInputManager") end)
+if not okVim then VIM = nil end
+
+local busy, cancel, skip = false, false, false
+local running, paused = false, false
+local pauses = 0 -- counts pauses, so a quick pause and resume still redoes the block it interrupted
+local selected, view = nil, nil
+local conns = {}
+local gui, hud, out, marker
+local skipB, stopB, pauseB
+local lastReport, lastUnknown = {}, {}
+local mineRef, activeZone
+local rotationNotes = {}
+local stats = { placed = 0, scaffold = 0 }
+local lastPickWhy = nil
+local everPicked = false
+local pickLog = {}
+local pickDeadline = math.huge -- os.clock() value after which picking the current block type is given up
+
+-- The window is in CoreGui, which only a thread with the executor's identity may touch. Something can lower
+-- that identity during an action, so it is checked and put back.
+local getId = getthreadidentity or getidentity
+local setId = setthreadidentity or setidentity
+local HOME_ID = getId and getId()
+
+local function keepIdentity()
+	if not (setId and HOME_ID) then return end
+	local now = getId()
+	if now == HOME_ID then return end
+	setId(HOME_ID)
+	warn(("[skyprint] thread identity had changed to %d, restored to %d\n%s"):format(now, HOME_ID, debug.traceback()))
+end
+
+local function outOfTime() return os.clock() > pickDeadline end
+
+-- Moves the held camera to `cf` in a few eased steps instead of jumping, so the screen does not twitch.
+-- Nothing reads the camera until this returns, so every screen position worked out afterwards is correct.
+local function setView(cf, frames)
+	local from = view
+	if not from or ((from.Position - cf.Position).Magnitude < 0.05 and from.LookVector:Dot(cf.LookVector) > 0.9999) then
+		view = cf
+		return
+	end
+	frames = frames or CFG.CAM_FRAMES
+	for i = 1, frames do
+		if cancel then break end
+		local a = i / frames
+		a = a * a * (3 - 2 * a)
+		view = from:Lerp(cf, a)
+		task.wait()
+	end
+	view = cf
+end
+
+---------------------------------------------------------------- block types
+-- Other players' blocks are all named "Model" (seats excepted), so the type is recovered by comparing
+-- shape, size, mesh and look with the block templates the client already has.
+local function mainPart(m)
+	if m.PrimaryPart then return m.PrimaryPart end
+	local best, volume
+	for _, d in ipairs(m:GetDescendants()) do
+		if d:IsA("BasePart") then
+			local v = d.Size.X * d.Size.Y * d.Size.Z
+			if not volume or v > volume then best, volume = d, v end
+		end
+	end
+	return best
+end
+
+local function partKey(p)
+	local function n(v) return math.floor(v * 20 + 0.5) end -- 0.05 stud buckets
+	local extra = ""
+	if p:IsA("MeshPart") then
+		extra = p.MeshId:match("%d+$") or p.MeshId
+	elseif p:IsA("Part") then
+		extra = p.Shape.Name
+	end
+	return ("%s %d,%d,%d %s"):format(p.ClassName, n(p.Size.X), n(p.Size.Y), n(p.Size.Z), extra)
+end
+
+local function fullKey(m)
+	local list = {}
+	for _, d in ipairs(m:GetDescendants()) do
+		if d:IsA("BasePart") then list[#list + 1] = partKey(d) end
+	end
+	table.sort(list)
+	return table.concat(list, "+")
+end
+
+local catalog
+local function loadCatalog()
+	if catalog then return catalog end
+	local templates = ReplicatedStorage:FindFirstChild(GAME.TEMPLATES)
+	if not templates then error("ReplicatedStorage." .. GAME.TEMPLATES .. " is missing (was the game updated?)") end
+	local c = { byName = {}, full = {}, main = {} }
+	for _, t in ipairs(templates:GetChildren()) do
+		local part = mainPart(t)
+		if part then
+			local rec = { name = t.Name, model = t, part = part, full = fullKey(t), main = partKey(part) }
+			c.byName[t.Name] = rec
+			c.full[rec.full] = c.full[rec.full] or {}
+			table.insert(c.full[rec.full], rec)
+			c.main[rec.main] = c.main[rec.main] or {}
+			table.insert(c.main[rec.main], rec)
+		end
+	end
+	if not next(c.byName) then error("no block templates are loaded yet, try again") end
+	catalog = c
+	return c
+end
+
+local function sameColor(a, b)
+	return math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B) < 0.02
+end
+
+local function likeness(a, b)
+	local score = 0
+	if a.Material == b.Material then score = score + 4 end
+	if math.abs(a.Transparency - b.Transparency) < 0.05 then score = score + 3 end
+	if sameColor(a.Color, b.Color) then score = score + 2 end
+	if (a:FindFirstChildOfClass("Attachment") ~= nil) == (b:FindFirstChildOfClass("Attachment") ~= nil) then
+		score = score + 1
+	end
+	return score
+end
+
+local function plainFirst(a, b)
+	local pa, pb = PLAIN[a] or 99, PLAIN[b] or 99
+	if pa ~= pb then return pa < pb end
+	if #a ~= #b then return #a < #b end
+	return a < b
+end
+
+local known = setmetatable({}, { __mode = "k" })
+
+-- Block type of a model, plus "A/B/C" when it could not be told apart from others.
+local function identify(m)
+	local c = loadCatalog()
+	if c.byName[m.Name] then return m.Name end
+	local hit = known[m]
+	if hit then return hit.name, hit.others end
+	local part = mainPart(m)
+	if not part then return nil end
+	local list = c.full[fullKey(m)] or c.main[partKey(part)]
+	if not list then return nil end
+	local best, names = -1, {}
+	for _, r in ipairs(list) do
+		local score = likeness(part, r.part)
+		if score > best then
+			best, names = score, { r.name }
+		elseif score == best then
+			names[#names + 1] = r.name
+		end
+	end
+	table.sort(names, plainFirst)
+	local others = #names > 1 and table.concat(names, "/") or nil
+	known[m] = { name = names[1], others = others }
+	return names[1], others
+end
+
+-- Glass, ice and poo blocks have no build menu tile, so use the plain block of the same shape.
+do
+	local SUBSTITUTE = {
+		BlockGlass = "BlockStd", IceBlockStd = "BlockStd", BlockStdPoo = "BlockStd",
+		GlassBeam = "BlockBeam", GlassHalfBlock = "HalfBlock",
+		GlassWedgeStd = "WedgeStd", IceWedgeStd = "WedgeStd",
+		GlassHalfWedgeStd = "HalfWedgeStd", GlassCornerWedgeStd = "CornerWedgeStd",
+		GlassWedge1x2 = "Wedge1x2", GlassWedge1x3 = "Wedge1x3",
+	}
+	local exact = identify
+	identify = function(m)
+		local name, others = exact(m)
+		return SUBSTITUTE[name] or name, others
+	end
+end
+
+-- The game may reuse one preview model for different blocks, so previews are never read from the memory above.
+local function previewName(m)
+	known[m] = nil
+	return (identify(m))
+end
+
+-- True if a preview model is this block type, whether or not the game named it.
+local function looksLike(m, name)
+	if m.Name == name then return true end
+	local c = loadCatalog()
+	local t = c.byName[name]
+	if c.byName[m.Name] or not t then return false end
+	local part = mainPart(m)
+	return part ~= nil and (fullKey(m) == t.full or partKey(part) == t.main)
+end
+
+-- One visible box-shaped Part, with no mesh, moving joint or one-sided decoration.
+local function isPlainBox(model)
+	local solid, faces, faceCount = nil, {}, 0
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("DataModelMesh") or d:IsA("Constraint") or d:IsA("BodyMover") or d:IsA("SurfaceGui") then
+			return false
+		elseif d:IsA("Decal") then
+			if not faces[d.Face] then faces[d.Face], faceCount = true, faceCount + 1 end
+		elseif d:IsA("BasePart") and d.Transparency < 1 then
+			if solid or d.ClassName ~= "Part" or d.Shape.Name ~= "Block" then return false end
+			solid = d
+		end
+	end
+	return solid ~= nil and (faceCount == 0 or faceCount == 6)
+end
+
+-- A block that is one plain cylinder (nothing else visible on it): its axis in the block's own space, else nil.
+-- (Everything new hangs off one table, FIX, because the script is close to Lua's limit of 200 top-level locals.)
+local FIX = { axes = {}, defs = {} }
+
+-- Speed. Level 1 is how the script has always paced itself. Each level above it cuts waiting that a good block does not
+-- need (the pointer resting before the click, the settle checks, the wait after a key). The level starts from the size of
+-- the build and then moves by itself: it climbs while every block checks out, and drops as soon as one is wrong or missed.
+-- A block that was wrong is always redone at level 1, and the run then carries on at the level it was on.
+FIX.PACES = {
+	{ name = "careful", hover = 0.20, press = 0.08, after = 0.05, aim = 0.10, tap = 0.35, poll = 0.10, quick = false },
+	{ name = "steady", hover = 0.12, press = 0.07, after = 0.04, aim = 0.08, tap = 0.28, poll = 0.08, quick = false, watch = true },
+	{ name = "fast", hover = 0.07, press = 0.05, after = 0.03, aim = 0.06, tap = 0.22, poll = 0.06, quick = true, watch = true },
+	{ name = "faster", hover = 0.04, press = 0.04, after = 0.03, aim = 0.05, tap = 0.18, poll = 0.05, quick = true, watch = true },
+}
+-- The numbered speeds (the speed button): 1 is the slowest and safest, 7 the fastest. A number is a FIXED pace for the whole run;
+-- only Auto moves by itself. Four of them are the four levels above, to the letter (2 careful, 3 steady, 5 fast, 6 faster).
+FIX.NUMBERED = {
+	{ name = "slowest", hover = 0.30, press = 0.10, after = 0.07, aim = 0.14, tap = 0.45, poll = 0.14, quick = false },
+	FIX.PACES[1],
+	FIX.PACES[2],
+	{ name = "medium", hover = 0.09, press = 0.06, after = 0.035, aim = 0.07, tap = 0.25, poll = 0.07, quick = false, watch = true },
+	FIX.PACES[3],
+	FIX.PACES[4],
+	{ name = "max", hover = 0.02, press = 0.03, after = 0.02, aim = 0.04, tap = 0.14, poll = 0.04, quick = true, watch = true, cam = 2 },
+}
+FIX.SPEED_WORDS = { "slowest, for a laggy game", "careful", "steady", "medium", "fast", "faster, can miss a few", "fastest, misses more" }
+FIX.pace = FIX.PACES[1]
+-- `watch`: while a block is being placed, wait for what should happen instead of for a fixed time. Measured in the live game (240 frames a second,
+-- 40 ms ping): a search has its tiles in 0.1 to 0.27 s, a click on a tile has the block in the hand in 0.04 to 0.06 s, and turn keys pressed in
+-- consecutive frames are all taken, with the preview turned 0.18 s later however many there were.
+-- A size key (Z / C) works in the frame it is let go, but the game takes no size key within 0.1 s of the last one or of a pick, and a press that
+-- comes too soon starts that time over (pressing again and again never gets through): hence SIZE_GAP.
+-- Turn keys right after a pick can be passed over too: hence the same gap before a turn, and TURN_START (a preview that has not begun to turn by
+-- then is given the keys again).
+-- The game takes no placing click within an eighth of a second of the last one. Measured with 126 clicks: every second one was refused at 0.12 s,
+-- one in fourteen at 0.13 and 0.14 s, none at 0.15 s and up (70 of 70): hence CLICK_GAP.
+-- (Only while FIX.placing is set: painting, deleting and the settings menu use the same clicks and keep their own timing.)
+FIX.WATCH = { TILE = 1.2, NO_TILE = 0.7, TAB = 0.1, HAND_SOON = 0.25, HAND = 0.8, SIZE = 0.2, SIZE_GAP = 0.12, TURN = 0.8, TURN_START = 0.3, TURN_REST = 0.18, SHOWN = 0.03, NUDGE = 0.02, NUDGE_AGAIN = 0.15, CLICK_GAP = 0.16, STILL = 3, COUNT_EACH_FRAME = 8000, AHEAD = 3 }
+FIX.TILE_PACE = { hover = 0.03, press = 0.03, after = 0 }
+FIX.TAB_PACE = { hover = 0, press = 0, after = 0 }
+FIX.READY_PACE = { hover = 0, press = 0.03, after = 0 } -- (a tile the pointer is waiting on already)
+-- (0 = one frame.) MEASURED: the game places the block on the press, where the pointer is at that moment. Press, release and the move to the next
+-- spot in one and the same frame placed 12 of 12 blocks, so the click itself takes no time at all when the pointer is resting on the spot already.
+FIX.PLACE_PACE = { hover = 0, press = 0, after = 0, instant = true }
+FIX.ERASE_PACE = { hover = 0.05, press = 0.03, after = 0 } -- (scaffold taken out at a watched pace)
+function FIX.watching() return FIX.placing == true and FIX.pace.watch == true end
+-- Waits out the rest of the moment after a pick or a size key in which the game takes no other key.
+function FIX.handGap()
+	local early = (FIX.handAt or 0) + FIX.WATCH.SIZE_GAP - os.clock()
+	if early > 0 then task.wait(early) end
+end
+-- Asks `test` every frame until it gives something, for at most `limit` seconds. Returns what it gave, or nil.
+function FIX.await(limit, test)
+	local stop = os.clock() + limit
+	repeat
+		local got = test()
+		if got then return got end
+		task.wait()
+	until os.clock() > stop or cancel
+	return nil
+end
+FIX.speed = { mode = "auto", level = 1, cap = 1, clean = 0, hold = 0, recent = {} }
+FIX.repairs, FIX.audited = {}, 0 -- floor -> how many times its missed blocks were gone over; the highest floor already checked
+
+-- Called when a build starts. "auto" looks at the number of blocks (more blocks, more speed, because the build is long);
+-- "careful" and "fast" are the two manual settings.
+function FIX.speedStart(n)
+	local S = FIX.speed
+	if type(S.mode) == "number" then
+		-- a number picked on the speed button is a fixed pace: it does not climb or drop by itself
+		S.cap, S.level = S.mode, S.mode
+		S.clean, S.hold, S.recent = 0, 0, {}
+		FIX.pace = FIX.NUMBERED[S.mode]
+		return
+	end
+	if S.mode == "careful" then
+		S.cap = 1
+	elseif S.mode == "fast" then
+		S.cap = #FIX.PACES
+	else
+		S.cap = n >= 1000 and 4 or n >= 250 and 3 or 2
+	end
+	S.level = math.min(S.cap, S.mode == "fast" and 3 or 2)
+	S.clean, S.hold, S.recent = 0, 0, {}
+	FIX.pace = FIX.PACES[S.level]
+end
+
+-- A block that checked out. After 15 good ones in a row (and no recent trouble) the level goes up, until the cap.
+function FIX.speedGood()
+	local S = FIX.speed
+	if type(S.mode) == "number" then return end
+	S.clean = S.clean + 1
+	if S.hold > 0 then S.hold = S.hold - 1 end
+	if S.level < S.cap and S.hold == 0 and S.clean >= 15 then
+		S.level, S.clean = S.level + 1, 0
+		FIX.pace = FIX.PACES[S.level]
+	end
+end
+
+-- A block that was wrong or missed: one level down, and no climbing again for a while (longer when it keeps happening).
+-- Four of them within two minutes means this build does not like the speed: the cap then comes down to the level it is on.
+function FIX.speedBad()
+	local S = FIX.speed
+	if type(S.mode) == "number" then return end -- (a fixed speed stays where it is put; the block itself is redone slowly)
+	local now = os.clock()
+	local fast = S.mode == "fast" -- the manual Fast setting: a bad block costs one level for a short while, never the whole run
+	S.clean = 0
+	S.recent[#S.recent + 1] = now
+	while S.recent[1] and now - S.recent[1] > 120 do table.remove(S.recent, 1) end
+	S.hold = fast and (8 + 4 * math.min(#S.recent, 5)) or (30 + 20 * math.min(#S.recent, 5))
+	if S.level > (fast and 2 or 1) then S.level = S.level - 1 end
+	if #S.recent >= 4 then S.cap = math.max(fast and 3 or 1, math.min(S.cap, S.level)) end
+	FIX.pace = FIX.PACES[S.level]
+end
+
+-- What a speed setting means: "auto", or a whole number from 1 to 7. The old words come out as numbers ("careful" is 2, "fast" is 5).
+-- nil for anything else.
+function FIX.speedMode(v)
+	if v == "auto" then return "auto" end
+	if v == "careful" then return 2 end
+	if v == "fast" then return 5 end
+	local n = type(v) == "number" and v or (type(v) == "string" and tonumber(v)) or nil
+	if n and n == math.floor(n) and n >= 1 and n <= #FIX.NUMBERED then return math.floor(n) end
+	return nil
+end
+
+-- The slower of two paces (a block that has to be redone is placed at the careful pace, but never faster than the speed picked).
+function FIX.slower(a, b)
+	if a.hover >= b.hover then return a end
+	return b
+end
+
+-- The pace for one block: the pace of the speed setting, except that a block that has to be redone (`careful`: it was wrong or missed)
+-- goes at the careful pace, and never faster than the speed picked (at speed 1 it stays at 1).
+function FIX.blockPace(it)
+	if it.careful then return FIX.slower(FIX.pace, FIX.PACES[1]) end
+	return FIX.pace
+end
+
+-- The pace the speed setting asks for right now (what a block that is not being redone is placed at).
+function FIX.basePace()
+	local S = FIX.speed
+	if type(S.mode) == "number" then return FIX.NUMBERED[S.mode] end
+	return FIX.PACES[S.level]
+end
+
+-- How the speed reads while it works: "speed 5" for a number, "speed 2/3" for Auto (the level it is on, and the highest it may reach).
+function FIX.speedText()
+	local S = FIX.speed
+	if type(S.mode) == "number" then return "speed " .. S.mode end
+	return ("speed %d/%d"):format(S.level, S.cap)
+end
+
+-- How long a build takes, worked out before it starts (a rough guess: once it runs, the card shows what it really takes).
+-- Measured in the live game at speed 7: 0.26 s from one block to the next block of the same type, and about 3 s each time a new block
+-- type has to be picked from the menu (the camera goes up to the next floor then too). There is one pick for every (floor, block type).
+-- A pick (with the turns that come with it) takes about 1.2 s at a pace that watches: 210 blocks with 59 picks took 120 to 124 s, and the
+-- first 765 blocks of a 788 block build 360 s.
+function FIX.paceSeconds(p) return 0.11 + p.hover + p.press + p.after + p.aim + p.poll end
+-- The pace a build of n blocks is made at: the number picked on the speed button, or what Auto climbs to for that size.
+function FIX.paceFor(n)
+	local S = FIX.speed
+	if type(S.mode) == "number" then return FIX.NUMBERED[S.mode] end
+	return FIX.PACES[n >= 1000 and 4 or n >= 250 and 3 or 2]
+end
+-- How many picks a build of n blocks needs when its blocks are not known (builds in the library average well below this).
+function FIX.picksGuess(n) return math.floor(math.min(n, 1.6 * n ^ 0.62) + 0.5) end
+-- How many picks a list of blocks needs: the number of different (floor, block type) pairs. Each block has .name and .rel (a CFrame).
+function FIX.picksOf(list)
+	local seen, k = {}, 0
+	for _, b in ipairs(list) do
+		local key = math.floor(b.rel.Position.Y / 2.5 + 0.5) .. "|" .. b.name
+		if not seen[key] then
+			seen[key] = true
+			k = k + 1
+		end
+	end
+	return k
+end
+-- Seconds for n blocks that need `picks` picks when everything goes well (15 % more for the odd block that is placed again).
+function FIX.estimate(n, picks)
+	local pace = FIX.paceFor(n)
+	return (n * FIX.paceSeconds(pace) + picks * (pace.watch and 1.2 or 3)) * 1.15
+end
+-- A build that needs a lot of scaffold (every scaffold block is placed and taken out again, and switching between it and the real blocks
+-- picks the block type again and again) or that has blocks the game refuses (they are tried again and again) takes much longer: a 62-block
+-- build with 37 scaffold blocks and 4 refused blocks took 6 minutes where the estimate for a clean run was 70 seconds.
+FIX.ESTIMATE_WORST = 5
+-- "about 1\u{2013}6 min", "about 10\u{2013}55 min", "about 1\u{2013}4 h", "about 40 min to 3 h": the range from `lo` to `hi` seconds, rounded the way people read it.
+function FIX.rangeText(lo, hi)
+	local a, b = math.max(1, lo / 60), hi / 60
+	local function rnd(m) return m < 10 and math.max(1, math.floor(m + 0.5)) or math.floor(m / 5 + 0.5) * 5 end
+	if b < 60 then
+		local x, y = rnd(a), rnd(b)
+		if y < 60 then -- (rounded up to 60 minutes it is said in hours below)
+			if y <= x then return ("about %d min"):format(x) end
+			return ("about %d\u{2013}%d min"):format(x, y)
+		end
+	end
+	local function hours(m) return math.floor(m / 30 + 0.5) / 2 end -- (to the nearest half hour)
+	local y = hours(b)
+	if a < 50 then return ("about %d min to %g h"):format(rnd(a), y) end
+	local x = hours(a)
+	if y <= x then return ("about %g h"):format(x) end
+	return ("about %g\u{2013}%g h"):format(x, y)
+end
+-- The sentence for the status box, or nil when the build is too small to be worth saying. `left` = blocks that still have to be placed.
+function FIX.estimateText(n, picks, left)
+	if left < 20 then return nil end
+	local S = FIX.speed
+	local lo = FIX.estimate(left, picks * left / math.max(n, 1))
+	return ("Estimated time: %s at %s. A rough guess: scaffold and blocks the game refuses take extra time."):format(
+		FIX.rangeText(lo, lo * FIX.ESTIMATE_WORST), type(S.mode) == "number" and ("speed " .. S.mode) or "Auto speed")
+end
+-- The card's "time left" while a build runs: the time spent building (pauses are not counted) for each block made, times the blocks still to go.
+function FIX.etaText(spent, made, remaining)
+	local mins = spent / made * remaining / 60
+	return mins < 1 and "under a minute left" or ("about %d min left"):format(math.ceil(mins))
+end
+-- The window scale that really gets used: what was asked, but never so big that the window is taller than the screen.
+function FIX.fitScale(v, screenY, height)
+	if type(v) ~= "number" then v = 1 end
+	local top = 1.5
+	if type(screenY) == "number" and screenY > 200 then top = math.min(top, math.max(0.6, (screenY - 80) / height)) end
+	return math.clamp(v, 0.6, top)
+end
+-- Where the top-left corner of the window goes (screen pixels), so that the window stays on the screen with its title bar in reach when it is
+-- `scale` times bigger than before (`oldScale`). A UIScale grows the window from its top-left corner and leaves the position alone, so a window
+-- that sits at the right edge of the screen (within 40 pixels) is moved so that it keeps that distance from the edge.
+function FIX.windowSpot(x, y, screenX, screenY, width, scale, oldScale)
+	if type(oldScale) == "number" then
+		local margin = screenX - (x + width * oldScale)
+		if margin >= 0 and margin <= 40 then x = screenX - margin - width * scale end
+	end
+	return math.clamp(x, 0, math.max(0, screenX - width * scale)), math.clamp(y, 0, math.max(0, screenY - 52 * scale))
+end
+
+-- The speed button's picker and the API both come here. v is "auto" or a number from 1 to 7 (see FIX.speedMode). Kept in settings.json.
+-- Returns true, or false and why.
+function FIX.setSpeed(v)
+	local mode = FIX.speedMode(v)
+	if mode == nil then return false, "the speed is Auto or a number from 1 to 7" end
+	FIX.speed.mode = mode
+	FIX.settings.speed = mode
+	FIX.settingsSave()
+	if FIX.ui.speedLook then FIX.ui.speedLook() end
+	if running then FIX.speedStart(#(FIX.items or {})) end -- (takes effect at once)
+	return true
+end
+
+function FIX.speedToast()
+	local m = FIX.speed.mode
+	if type(m) == "number" then return ("Speed %d: %s"):format(m, FIX.SPEED_WORDS[m]) end
+	if m == "auto" then return "Speed: Auto, by the size of the build" end
+	return "Speed: " .. tostring(m)
+end
+
+-- Failures that have nothing to do with how fast the script clicks: there was nothing to place the block against, or the
+-- camera could not see the face. They must not slow the speed down.
+function FIX.noSurface(failure)
+	return tostring(failure):find("no grid cell on that face", 1, true) ~= nil
+end
+-- The preview came out a whole number of cells from the spot every time (see placeCore and placeExact): the cell the block hangs from has
+-- nothing next to it yet, or something near its end pulls it over, so the game puts the block one cell (or more) away.
+FIX.WHOLE_OFF = ", a whole number of cells off"
+function FIX.wholeOff(failure)
+	local text = tostring(failure)
+	if text:find(FIX.WHOLE_OFF, 1, true) then return true end
+	if text:find("wrong side of this face", 1, true) then -- (the same thing read from the other side: the closest reading was whole cells away)
+		local closest = tonumber(text:match("closest ([%d%.]+) studs"))
+		if closest and closest >= CFG.GRID * 0.8 then
+			local r = closest / CFG.GRID
+			if math.abs(r - math.floor(r + 0.5)) < 0.08 then return true end
+			-- a diagonal: whole cells along two or three directions, so the squares add up to a whole number (3.53 = 2.5 x 1.41)
+			local q = r * r
+			return math.abs(q - math.floor(q + 0.5)) < 0.06
+		end
+	end
+	return false
+end
+function FIX.notSpeed(failure, it)
+	local text = tostring(failure)
+	if FIX.noSurface(text) or FIX.wholeOff(text) or text:find("the camera could not see the face", 1, true) ~= nil
+		or text:find("nothing to attach", 1, true) ~= nil or text:find(FIX.OVERLAID, 1, true) ~= nil or text == FIX.SHOP then
+		return true
+	end
+	-- A block smaller than a cell (a plate) whose preview came out a whole number of half cells from the spot is aimed at the
+	-- wrong half of its cell: that says nothing about how fast the script clicks. (Measured: a few misses of HalfPlates and
+	-- QuarterPlates took the speed from 4 down to 2 for the rest of the build.)
+	if it and it.dims and math.min(it.dims.X, it.dims.Y, it.dims.Z) < CFG.GRID - 0.1
+		and (text:find("never lined up", 1, true) or text:find("wrong side", 1, true)) then
+		local closest = tonumber(text:match("closest ([%d%.]+) studs"))
+		if closest and closest > 0.5 then
+			local q = (closest / (CFG.GRID / 2)) ^ 2 -- (two half-cell errors along the face: the squares add up to a whole number)
+			return math.abs(q - math.floor(q + 0.5)) < 0.15
+		end
+	end
+	return false
+end
+-- Test option (off by default): FIX.only = { min = Vector3, max = Vector3, shift = Vector3 } copies only the blocks of
+-- the source build inside that box (measured from the source plot's middle) and moves them by `shift` on your plot.
+function FIX.inWindow(from, m)
+	local o, p = FIX.only, from:PointToObjectSpace(m:GetPivot().Position)
+	return p.X >= o.min.X and p.X <= o.max.X and p.Y >= o.min.Y and p.Y <= o.max.Y and p.Z >= o.min.Z and p.Z <= o.max.Z
+end
+-- Live trace of every aiming move, readable from outside through env.__PC_AUTO_API.trace() (newest 4000 lines).
+env.__PC_AUTO_TRACE = {}
+function FIX.trace(text)
+	local t = env.__PC_AUTO_TRACE
+	t[#t + 1] = ("%.2f %s"):format(os.clock() % 100000, text)
+	if #t > 4000 then table.remove(t, 1) end
+end
+function FIX.cylAxis(name)
+	local cached = FIX.axes[name]
+	if cached ~= nil then return cached or nil end
+	local axis = false
+	local rec = loadCatalog().byName[name]
+	local keep = false
+	for _, word in ipairs(CFG.KEEP_ROTATION) do
+		if name:find(word, 1, true) then keep = true break end
+	end
+	if rec and not keep then
+		local solid, count, clean = nil, 0, true
+		for _, d in ipairs(rec.model:GetDescendants()) do
+			if d:IsA("DataModelMesh") or d:IsA("Constraint") or d:IsA("BodyMover") or d:IsA("SurfaceGui")
+				or d:IsA("Decal") then
+				clean = false
+			elseif d:IsA("BasePart") and d.Transparency < 1 then
+				count = count + 1
+				solid = d
+			end
+		end
+		if clean and count == 1 and solid.ClassName == "Part" and solid.Shape == Enum.PartType.Cylinder then
+			axis = rec.model:GetPivot():VectorToObjectSpace(solid.CFrame.RightVector)
+		end
+	end
+	FIX.axes[name] = axis
+	return axis or nil
+end
+
+local function anyRotation(name)
+	if CFG.ANY_ROTATION[name] then return true end
+	for _, word in ipairs(CFG.KEEP_ROTATION) do
+		if name:find(word, 1, true) then return false end
+	end
+	local rec = loadCatalog().byName[name]
+	if rec and isPlainBox(rec.model) then return true end
+	return FIX.cylAxis(name) ~= nil
+end
+
+---------------------------------------------------------------- builds
+local function folder()
+	for _, c in ipairs(workspace:GetChildren()) do
+		if c:IsA("Folder") and c.Name:match(GAME.BUILDS) then return c end
+	end
+end
+
+local function myBuild()
+	local f = folder()
+	return f and f:FindFirstChild(lp.Name) or workspace:FindFirstChild(lp.Name .. " Aircraft")
+end
+
+-- Mid-run, something of yours that was there a moment ago gets a few seconds to come back.
+local function patient(get)
+	local found = get()
+	if not found and busy and stats.placed + stats.scaffold > 0 then
+		local stop = os.clock() + CFG.VANISH_WAIT
+		repeat
+			task.wait(0.25)
+			found = get()
+		until found or cancel or os.clock() > stop
+	end
+	return found
+end
+
+-- Your build model; nil until the first block exists. Looked up again whenever it is gone.
+local function current()
+	if not (mineRef and mineRef.Parent) then mineRef = patient(myBuild) end
+	return mineRef
+end
+
+local function findZone(playerName)
+	local zones = workspace:FindFirstChild(GAME.ZONES)
+	for _, z in ipairs(zones and zones:GetChildren() or {}) do
+		local owner = z:FindFirstChild("Owner")
+		if z:IsA("BasePart") and owner and owner:IsA("ObjectValue") and owner.Value and owner.Value.Name == playerName then
+			return z
+		end
+	end
+end
+
+local function zoneOf(playerName)
+	if playerName ~= lp.Name then return findZone(playerName) end
+	return patient(function() return findZone(playerName) end)
+end
+
+-- Every part in a build, whatever kind it is: each Model with geometry, including ones inside Folders.
+local function partsOf(container, found)
+	found = found or {}
+	for _, c in ipairs(container:GetChildren()) do
+		if c:IsA("Folder") then
+			partsOf(c, found)
+		elseif c:IsA("Model") and c:FindFirstChildWhichIsA("BasePart", true) then
+			found[#found + 1] = c
+		end
+	end
+	return found
+end
+
+-- While a player's plane is spawned the game keeps their plot build in this folder (ReplicatedStorage.TemporarlyAircraftStorage, its own
+-- spelling) and moves it back onto the plot when they despawn. It is whole there, with its parts where they were, so it reads like a plot build.
+function FIX.storage()
+	local root = FIX.storageRoot or ReplicatedStorage
+	local ref = FIX.storageRef -- (found once, found again if it is ever replaced)
+	if ref and ref.Parent == root then return ref end
+	FIX.storageRef = nil
+	local ok, kids = pcall(function() return root:GetChildren() end)
+	for _, c in ipairs(ok and kids or {}) do
+		if c:IsA("Folder") and c.Name:match("^Temporar%w*AircraftStorage$") then
+			FIX.storageRef = c
+			return c
+		end
+	end
+end
+
+-- Is this build one that belongs on a plot: in the plot folder, or in the game's storage while its owner's plane is spawned?
+function FIX.isPlotBuild(src)
+	local p = src and src.Parent
+	if not p then return false end
+	if p == folder() then return true end
+	local store = FIX.storage()
+	return store ~= nil and p == store
+end
+
+-- Where a player's build is right now: (model, "plot") on their plot, (model, "stored") in the game's storage while their plane is
+-- spawned, or (model, "flying") their plane itself when there is no plot build to be found (a game without plots, say). Nothing else.
+function FIX.plotOf(name, store)
+	local f = folder()
+	if store == nil then store = FIX.storage() end -- (FIX.scanBuilds looks the storage up once and passes it, false when there is none)
+	local m = f and f:FindFirstChild(name)
+	if m and m:IsA("Model") then return m, "plot" end
+	m = store and store:FindFirstChild(name)
+	if m and m:IsA("Model") then return m, "stored" end
+	m = workspace:FindFirstChild(name .. " Aircraft")
+	if m and m:IsA("Model") then return m, "flying" end
+end
+
+-- How many blocks a build has (the models that hold parts).
+function FIX.countBlocks(model) return #partsOf(model) end
+
+-- A cheap fingerprint of a build on a plot: it changes when blocks are added or taken away (nothing is counted to get it).
+function FIX.sigOf(m) return ("%s:%d"):format(tostring(m:GetAttribute("Blocks")), #m:GetChildren()) end
+
+-- One quick look at everybody's build (players who are in the game): player name -> { model, where, sig }, which players have a build
+-- being loaded onto their plot right now, and who is in the game. While the game swaps a build it has models called "Loading <name>" and
+-- "RemovingBuildCraft <name>" in the plot folder: they are not builds (a player's name never has a space in it), so they are never listed.
+function FIX.scanBuilds()
+	local out, loading, here = {}, {}, {}
+	local store = FIX.storage() or false
+	for _, p in ipairs(Players:GetPlayers()) do
+		here[p.Name] = true
+		local m, where = FIX.plotOf(p.Name, store)
+		if m then out[p.Name] = { model = m, where = where, sig = where == "plot" and FIX.sigOf(m) or nil } end
+	end
+	local f = folder()
+	for _, m in ipairs(f and f:GetChildren() or {}) do
+		local waiting = m.Name:match("^Loading (.+)$")
+		if waiting and here[waiting] then loading[waiting] = true end
+	end
+	return out, loading, here
+end
+
+-- A new card for a player's build, or nil when there is nothing in it to show.
+function FIX.rowNew(name, info, loading)
+	local count = FIX.countBlocks(info.model)
+	if count == 0 then return nil end
+	return { name = name, model = info.model, where = info.where, sig = info.sig, count = count, loading = loading or nil }
+end
+
+-- Brings one player's card up to date with what is there now (`info` from FIX.scanBuilds, nil when the player has no build). Blocks are
+-- counted only when the build is on the plot and has changed, or has just come back onto it, or is a different build altogether; a build
+-- that is out (spawned) is left exactly as it was. Returns what happened: "new" (a different build), "back" (on the plot again), "edit"
+-- (blocks added or taken away), "tag" (only the note about spawned / loading changed), "gone" (nothing to show any more) or nil.
+function FIX.rowSync(row, info, loading)
+	local wasWhere, wasLoading = row.where, row.loading
+	if not info then
+		if loading then -- (the game is swapping their build: the card waits for the new one)
+			row.loading = true
+			return (not wasLoading) and "tag" or nil
+		end
+		return "gone"
+	end
+	row.loading = loading or nil
+	if info.model ~= row.model then
+		row.model, row.where, row.sig = info.model, info.where, info.sig
+		row.count = FIX.countBlocks(info.model)
+		return row.count > 0 and "new" or "gone"
+	end
+	row.where = info.where
+	if info.where == "plot" and (wasWhere ~= "plot" or info.sig ~= row.sig) then
+		row.sig = info.sig
+		row.count = FIX.countBlocks(info.model)
+		if row.count == 0 then return "gone" end
+		return wasWhere ~= "plot" and "back" or "edit"
+	end
+	if wasWhere ~= row.where or wasLoading ~= row.loading then return "tag" end
+end
+
+-- Every other player's build, one for each player in the game (see FIX.plotOf): { model, name, player, count, where }.
+local function builds()
+	local found = {}
+	for name, info in pairs((FIX.scanBuilds())) do
+		if name ~= lp.Name then
+			local count = FIX.countBlocks(info.model)
+			if count > 0 then
+				found[#found + 1] = { model = info.model, name = info.model.Name, player = name, count = count, where = info.where }
+			end
+		end
+	end
+	return found
+end
+
+-- The build of that player (by their name, or the name of their plane), as builds() lists it.
+function FIX.buildNamed(name)
+	for _, b in ipairs(builds()) do
+		if b.name == name or b.player == name then return b end
+	end
+end
+
+-- Is this model your own build: the one on your plot, or the one the game keeps while your plane is spawned?
+function FIX.isMine(x)
+	if x == nil then return false end
+	if x == myBuild() then return true end
+	local m = FIX.plotOf(lp.Name)
+	return m ~= nil and x == m
+end
+
+---------------------------------------------------------------- shapes and rotations
+-- Half size of a rotated box measured along the world axes.
+local function halfExtent(cf, size)
+	local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+	local x, y, z = size.X / 2, size.Y / 2, size.Z / 2
+	return Vector3.new(
+		math.abs(r.X) * x + math.abs(u.X) * y + math.abs(l.X) * z,
+		math.abs(r.Y) * x + math.abs(u.Y) * y + math.abs(l.Y) * z,
+		math.abs(r.Z) * x + math.abs(u.Z) * y + math.abs(l.Z) * z)
+end
+
+local function rotOf(cf) return cf - cf.Position end
+local function vec(v) return ("%.2f,%.2f,%.2f"):format(v.X, v.Y, v.Z) end
+local function sameRot(a, b)
+	return a.RightVector:Dot(b.RightVector) > 0.99 and a.UpVector:Dot(b.UpVector) > 0.99
+end
+
+-- The 24 ways a block can be turned in 90 degree steps.
+local CARDINALS = {}
+do
+	local list = { CFrame.new() }
+	local turns = { CFrame.Angles(0, math.pi / 2, 0), CFrame.Angles(math.pi / 2, 0, 0), CFrame.Angles(0, 0, math.pi / 2) }
+	local i = 1
+	while list[i] do
+		for _, t in ipairs(turns) do
+			local r = t * list[i]
+			local new = true
+			for _, s in ipairs(list) do
+				if sameRot(s, r) then new = false break end
+			end
+			if new then list[#list + 1] = r end
+		end
+		i = i + 1
+	end
+	CARDINALS = list
+end
+
+-- The 90 degree turn closest to `cf`, and how close it is (3 = identical, below 2.99 = visibly off).
+local function nearestCardinal(cf)
+	local best, bestScore = CARDINALS[1], -math.huge
+	for _, r in ipairs(CARDINALS) do
+		local s = r.RightVector:Dot(cf.RightVector) + r.UpVector:Dot(cf.UpVector) + r.LookVector:Dot(cf.LookVector)
+		if s > bestScore then best, bestScore = r, s end
+	end
+	return best, bestScore
+end
+
+-- True if a box with these dimensions fills the same space turned like `a` as turned like `b`.
+local function sameBox(a, b, dims)
+	local len = { dims.X, dims.Y, dims.Z }
+	local ax = { a.RightVector, a.UpVector, a.LookVector }
+	local bx = { b.RightVector, b.UpVector, b.LookVector }
+	for i = 1, 3 do
+		local match = false
+		for j = 1, 3 do
+			if math.abs(ax[i]:Dot(bx[j])) > 0.99 and math.abs(len[i] - len[j]) < 0.1 then match = true end
+		end
+		if not match then return false end
+	end
+	return true
+end
+
+-- Is this orientation good enough for the block? A plain cylinder only has to point its axis the same way, and
+-- only the same way round when the block sits at one end of its cell (a plate: see FIX.axisSigned).
+-- While a block is being placed from an exact plan, `it.wantRot` is the one turn the plan was made for.
+local function rotOk(it, cf)
+	if it.wantRot then return sameRot(cf, it.wantRot) end
+	local axis = FIX.cylAxis(it.name)
+	if axis then
+		local dot = cf:VectorToWorldSpace(axis):Dot(it.target:VectorToWorldSpace(axis))
+		if FIX.axisSigned(it.name, axis) then return dot > 0.99 end
+		return math.abs(dot) > 0.99
+	end
+	if it.anyRot then return sameBox(cf, it.target, it.dims) end
+	return sameRot(cf, it.target)
+end
+
+-- Which grid phase a turn of the block snaps to: where the block's corner rule puts its centre, modulo one cell.
+-- Two turns with the same text snap to the same spots; different texts snap half a cell (or more) apart.
+local function latticeSig(it, rot)
+	local shift = rot:VectorToWorldSpace(Vector3.new(
+		(it.dims.X - CFG.GRID) / 2, (it.dims.Y - CFG.GRID) / 2, (it.dims.Z - CFG.GRID) / 2))
+	local function phase(v)
+		local m = v % CFG.GRID
+		if m > CFG.GRID - 0.05 then m = 0 end
+		return math.floor(m * 10 + 0.5)
+	end
+	return ("%d,%d,%d"):format(phase(shift.X), phase(shift.Y), phase(shift.Z))
+end
+
+---------------------------------------------------------------- mapping
+-- The frame their build is measured from, and the matching frame on your side.
+-- Plots share the block grid relative to the plot part, so no PilotSeat is needed for a build on a plot.
+-- For an aircraft that has left its plot, `to` stays nil unless you already have a seat: frameAndFloors then
+-- chooses it so the lowest block rests on your plot.
+-- NEW: for a build on a plot, when both of you have a PilotSeat, `alt` is a second way of lining things up: on the
+-- two seats. It is only offered when the move is a yaw turn in 90 degree steps plus whole grid steps, so every block
+-- still lands on the grid. `prepare` decides which of the two is used.
+local function anchors(src, mine)
+	local ours = zoneOf(lp.Name)
+	if type(src) == "table" then return FIX.savedAnchors(src, mine, ours) end -- a saved build (see FIX.restore)
+	local theirs = FIX.isPlotBuild(src) and zoneOf(src.Name)
+	if theirs then
+		if not ours then return nil, "You have no building plot yet. Claim one, then try again." end
+		-- FIX.only (test option, see the API at the end) copies just a window of the build, moved by `shift`
+		local anchor = { from = theirs.CFrame, to = ours.CFrame * CFrame.new(FIX.only and FIX.only.shift or Vector3.zero), zone = ours }
+		local a = src:FindFirstChild(GAME.SEAT)
+		local b = mine and mine:FindFirstChild(GAME.SEAT)
+		if a and b and not FIX.only then
+			local la = theirs.CFrame:ToObjectSpace(a:GetPivot())
+			local lb = ours.CFrame:ToObjectSpace(b:GetPivot())
+			local move = lb * la:Inverse() -- their plot space to your plot space
+			local _, score = nearestCardinal(rotOf(move))
+			local function onGrid(v, step)
+				local r = math.abs(v) % step
+				return math.min(r, step - r) < 0.25
+			end
+			local p = move.Position
+			if move.UpVector.Y > 0.99 and score >= 2.99
+				and onGrid(p.X, CFG.GRID) and onGrid(p.Z, CFG.GRID) and onGrid(p.Y, CFG.HALF_STEP) then
+				anchor.alt = { from = a:GetPivot(), to = b:GetPivot(), zone = ours, bySeat = true, shift = p }
+			end
+		end
+		return anchor
+	end
+	local a = src:FindFirstChild(GAME.SEAT)
+	if not a then return nil, "That aircraft is off its plot and has no seat to measure from. Pick its owner's build on the plot." end
+	local b = mine and mine:FindFirstChild(GAME.SEAT)
+	if b then return { from = a:GetPivot(), to = b:GetPivot(), zone = ours } end
+	if not ours then return nil, "You have no building plot yet. Claim one (or place your PilotSeat), then try again." end
+	return { from = a:GetPivot(), zone = ours }
+end
+
+-- One pass with no waiting, so a build that is moving is still read as a single snapshot.
+local function mapBuild(src, from)
+	if type(src) == "table" then return FIX.restore(src, from) end -- a saved build
+	local items, unknown = {}, {}
+	for _, m in ipairs(partsOf(src)) do
+		local inside = not FIX.only or FIX.inWindow(from, m)
+		local name, others
+		if inside then name, others = identify(m) end
+		if inside and name and FIX.only and FIX.only.skip and FIX.only.skip[name] then inside = false end
+		if not inside then
+			-- outside the window chosen with FIX.only: left out
+		elseif not name then
+			unknown[#unknown + 1] = partKey(mainPart(m))
+		else
+			local part, template = mainPart(m), loadCatalog().byName[name].part
+			local boxCF, size = m:GetBoundingBox()
+			local pivot = m:GetPivot()
+			local off = pivot:ToObjectSpace(boxCF) -- pivot to box centre
+			local cols
+			if FIX.wantColors then -- (only a save reads colours: walking every part of every block is not needed for a build)
+				local okCols, got = pcall(FIX.blockColors, m, name)
+				cols = okCols and got or nil
+			end
+			items[#items + 1] = {
+				name = name, others = others, size = size, tries = 0, off = off, cols = cols,
+				dims = halfExtent(off, size) * 2, -- size along the block's own axes
+				anyRot = anyRotation(name),
+				rel = from:ToObjectSpace(pivot), box = from:ToObjectSpace(boxCF),
+				painted = part.Material ~= template.Material or not sameColor(part.Color, template.Color),
+			}
+		end
+	end
+	return items, unknown
+end
+
+local function plotTop(zone) return zone.Position.Y + zone.Size.Y / 2 end
+
+-- Places every block relative to `origin` and orders them floor by floor, by the bottom of each block.
+-- A block that is not on a clean 90 degree turn (a moving part caught mid-swing) is snapped to the nearest turn
+-- and marked `loose`, so it is placed approximately instead of never.
+local function sortFloors(items, origin)
+	local lowest = math.huge
+	local _, originScore = nearestCardinal(rotOf(origin))
+	local snapOk = originScore >= 2.99
+	for _, it in ipairs(items) do
+		local target = origin * it.rel
+		it.loose = it.looseHint -- (a saved build remembers which blocks were off-angle when it was read)
+		if snapOk then
+			local snapped, score = nearestCardinal(rotOf(target))
+			if score < 2.99 then
+				target = CFrame.new(target.Position) * snapped
+				it.loose = true
+			end
+		end
+		local box = target * it.off
+		it.target = target
+		it.boxCF = box
+		it.center = box.Position
+		it.half = halfExtent(box, it.size)
+		it.bottom = it.center.Y - it.half.Y
+		it.rotKey = FIX.rotCode(rotOf(target)) -- (blocks turned the same way are built one after another: fewer turns of the preview)
+		lowest = math.min(lowest, it.bottom)
+	end
+	for _, it in ipairs(items) do
+		it.level = math.floor((it.bottom - lowest) / CFG.FLOOR_HEIGHT + 0.5)
+	end
+	table.sort(items, function(a, b)
+		if a.level ~= b.level then return a.level < b.level end
+		if a.name ~= b.name then return a.name < b.name end
+		if a.rotKey ~= b.rotKey then return a.rotKey < b.rotKey end
+		if a.center.X ~= b.center.X then return a.center.X < b.center.X end
+		return a.center.Z < b.center.Z
+	end)
+	local floors, last = 0, nil
+	for _, it in ipairs(items) do
+		if it.level ~= last then
+			floors, last = floors + 1, it.level
+		end
+		it.floor = floors
+	end
+	return floors, lowest
+end
+
+-- Settles the frame on your side (when you have no seat yet, the lowest block rests on your plot) and sorts.
+local function frameAndFloors(anchor, items)
+	if not anchor.to then
+		local zone = anchor.zone
+		local top = plotTop(zone)
+		local base = CFrame.new(zone.Position.X, top, zone.Position.Z) * rotOf(zone.CFrame)
+		local _, lowest = sortFloors(items, base)
+		anchor.to = CFrame.new(0, top - lowest, 0) * base
+	end
+	return sortFloors(items, anchor.to)
+end
+
+-- Face contact (within TOUCH_GAP): overlapping on at least two axes, close on the third.
+-- (written out axis by axis: it is called millions of times on a big build, and the loop used to make a table every call)
+local function touching(a, b)
+	local ac, bc, ah, bh, gap = a.center, b.center, a.half, b.half, CFG.TOUCH_GAP
+	local overlaps = 0
+	local reach = ah.X + bh.X
+	local d = math.abs(ac.X - bc.X)
+	if d > reach + gap then return false end
+	if d < reach - 0.1 then overlaps = overlaps + 1 end
+	reach = ah.Y + bh.Y
+	d = math.abs(ac.Y - bc.Y)
+	if d > reach + gap then return false end
+	if d < reach - 0.1 then overlaps = overlaps + 1 end
+	reach = ah.Z + bh.Z
+	d = math.abs(ac.Z - bc.Z)
+	if d > reach + gap then return false end
+	if d < reach - 0.1 then overlaps = overlaps + 1 end
+	return overlaps >= 2
+end
+-- A coarse grid over boxes ({center, half}): finding the boxes near one box then looks at a few cells instead of all boxes.
+FIX.CELL = 5
+local function cellKey(x, y, z) return ((x + 16384) * 32768 + (y + 16384)) * 32768 + (z + 16384) end
+function FIX.gridAdd(grid, entry)
+	local c, h, cell = entry.center, entry.half, FIX.CELL
+	for x = math.floor((c.X - h.X) / cell), math.floor((c.X + h.X) / cell) do
+		for y = math.floor((c.Y - h.Y) / cell), math.floor((c.Y + h.Y) / cell) do
+			for z = math.floor((c.Z - h.Z) / cell), math.floor((c.Z + h.Z) / cell) do
+				local k = cellKey(x, y, z)
+				local list = grid[k]
+				if list then list[#list + 1] = entry else grid[k] = { entry } end
+			end
+		end
+	end
+end
+-- Takes a box out of the grid again (its center and half must still be the ones it was put in with).
+function FIX.gridTake(grid, entry)
+	local c, h, cell = entry.center, entry.half, FIX.CELL
+	for x = math.floor((c.X - h.X) / cell), math.floor((c.X + h.X) / cell) do
+		for y = math.floor((c.Y - h.Y) / cell), math.floor((c.Y + h.Y) / cell) do
+			for z = math.floor((c.Z - h.Z) / cell), math.floor((c.Z + h.Z) / cell) do
+				local list = grid[cellKey(x, y, z)]
+				local at = list and table.find(list, entry)
+				if at then
+					list[at] = list[#list]
+					list[#list] = nil
+				end
+			end
+		end
+	end
+end
+-- Calls test(entry) for the boxes in the cells that the box (c, h) grown by `grow` reaches; stops at the first true.
+function FIX.gridFind(grid, c, h, grow, test)
+	local cell = FIX.CELL
+	for x = math.floor((c.X - h.X - grow) / cell), math.floor((c.X + h.X + grow) / cell) do
+		for y = math.floor((c.Y - h.Y - grow) / cell), math.floor((c.Y + h.Y + grow) / cell) do
+			for z = math.floor((c.Z - h.Z - grow) / cell), math.floor((c.Z + h.Z + grow) / cell) do
+				local list = grid[cellKey(x, y, z)]
+				if list then
+					for i = 1, #list do
+						if test(list[i]) then return list[i] end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Blocks with no chain of contact down to the plot or to one of the support boxes.
+local function floating(items, zone, supports)
+	local top = plotTop(zone)
+	local gap = CFG.TOUCH_GAP
+	local itemGrid, supportGrid = {}, {}
+	for _, it in ipairs(items) do FIX.gridAdd(itemGrid, it) end
+	for _, sp in ipairs(supports) do FIX.gridAdd(supportGrid, sp) end
+	local held, queue = {}, {}
+	for _, it in ipairs(items) do
+		local ok = it.bottom - top <= gap
+		if not ok then
+			ok = FIX.gridFind(supportGrid, it.center, it.half, gap, function(sp) return touching(it, sp) end) ~= nil
+		end
+		if ok then
+			held[it] = true
+			queue[#queue + 1] = it
+		end
+	end
+	local i = 1
+	while queue[i] do
+		local q = queue[i]
+		FIX.gridFind(itemGrid, q.center, q.half, gap, function(it)
+			if not held[it] and touching(q, it) then
+				held[it] = true
+				queue[#queue + 1] = it
+			end
+			return false
+		end)
+		i = i + 1
+	end
+	local loose = {}
+	for _, it in ipairs(items) do
+		if not held[it] then loose[#loose + 1] = it end
+	end
+	table.sort(loose, function(a, b) return a.bottom < b.bottom end)
+	return loose, top
+end
+
+local function ghost(name)
+	local f = workspace.CurrentCamera:FindFirstChild(GAME.PREVIEW)
+	if not f then return nil end
+	for _, c in ipairs(f:GetChildren()) do
+		if c:IsA("Model") and (not name or looksLike(c, name)) then return c end
+	end
+end
+
+---------------------------------------------------------------- what stands on your plot
+-- Is this block already standing (by its spot, and for blocks that look the same turned any way, by its box)?
+-- The plain way is to look at every block of that type, which is slow when the type has hundreds on the plot and
+-- hundreds of blocks are asked about in every step (it was most of the time a step took). So after a few questions
+-- about one list the parts are filed by the 2.5 stud cell they sit in, and only the cells around the spot are looked at.
+-- Both ways give the same answer: a part within reach of the spot always sits in one of those cells.
+local function existsLinear(list, it, tol)
+	for _, p in ipairs(list) do
+		if sameRot(p.cf, it.target) then
+			if (p.cf.Position - it.target.Position).Magnitude < tol then return true end
+		elseif it.anyRot and rotOk(it, p.cf) and (p.center - it.center).Magnitude < tol then
+			return true
+		end
+	end
+	return false
+end
+
+local FILE_CELL = 2.5
+local filed = setmetatable({}, { __mode = "k" }) -- list -> { asked = how many times, cf = grid, center = grid }
+
+local function filePut(grid, pos, part)
+	local x, y, z = math.floor(pos.X / FILE_CELL), math.floor(pos.Y / FILE_CELL), math.floor(pos.Z / FILE_CELL)
+	local gx = grid[x]
+	if not gx then gx = {} grid[x] = gx end
+	local gy = gx[y]
+	if not gy then gy = {} gx[y] = gy end
+	local cell = gy[z]
+	if not cell then gy[z] = { part } else cell[#cell + 1] = part end
+end
+
+local function fileTake(grid, pos, part)
+	local gx = grid[math.floor(pos.X / FILE_CELL)]
+	local gy = gx and gx[math.floor(pos.Y / FILE_CELL)]
+	local cell = gy and gy[math.floor(pos.Z / FILE_CELL)]
+	local at = cell and table.find(cell, part)
+	if at then table.remove(cell, at) end
+end
+
+-- Calls test(part) for each part filed within `reach` cells of pos; true as soon as one test says so.
+local function fileFind(grid, pos, reach, test)
+	local x, y, z = math.floor(pos.X / FILE_CELL), math.floor(pos.Y / FILE_CELL), math.floor(pos.Z / FILE_CELL)
+	for dx = -reach, reach do
+		local gx = grid[x + dx]
+		if gx then
+			for dy = -reach, reach do
+				local gy = gx[y + dy]
+				if gy then
+					for dz = -reach, reach do
+						local cell = gy[z + dz]
+						if cell then
+							for i = 1, #cell do
+								if test(cell[i]) then return true end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function exists(snap, it)
+	local list = snap[it.name]
+	if not list or #list == 0 then return false end
+	local tol = it.loose and CFG.APPROX_RADIUS or CFG.POS_TOL
+	local f = filed[list]
+	if not f then
+		f = { asked = 0 }
+		filed[list] = f
+	end
+	f.asked = f.asked + 1
+	if f.asked <= 6 and not f.cf then return existsLinear(list, it, tol) end
+	if not f.cf then
+		f.cf, f.center = {}, {}
+		for _, p in ipairs(list) do
+			filePut(f.cf, p.cf.Position, p)
+			filePut(f.center, p.center, p)
+		end
+	end
+	local reach = math.max(1, math.ceil(tol / FILE_CELL))
+	local target = it.target
+	local at = target.Position
+	if fileFind(f.cf, at, reach, function(p)
+		return sameRot(p.cf, target) and (p.cf.Position - at).Magnitude < tol
+	end) then
+		return true
+	end
+	if it.anyRot then
+		local centre = it.center
+		return fileFind(f.center, centre, reach, function(p)
+			return not sameRot(p.cf, target) and rotOk(it, p.cf) and (p.center - centre).Magnitude < tol
+		end)
+	end
+	return false
+end
+FIX.existsLinear = existsLinear -- (kept so a test can check that both ways agree)
+
+-- The record of the blocks that stand in your build. A run asks what stands several times for every block it places (before it chooses
+-- a block, before the click and after it). Reading every block each time took longer and longer as the build grew, so now only what is
+-- new or gone since the last look is read.
+-- A block on a plot stays where it is, but the whole build can be moved with the game's own tool: every look compares a few blocks with
+-- the record, and everything is read again when one is somewhere else. (All of it is also read again when a run starts, after a pause and
+-- before the build goes up a floor.)
+--   entries  { m = model, name, cf = pivot, center, half } for every block with a part in it
+--   list     the models alone (a new table whenever something changes, so an older one can be compared with it)
+--   snap     block type -> its entries                 grid      the entries by where they are (for FIX.gridFind)
+--   version  goes up with every change                 grew      when the last new block was seen
+do
+	local YOUNG = 1 -- seconds: the parts of a new block can still be arriving, so it is read again on every look for that long
+
+	local function measure(m, parts)
+		local name = identify(m) or m.Name
+		local box, size = m:GetBoundingBox()
+		return { m = m, name = name, cf = m:GetPivot(), center = box.Position, half = halfExtent(box, size), parts = parts }
+	end
+	local function same(a, b)
+		return a.name == b.name and (a.cf.Position - b.cf.Position).Magnitude < 0.001 and (a.center - b.center).Magnitude < 0.001
+			and (a.half - b.half).Magnitude < 0.001 and sameRot(a.cf, b.cf)
+	end
+	-- files an entry by its type and by its spot, and takes it out of there again
+	local function file(S, e)
+		local list = S.snap[e.name]
+		if not list then
+			list = {}
+			S.snap[e.name] = list
+		end
+		list[#list + 1] = e
+		local f = filed[list]
+		if f and f.cf then
+			filePut(f.cf, e.cf.Position, e)
+			filePut(f.center, e.center, e)
+		end
+		FIX.gridAdd(S.grid, e)
+		if S.cells then FIX.takeCells(S, e) end
+	end
+	local function unfile(S, e)
+		local list = S.snap[e.name]
+		local at = list and table.find(list, e)
+		if at then table.remove(list, at) end
+		local f = list and filed[list]
+		if f and f.cf then
+			fileTake(f.cf, e.cf.Position, e)
+			fileTake(f.center, e.center, e)
+		end
+		FIX.gridTake(S.grid, e)
+		for _, key in ipairs(e.cells or {}) do
+			if S.cells and S.cells[key] == e then S.cells[key] = nil end
+		end
+		e.cells = nil
+	end
+	local function put(S, e, first)
+		if not first then
+			S.list = table.clone(S.list)
+			S.version, S.grew = S.version + 1, os.clock()
+		end
+		S.list[#S.list + 1] = e.m
+		S.entries[#S.entries + 1] = e
+		e.on = true
+		file(S, e)
+	end
+	local function add(S, c, first)
+		if S.of[c] then return end
+		S.of[c] = true
+		if c:IsA("Folder") then -- (the game keeps an empty one in every build; one with blocks in it means that all is read every time)
+			S.folders[#S.folders + 1] = c
+			for _, m in ipairs(partsOf(c)) do
+				S.deep = true
+				put(S, measure(m), first)
+			end
+		elseif c:IsA("Model") then
+			local ready = c:FindFirstChildWhichIsA("BasePart", true) ~= nil
+			local e = ready and measure(c, not first and #c:GetDescendants() or nil) or { m = c }
+			if ready then put(S, e, first) end
+			if not (first and ready) then
+				e.born = os.clock()
+				S.young[#S.young + 1] = e
+			end
+		end
+	end
+	local function readAll(m)
+		local old = FIX.stand
+		local S = { model = m, of = {}, entries = {}, list = {}, young = {}, folders = {}, snap = {}, grid = {}, peek = 0,
+			version = (old and old.version or 0) + 1, grew = old and old.model == m and old.grew or 0 }
+		local kids = m:GetChildren()
+		for i = 1, #kids do add(S, kids[i], true) end
+		S.kids, S.last, S.at = #kids, kids[#kids], os.clock()
+		FIX.stand = S
+		return S
+	end
+	-- Something was taken away: whatever is not among the children any more leaves the record.
+	local function dropGone(S, kids)
+		local here = {}
+		for i = 1, #kids do here[kids[i]] = true end
+		local entries, list, young = {}, {}, {}
+		for _, e in ipairs(S.entries) do
+			if here[e.m] then
+				entries[#entries + 1], list[#list + 1] = e, e.m
+			else
+				unfile(S, e)
+			end
+		end
+		for _, e in ipairs(S.young) do
+			if here[e.m] then young[#young + 1] = e end
+		end
+		for c in pairs(S.of) do
+			if not here[c] then S.of[c] = nil end
+		end
+		S.entries, S.list, S.young = entries, list, young
+		S.version = S.version + 1
+		for i = 1, #kids do add(S, kids[i]) end
+	end
+	local function filled(S)
+		for _, f in ipairs(S.folders) do
+			if #partsOf(f) > 0 then return true end
+		end
+		return false
+	end
+	local function moved(S)
+		for _ = 1, math.min(3, #S.entries) do
+			S.peek = S.peek % #S.entries + 1
+			local e = S.entries[S.peek]
+			if e.m.Parent and not e.born and (e.m:GetPivot().Position - e.cf.Position).Magnitude > 0.05 then return true end
+		end
+		return false
+	end
+	local function grow(S)
+		local now = os.clock()
+		for i = #S.young, 1, -1 do
+			local e = S.young[i]
+			if not e.on then
+				if e.m:FindFirstChildWhichIsA("BasePart", true) then
+					for k, v in pairs(measure(e.m, #e.m:GetDescendants())) do e[k] = v end
+					put(S, e)
+				end
+			else
+				local parts = #e.m:GetDescendants()
+				if parts ~= e.parts then known[e.m] = nil end -- (its type was told from the parts that were there)
+				local new = measure(e.m, parts)
+				if not same(e, new) then
+					unfile(S, e)
+					for k, v in pairs(new) do e[k] = v end
+					file(S, e)
+					S.version = S.version + 1
+				end
+				e.parts = parts
+				if now - e.born > YOUNG then
+					e.born = nil
+					table.remove(S.young, i)
+				end
+			end
+		end
+	end
+
+	-- The record of the build `m`, brought up to date. With `all` every block is read again.
+	function FIX.look(m, all)
+		local S = FIX.stand
+		if all or not S or S.model ~= m or filled(S) or moved(S) then return readAll(m) end
+		local kids = m:GetChildren()
+		-- New blocks come at the end of the list. When the one that was last is still in its place, nothing before it was taken away.
+		if #kids < S.kids or (S.kids > 0 and kids[S.kids] ~= S.last) then
+			dropGone(S, kids)
+		else
+			for i = S.kids + 1, #kids do add(S, kids[i]) end
+		end
+		S.kids, S.last, S.at = #kids, kids[#kids], os.clock()
+		grow(S)
+		return S
+	end
+end
+
+-- The cells of your plot (2.5 studs), as one number each.
+function FIX.cellKey(i, j, k) return (i + 512) + (j + 512) * 1024 + (k + 512) * 1048576 end
+-- The cell that holds a point, as three whole numbers, and how far the point is from its middle (in cells, along the worst axis).
+-- (j = 0 is the layer on the ground. The game's own cell middles sit 1.15 studs over it, not 1.25.)
+function FIX.cellAt(zone, p)
+	local g = CFG.GRID
+	local x, y, z = (p.X - zone.Position.X) / g, (p.Y - plotTop(zone) - 1.15) / g, (p.Z - zone.Position.Z) / g
+	local i, j, k = math.floor(x + 0.5), math.floor(y + 0.5), math.floor(z + 0.5)
+	return i, j, k, math.max(math.abs(x - i), math.abs(y - j), math.abs(z - k))
+end
+
+-- The cells a block fills (a list of keys) when its pivot is at `cf` and its box at `center`, `half`. The game's block table says so (see
+-- FIX.def); for a block that is not in it, or that does not stand on the grid, the cells its box covers. A block often sits a little off its cell
+-- (a 2.25 tall one is 0.1 off, MEASURED), so a sliver of up to 0.35 stud in the next cell does not count.
+function FIX.cellsOf(zone, name, cf, center, half)
+	local keys = {}
+	local def = FIX.def(name)
+	if def then
+		local anchor = cf.Position - cf:VectorToWorldSpace(def.offset)
+		for _, v in ipairs(def.voxels) do
+			local i, j, k, off = FIX.cellAt(zone, anchor + cf:VectorToWorldSpace(v * CFG.GRID))
+			if off > 0.15 then keys = {} break end
+			keys[#keys + 1] = FIX.cellKey(i, j, k)
+		end
+	end
+	if #keys == 0 then
+		local h = Vector3.new(math.max(half.X - 0.35, 0), math.max(half.Y - 0.35, 0), math.max(half.Z - 0.35, 0))
+		local x0, y0, z0 = FIX.cellAt(zone, center - h)
+		local x1, y1, z1 = FIX.cellAt(zone, center + h)
+		if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) <= 4096 then
+			for i = x0, x1 do
+				for j = y0, y1 do
+					for k = z0, z1 do keys[#keys + 1] = FIX.cellKey(i, j, k) end
+				end
+			end
+		end
+	end
+	return keys
+end
+function FIX.takeCells(S, e)
+	e.cells = FIX.cellsOf(S.zone, e.name, e.cf, e.center, e.half)
+	for _, key in ipairs(e.cells) do S.cells[key] = e end
+end
+
+-- The taken cells of your plot: S.cells[FIX.cellKey(i, j, k)] = the block that is there. (Made the first time it is asked for, and kept up to
+-- date from then on.)
+function FIX.cellMap(mine)
+	local S = mine and FIX.look(mine)
+	if S and activeZone and (not S.cells or S.zone ~= activeZone) then
+		S.cells, S.zone = {}, activeZone
+		for _, e in ipairs(S.entries) do FIX.takeCells(S, e) end
+	end
+	return S
+end
+
+-- How many blocks your build has, and the list of them. Without `fresh` an answer up to a second old will do.
+function FIX.countMine(fresh)
+	local m = current()
+	if not m then return 0, {} end
+	local S = FIX.stand
+	if fresh or not S or S.model ~= m or os.clock() - S.at > 1 then S = FIX.look(m) end
+	return #S.list, S.list
+end
+
+-- block type -> pivot and box centre of each block of a build (see `exists`). With `all` every block is read again.
+local function snapshot(mine, all)
+	return mine and FIX.look(mine, all).snap or {}
+end
+
+-- Boxes of the blocks you have placed, in the shape `floating` wants (a list of its own, so more can be added to it).
+local function supportsOf(mine)
+	return mine and table.clone(FIX.look(mine).entries) or {}
+end
+
+-- How many of the blocks in the record touch the empty spot of `it`, how many are next to it at all, and whether one of those has only
+-- just arrived. (A block that missed is only tried again once the first number has gone up: a new neighbour to attach to.)
+function FIX.contacts(S, it)
+	local touch, near, fresh, seen = 0, 0, false, {}
+	FIX.gridFind(S.grid, it.center, it.half, CFG.GRID, function(e)
+		if not seen[e] then
+			seen[e] = true
+			local d, r = e.center - it.center, e.half + it.half
+			if math.abs(d.X) < r.X + CFG.GRID and math.abs(d.Y) < r.Y + CFG.GRID and math.abs(d.Z) < r.Z + CFG.GRID then
+				near = near + 1
+				if e.born then fresh = true end
+				if touching(it, e) then touch = touch + 1 end
+			end
+		end
+		return false
+	end)
+	return touch, near, fresh
+end
+-- How many blocks there are within a cell of the spot of `it`, those exactly one cell away included.
+function FIX.around(it)
+	local m = current()
+	if not m then return 0 end
+	local n, seen, room = 0, {}, CFG.GRID + 0.1
+	FIX.gridFind(FIX.look(m).grid, it.center, it.half, room, function(e)
+		if not seen[e] then
+			seen[e] = true
+			local d, r = e.center - it.center, e.half + it.half
+			if math.abs(d.X) < r.X + room and math.abs(d.Y) < r.Y + room and math.abs(d.Z) < r.Z + room then n = n + 1 end
+		end
+		return false
+	end)
+	return n
+end
+function FIX.touches(it)
+	local m = current()
+	return m and (FIX.contacts(FIX.look(m), it)) or 0
+end
+FIX.snapshot, FIX.exists = snapshot, exists
+
+---------------------------------------------------------------- scaffold and seat
+-- When the build hangs in the air, a tower of plain blocks is stacked from the plot up to the underside of the
+-- PilotSeat (or, with no seat, of the lowest hanging block), and that block goes on top. Everything else then
+-- attaches to it. The tower comes out again with the Delete tool once nothing needs it (see FIX.tidy and FIX.cleanScaffold).
+local function overlaps(ca, ha, cb, hb)
+	return math.abs(ca.X - cb.X) < ha.X + hb.X - 0.05
+		and math.abs(ca.Y - cb.Y) < ha.Y + hb.Y - 0.05
+		and math.abs(ca.Z - cb.Z) < ha.Z + hb.Z - 0.05
+end
+
+local function insidePlot(zone, p, half)
+	local l = zone.CFrame:PointToObjectSpace(p)
+	return math.abs(l.X) + half.X <= zone.Size.X / 2 and math.abs(l.Z) + half.Z <= zone.Size.Z / 2
+end
+
+-- The scaffold block types that exist in the live templates, tallest first. `rot` is the plot's rotation.
+local function scaffoldKinds(rot)
+	local c = loadCatalog()
+	local kinds = {}
+	for _, name in ipairs(CFG.SCAFFOLD) do
+		local rec = c.byName[name]
+		if rec then
+			local boxCF, size = rec.model:GetBoundingBox()
+			local half = halfExtent(rot, size)
+			if half.Y * 2 > 0.2 then
+				kinds[#kinds + 1] = {
+					name = name, size = size, half = half, height = half.Y * 2,
+					off = rec.model:GetPivot():ToObjectSpace(boxCF), -- pivot to box centre
+				}
+			end
+		end
+	end
+	table.sort(kinds, function(a, b) return a.height > b.height end)
+	return kinds
+end
+
+-- Returns a list of scaffold items (bottom first; empty when no tower is needed), or nil and the reason.
+local function planTower(target, zone, items, rot)
+	local kinds = scaffoldKinds(rot)
+	if #kinds == 0 then return nil, "none of the CFG.SCAFFOLD block types exist in the templates." end
+	local top = plotTop(zone)
+	local gap = target.bottom - top
+	if gap <= CFG.TOUCH_GAP then return {} end
+
+	local stack, remaining = {}, gap
+	while remaining > CFG.POS_TOL do
+		local pick
+		for _, k in ipairs(kinds) do
+			if k.height <= remaining + CFG.POS_TOL then pick = k break end
+		end
+		if not pick then
+			return nil, ("the scaffold blocks cannot fill the last %.2f studs under the %s."):format(remaining, target.name)
+		end
+		if #stack >= CFG.TOWER_MAX then return nil, "the tower would need more than CFG.TOWER_MAX blocks." end
+		stack[#stack + 1] = pick
+		remaining = remaining - pick.height
+	end
+
+	local function column(x, z)
+		local boxes, y = {}, top
+		for i, k in ipairs(stack) do
+			local c = Vector3.new(x, y + k.height / 2, z)
+			y = y + k.height
+			if not insidePlot(zone, c, k.half) then return nil end
+			for _, it in ipairs(items) do
+				if it ~= target and overlaps(c, k.half, it.center, it.half) then return nil end
+			end
+			boxes[i] = c
+		end
+		return boxes
+	end
+
+	local topKind = stack[#stack]
+	for _, o in ipairs({ { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+		local x = target.center.X + o[1] * CFG.GRID
+		local z = target.center.Z + o[2] * CFG.GRID
+		-- the top block has to meet the underside of the target
+		if math.abs(x - target.center.X) < target.half.X + topKind.half.X - 0.1
+			and math.abs(z - target.center.Z) < target.half.Z + topKind.half.Z - 0.1 then
+			local boxes = column(x, z)
+			if boxes then
+				local tower = {}
+				for i, k in ipairs(stack) do
+					local centerCF = CFrame.new(boxes[i]) * rot
+					tower[i] = {
+						name = k.name, size = k.size, half = k.half, off = k.off, free = true, scaffold = true,
+						dims = halfExtent(k.off, k.size) * 2, anyRot = anyRotation(k.name),
+						tries = 0, floor = 0, level = 0,
+						center = boxes[i], boxCF = centerCF, bottom = boxes[i].Y - k.half.Y,
+						target = centerCF * k.off:Inverse(),
+					}
+				end
+				return tower
+			end
+		end
+	end
+	return nil, "no free column under the " .. target.name .. " (the build occupies every spot tried)."
+end
+
+-- Moves the planned spot of `nxt` onto the top of `prev`, using where `prev` really ended up.
+local function restack(prev, nxt)
+	local prevCenter = (prev.target * prev.off).Position
+	local c = prevCenter + Vector3.new(0, prev.half.Y + nxt.half.Y, 0)
+	local centerCF = CFrame.new(c) * rotOf(nxt.target)
+	nxt.center, nxt.boxCF, nxt.bottom = c, centerCF, c.Y - nxt.half.Y
+	nxt.target = centerCF * nxt.off:Inverse()
+end
+
+-- What the start of a build will do. Sets state on a seat item that needs no placing.
+local function supportPlan(items, anchor, mine)
+	local plan = { tower = {}, notes = {}, loose = 0 }
+	local zone = anchor.zone
+	if not zone then
+		plan.notes[1] = "No plot found, so the scaffold and seat steps are off."
+		return plan
+	end
+	local plotRot = rotOf(zone.CFrame) -- scaffold towers follow the plot's turn, not the seat's
+	local seatItem
+	for _, it in ipairs(items) do
+		if it.name == GAME.SEAT then seatItem = it break end
+	end
+	local mineSeat = mine and mine:FindFirstChild(GAME.SEAT)
+	if FIX.only and FIX.only.ignoreSeat then mineSeat = nil end -- test option: act as if you had no seat yet
+	if seatItem and mineSeat then
+		local off = (mineSeat:GetPivot().Position - seatItem.target.Position).Magnitude
+		if off <= CFG.POS_TOL then
+			seatItem.state = "there"
+		else
+			seatItem.state = "blocked"
+			plan.notes[#plan.notes + 1] = ("Your PilotSeat is %.1f studs from where this build needs it. Blocks that only hang on the seat are left out; delete your seat first to get them."):format(off)
+		end
+		plan.loose = #(floating(items, zone, supportsOf(mine)))
+		return plan
+	end
+	local loose = floating(items, zone, supportsOf(mine))
+	local candidates = { seatItem }
+	for _, it in ipairs(loose) do
+		if it ~= seatItem then candidates[#candidates + 1] = it end
+	end
+	local tower, target, why
+	activeZone = zone -- (the exact rule below needs to know the plot)
+	for _, candidate in ipairs(candidates) do
+		-- A block with an exact rule gets a tower that ends at the cell it rests against, so the rule has a face to click.
+		-- The seat keeps the plain column under its box (its box starts exactly on a cell line, so that is the same thing).
+		local found, reason
+		if candidate ~= seatItem then
+			local okTower, built = pcall(FIX.towerFor, candidate, mine, zone, items) -- (a failure here only means the plain column is used)
+			if okTower then found = built end
+		end
+		if not found then found, reason = planTower(candidate, zone, items, plotRot) end
+		if found then
+			tower, target = found, candidate
+			break
+		end
+		why = why or reason
+		if #loose == 0 then break end
+	end
+	if not tower then
+		if why then plan.notes[#plan.notes + 1] = "No scaffold: " .. why end
+		plan.loose = #loose
+		return plan
+	end
+	plan.tower, plan.target = tower, target
+	local sup = supportsOf(mine)
+	for _, sc in ipairs(tower) do sup[#sup + 1] = { center = sc.center, half = sc.half } end
+	sup[#sup + 1] = { center = target.center, half = target.half }
+	plan.loose = #(floating(items, zone, sup))
+	return plan
+end
+
+local function planText(plan)
+	local parts = {}
+	if plan.target then
+		parts[#parts + 1] = ("Start: %d scaffold block(s), then the %s."):format(#plan.tower, plan.target.name)
+	elseif #plan.notes == 0 then
+		parts[#parts + 1] = "Start: no scaffold needed."
+	end
+	for _, n in ipairs(plan.notes) do parts[#parts + 1] = n end
+	if plan.loose > 0 then
+		parts[#parts + 1] = ("%d block(s) have no contact path yet; extra towers will be tried for them."):format(plan.loose)
+	end
+	return table.concat(parts, " ")
+end
+
+-- Blocks of the clone that cannot be built where they would go: under the ground or off your plot.
+local function unplaceable(items, zone)
+	local n, top = 0, plotTop(zone)
+	local cap = FIX.heightCap and FIX.heightCap(zone)
+	for _, it in ipairs(items) do
+		if it.bottom < top - 0.3 or not insidePlot(zone, it.center, it.half)
+			or (cap and FIX.isHigh(it, cap)) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- How many spots that are still to be built have their middle inside one of your own plain box blocks: those cannot be filled. Only plain
+-- boxes are counted, because the boxes of two wedges overlap even when they fit together.
+local function crowded(items, mine)
+	local grid, n, any = {}, 0, false
+	for _, m in ipairs(mine and partsOf(mine) or {}) do
+		if anyRotation(identify(m) or m.Name) then
+			local cf, size = m:GetBoundingBox()
+			FIX.gridAdd(grid, { center = cf.Position, half = halfExtent(cf, size) })
+			any = true
+		end
+	end
+	if not any then return 0 end
+	local snap = snapshot(mine)
+	for _, it in ipairs(items) do
+		if it.name ~= GAME.SEAT and not exists(snap, it) then
+			local hit = FIX.gridFind(grid, it.center, Vector3.zero, 0.01, function(b)
+				local d = it.center - b.center
+				return math.abs(d.X) < b.half.X - 0.1 and math.abs(d.Y) < b.half.Y - 0.1 and math.abs(d.Z) < b.half.Z - 0.1
+			end)
+			if hit then n = n + 1 end
+		end
+	end
+	return n
+end
+
+-- Maps the build and chooses how it is lined up on your plot.
+-- Returns anchor, items, unknown, floors, note   (or nil and the reason).
+
+---------------------------------------------------------------- blocks half a cell off the game's grid
+-- Some old builds hold a block at a spot the game itself could never have given it: the anchor cell it would need is half a cell
+-- off the plot's grid (seen with "Cylinder X1.5" and "Cylinder 2x2": they fill 2 x 2 cells, so their pivot can only sit on a cell
+-- corner, but the saved pivot sits on a cell centre). No click can put such a block on its spot, so it is moved to the nearest spot
+-- the game does allow and placed like every other block, exactly. The move goes the same way for all of them (towards -x, -y, -z
+-- when two ways are equally short), so a row of them stays straight; a block of that type that already stands on your plot decides
+-- the way instead (an earlier run, or the nearest-spot fallback of an older version, put it there). After misses the next nearest
+-- spot is tried (FIX.snapNext).
+
+-- how far a coordinate is from the cell grid, in cells (-0.5 .. 0.5)
+function FIX.cellOff(v)
+	local r = v / CFG.GRID
+	return r - math.floor(r + 0.5)
+end
+
+-- Puts the block at its saved spot moved by `shift` (a world vector); the saved spot is kept in it.snapBase.
+function FIX.snapSet(it, shift)
+	local base = it.snapBase or it.target
+	it.snapBase = base
+	local target = CFrame.new(shift) * base
+	local box = target * it.off
+	it.target, it.boxCF, it.center = target, box, box.Position
+	it.half = halfExtent(box, it.size)
+	it.bottom = it.center.Y - it.half.Y
+	it.planStamp, it.planCache = nil, nil
+end
+
+-- After a miss: the next nearest spot. False when this block was not moved or has no other spot.
+function FIX.snapNext(it)
+	local list = it.snaps
+	if not list or #list < 2 then return false end
+	it.snapIdx = it.snapIdx % #list + 1
+	FIX.snapSet(it, list[it.snapIdx])
+	if FIX.itemGrid then FIX.gridAdd(FIX.itemGrid, it) end
+	return true
+end
+
+-- Moves every block of `items` that cannot be placed where it is (see above). Sets and returns FIX.snapped:
+-- { n = how many, names = { type = count }, move = studs of the (first) move }.
+function FIX.snapOffGrid(items, zone, mine)
+	local found = { n = 0, names = {}, move = 0 }
+	FIX.snapped = found
+	if not (zone and zone.CFrame) then return found end
+	local g = CFG.GRID
+	local top = plotTop(zone)
+	local zc = zone.CFrame
+	local axisX, axisZ = zc:VectorToWorldSpace(Vector3.xAxis), zc:VectorToWorldSpace(Vector3.zAxis)
+	local sum = Vector3.new(1, 1, 1)
+	local shot
+	-- the moves (studs along `axis`) that bring an anchor `e` cells off the grid onto it, the shortest first; a tie goes the way
+	-- that points to the lower world coordinate
+	local function options(e, axis)
+		if math.abs(e) <= 0.12 then return { 0 } end
+		local d1 = -e * g
+		local d2 = d1 + (d1 > 0 and -g or g)
+		if math.abs(math.abs(e) - 0.5) < 0.05 and axis:Dot(sum) * d1 > axis:Dot(sum) * d2 then d1, d2 = d2, d1 end
+		return { d1, d2 }
+	end
+	local function anchorOff(it, def, R)
+		local pivot = it.center - R:VectorToWorldSpace(it.off.Position)
+		local A = pivot - R:VectorToWorldSpace(def.offset)
+		local lz = zc:PointToObjectSpace(A)
+		return FIX.cellOff(lz.X), FIX.cellOff(A.Y - (top + 1.15)), FIX.cellOff(lz.Z)
+	end
+	local function onGrid(ex, ey, ez)
+		return math.abs(ex) <= 0.12 and math.abs(ey) <= 0.12 and math.abs(ez) <= 0.12
+	end
+	for _, it in ipairs(items) do
+		it.snaps, it.snapIdx, it.snapBase = nil, nil, nil
+		local def = (not it.free and not it.loose and it.target and it.off) and FIX.def(it.name)
+		if def and not def.plain then
+			local want = rotOf(it.target)
+			local ex, ey, ez = anchorOff(it, def, want)
+			local fine = onGrid(ex, ey, ez)
+			if not fine then
+				-- a turn that the block may have instead (a cylinder turned about its axis, a cube) may be on the grid
+				for _, r in ipairs(CARDINALS) do
+					if not sameRot(r, want) and rotOk(it, r) and onGrid(anchorOff(it, def, r)) then fine = true break end
+				end
+			end
+			if not fine then
+				local cands = {}
+				for _, dx in ipairs(options(ex, axisX)) do
+					for _, dy in ipairs(options(ey, Vector3.yAxis)) do
+						for _, dz in ipairs(options(ez, axisZ)) do
+							local v = axisX * dx + Vector3.yAxis * dy + axisZ * dz
+							cands[#cands + 1] = {
+								v = v, k1 = math.floor(v.Magnitude * 100 + 0.5), k2 = math.floor((v.X + v.Y + v.Z) * 100 + 0.5),
+								k3 = math.floor(v.X * 100 + 0.5), k4 = math.floor(v.Y * 100 + 0.5), k5 = math.floor(v.Z * 100 + 0.5),
+							}
+						end
+					end
+				end
+				table.sort(cands, function(a, b)
+					if a.k1 ~= b.k1 then return a.k1 < b.k1 end
+					if a.k2 ~= b.k2 then return a.k2 < b.k2 end
+					if a.k3 ~= b.k3 then return a.k3 < b.k3 end
+					if a.k4 ~= b.k4 then return a.k4 < b.k4 end
+					return a.k5 < b.k5
+				end)
+				local shifts = {}
+				for i, c in ipairs(cands) do shifts[i] = c.v end
+				local pick = 1
+				if mine then
+					shot = shot or snapshot(mine)
+					local standing = shot[it.name]
+					if standing and #standing > 0 then
+						for i, shift in ipairs(shifts) do
+							FIX.snapSet(it, shift)
+							if exists(shot, it) then pick = i break end
+						end
+					end
+				end
+				it.snaps, it.snapIdx = shifts, pick
+				FIX.snapSet(it, shifts[pick])
+				found.n = found.n + 1
+				found.names[it.name] = (found.names[it.name] or 0) + 1
+				if found.move == 0 then found.move = shifts[pick].Magnitude end
+			end
+		end
+	end
+	-- More than a few such blocks means that the grid rule above does not hold on this plot (rather than that the build is odd):
+	-- every block is then left where it was saved, as before.
+	if found.n > math.max(40, #items * 0.05) then
+		for _, it in ipairs(items) do
+			if it.snaps then
+				FIX.snapSet(it, Vector3.zero)
+				it.snaps, it.snapIdx, it.snapBase = nil, nil, nil
+			end
+		end
+		found = { n = 0, names = {}, move = 0, undone = found.n }
+		FIX.snapped = found
+	end
+	return found
+end
+
+local function prepare(src, mine)
+	FIX.snapped = nil
+	local anchor, why = anchors(src, mine)
+	if not anchor then return nil, why end
+	local items, unknown = mapBuild(src, anchor.from)
+	if #items == 0 then return anchor, items, unknown, 0, nil end
+	local floors = frameAndFloors(anchor, items)
+	local note
+	local alt = anchor.alt
+	if alt then
+		local seatItem
+		for _, it in ipairs(items) do
+			if it.name == GAME.SEAT then seatItem = it break end
+		end
+		local mineSeat = mine and mine:FindFirstChild(GAME.SEAT)
+		local off = (seatItem and mineSeat) and (mineSeat:GetPivot().Position - seatItem.target.Position).Magnitude or 0
+		if off > CFG.POS_TOL then
+			local items2, unknown2 = mapBuild(src, alt.from)
+			local floors2 = frameAndFloors(alt, items2)
+			local bad1, bad2 = unplaceable(items, anchor.zone), unplaceable(items2, alt.zone)
+			if bad2 == 0 or bad2 <= bad1 then
+				anchor, items, unknown, floors = alt, items2, unknown2, floors2
+				note = ("Lined up on your existing PilotSeat (clone moved %.1f studs). %d block(s) would not fit on the plot."):format(
+					alt.shift.Magnitude, bad2)
+			else
+				note = ("Your PilotSeat is %.0f studs from where the clone needs it, and lining up on it would put %d blocks off your plot or underground, so the clone is placed in its original spot instead."):format(off, bad2)
+			end
+		end
+	end
+	-- (a failure here must never stop a build from being read: the blocks then stay where they were saved)
+	local okSnap, errSnap = pcall(FIX.snapOffGrid, items, anchor.zone, mine)
+	if not okSnap then
+		FIX.snapped = { n = 0, names = {}, move = 0, err = tostring(errSnap) }
+		warn("[skyprint] half-cell check failed: " .. tostring(errSnap))
+	end
+	return anchor, items, unknown, floors, note
+end
+
+---------------------------------------------------------------- saved builds
+-- A saved build is the list of a build's blocks (type, position, turn) measured from the source plot (mode 0) or from the
+-- source PilotSeat (mode 1). In memory it is a table with saved = true; as text it is a code  PCB1:<base64>  (copy it, paste
+-- it, share it); on disk it is a file  PlaneCrazyCloner/library/<id>.pcb  in the executor's workspace folder.
+-- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
+-- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
+FIX.ROOT = "PlaneCrazyCloner"
+FIX.VERSION = "3.2"
+FIX.lib, FIX.libCode = {}, {}
+
+---------------------------------------------------------------- colours
+-- A saved build can remember what colour every part of every block has. Colours are kept PER PART: a block can have a painted small
+-- part next to a big part that keeps its colour (in real builds a quarter of the painted blocks are like that). A block whose parts
+-- all have the colour of their template is not painted and saves nothing. Painting is a separate step (the second stop of the route).
+function FIX.col8(c) -- Color3 -> one number, 0xRRGGBB
+	local function ch(v) return math.clamp(math.floor(v * 255 + 0.5), 0, 255) end
+	return ch(c.R) * 65536 + ch(c.G) * 256 + ch(c.B)
+end
+function FIX.colHex(n) return ("#%06X"):format(n) end
+function FIX.colRGB(n) return math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256 end
+function FIX.colNear(c, n, tol) -- is the Color3 `c` the colour `n` (give or take about a step per channel)?
+	local r, g, b = FIX.colRGB(n)
+	tol = (tol or 1.5) / 255
+	return math.abs(c.R - r / 255) <= tol and math.abs(c.G - g / 255) <= tol and math.abs(c.B - b / 255) <= tol
+end
+
+-- Every part of a block, in a fixed order (the same order in every copy of the block).
+function FIX.partsList(m)
+	local list = {}
+	local ok, all = pcall(function() return m:GetDescendants() end)
+	for _, d in ipairs(ok and all or {}) do
+		if d:IsA("BasePart") then list[#list + 1] = d end
+	end
+	return list
+end
+
+-- A part nobody can see (the game puts invisible hitboxes, Transparency 1, inside wings, control surfaces, jets ...): it is never painted and the
+-- colours of a block are not kept for it.
+function FIX.ghost(p)
+	local ok, t = pcall(function() return p.Transparency end)
+	return ok and type(t) == "number" and t >= 0.95
+end
+
+-- The parts of a block that can be seen.
+function FIX.visibleParts(m)
+	local list = {}
+	for _, p in ipairs(FIX.partsList(m)) do
+		if not FIX.ghost(p) then list[#list + 1] = p end
+	end
+	return list
+end
+
+-- The parts of a block except the game's hitboxes (the parts called HitBox).
+function FIX.withoutBoxes(m)
+	local list = {}
+	for _, p in ipairs(FIX.partsList(m)) do
+		if p.Name ~= "HitBox" then list[#list + 1] = p end
+	end
+	return list
+end
+
+-- The colours of a block type as the game's template has them (what an unpainted block looks like), or nil for an unknown type.
+FIX.tcols = {}
+function FIX.templateColors(name)
+	local have = FIX.tcols[name]
+	if have ~= nil then return have or nil end
+	local t = loadCatalog().byName[name]
+	local list
+	if t and t.model then
+		list = {}
+		for i, p in ipairs(FIX.visibleParts(t.model)) do list[i] = FIX.col8(p.Color) end
+	end
+	FIX.tcols[name] = list or false
+	return list
+end
+
+-- The colour of each part of the block `m` (a list of numbers, in part order), or nil when no part differs from its template.
+function FIX.blockColors(m, name)
+	local parts = FIX.visibleParts(m)
+	if #parts == 0 then return nil end
+	local base = FIX.templateColors(name)
+	local cols, differs = {}, not base or #base ~= #parts
+	for i, p in ipairs(parts) do
+		local c = FIX.col8(p.Color)
+		cols[i] = c
+		if base and base[i] ~= c then differs = true end
+	end
+	return differs and cols or nil
+end
+
+-- "(312 with a color)" for the messages, nothing for a build without colors.
+function FIX.colorNote(snap)
+	local n = FIX.colorCount(snap)
+	return n > 0 and (" (%d with a color)"):format(n) or ""
+end
+
+---------------------------------------------------------------- pictures of saved builds
+FIX.PREVIEW = { ROW = 400, SHEET = 3000, YIELD = 150 } -- (most blocks in the small picture of a row, and on the sheet)
+
+-- Which blocks of a saved build go into its picture: all of them up to `cap`. A bigger build leaves out blocks that are walled in by
+-- cubes on all six sides, and if that is not enough, the ones furthest from the camera. Returns block numbers.
+function FIX.previewPick(records, cap)
+	local n, list = #records, {}
+	if n <= cap then
+		for i = 1, n do list[i] = i end
+		return list
+	end
+	local function key(x, y, z) return x * 1048576 + y * 1024 + z end
+	local function cell(p) return math.floor(p.X / 2.5 + 0.5) + 512, math.floor(p.Y / 2.5 + 0.5) + 512, math.floor(p.Z / 2.5 + 0.5) + 512 end
+	local cube = {}
+	for _, r in ipairs(records) do
+		if r.name == "BlockStd" then cube[key(cell(r.rel.Position))] = true end
+	end
+	for i, r in ipairs(records) do
+		local x, y, z = cell(r.rel.Position)
+		if not (cube[key(x + 1, y, z)] and cube[key(x - 1, y, z)] and cube[key(x, y + 1, z)] and cube[key(x, y - 1, z)] and cube[key(x, y, z + 1)] and cube[key(x, y, z - 1)]) then
+			list[#list + 1] = i
+		end
+	end
+	if #list > cap then
+		local near = {}
+		for _, i in ipairs(list) do
+			local p = records[i].rel.Position
+			near[i] = p.X + 0.7 * p.Y - p.Z -- (the camera looks from the front corner, see FIX.buildUI)
+		end
+		table.sort(list, function(a, b)
+			if near[a] ~= near[b] then return near[a] > near[b] end
+			return a < b
+		end)
+		for i = #list, cap + 1, -1 do list[i] = nil end
+		table.sort(list)
+	end
+	return list
+end
+
+-- The parts of the picture: each picked block's main part, copied from the game's own block (or a plain 2.5 cube for a block the
+-- game no longer has), placed where the build has it and given its saved colour. Yields now and then (many blocks).
+function FIX.previewModel(snap, cap)
+	local c = loadCatalog()
+	local model = Instance.new("Model")
+	model.Name = "Preview"
+	local offsets = {}
+	for n, i in ipairs(FIX.previewPick(snap.records, cap or FIX.PREVIEW.ROW)) do
+		local r = snap.records[i]
+		local t = c.byName[r.name]
+		local p
+		if t and t.part then
+			local off = offsets[r.name]
+			if not off then
+				local okO, o = pcall(function() return t.model:GetPivot():ToObjectSpace(t.part.CFrame) end)
+				off = okO and o or CFrame.new()
+				offsets[r.name] = off
+			end
+			p = t.part:Clone()
+			for _, ch in ipairs(p:GetChildren()) do ch:Destroy() end
+			p.CFrame = r.rel * off
+		else
+			p = Instance.new("Part")
+			p.Size = Vector3.new(2.5, 2.5, 2.5)
+			p.CFrame = r.rel
+		end
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+		if r.cols and r.cols[1] then p.Color = Color3.fromRGB(FIX.colRGB(r.cols[1])) end
+		p.Parent = model
+		if n % FIX.PREVIEW.YIELD == 0 then task.wait() end
+	end
+	return model
+end
+
+-- How many blocks of a saved build have colours saved.
+function FIX.colorCount(snap)
+	local n = 0
+	for _, r in ipairs(snap and snap.records or {}) do
+		if r.cols then n = n + 1 end
+	end
+	return n
+end
+
+do -- base64
+	local ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local enc, dec = {}, {}
+	for i = 1, 64 do
+		local c = ALPHABET:sub(i, i)
+		enc[i - 1] = c
+		dec[c:byte()] = i - 1
+	end
+	FIX.b64 = {}
+	function FIX.b64.encode(s)
+		local out = {}
+		for i = 1, #s, 3 do
+			local a, b, c = s:byte(i, i + 2)
+			local n = a * 65536 + (b or 0) * 256 + (c or 0)
+			out[#out + 1] = enc[math.floor(n / 262144)] .. enc[math.floor(n / 4096) % 64]
+				.. (b and enc[math.floor(n / 64) % 64] or "=") .. (c and enc[n % 64] or "=")
+		end
+		return table.concat(out)
+	end
+	function FIX.b64.decode(text)
+		text = text:gsub("[%s=]", "")
+		local out, acc, bits = {}, 0, 0
+		for i = 1, #text do
+			local v = dec[text:byte(i)]
+			if not v then return nil end
+			acc, bits = acc * 64 + v, bits + 6
+			if bits >= 8 then
+				bits = bits - 8
+				local p = 2 ^ bits
+				out[#out + 1] = string.char(math.floor(acc / p))
+				acc = acc % p
+			end
+		end
+		return table.concat(out)
+	end
+end
+
+-- Check number of the code, and a short id of the blocks in it (the same blocks always give the same id).
+function FIX.adler(s)
+	local a, b = 1, 0
+	for i = 1, #s do
+		a = (a + s:byte(i)) % 65521
+		b = (b + a) % 65521
+	end
+	return b * 65536 + a
+end
+
+function FIX.hash(s)
+	local h = 5381
+	for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+	return ("%08X"):format(h)
+end
+
+function FIX.writer()
+	local w, buf = {}, {}
+	function w.byte(b) buf[#buf + 1] = b end
+	function w.varint(n) -- whole numbers from 0 up
+		while n >= 128 do
+			buf[#buf + 1] = n % 128 + 128
+			n = math.floor(n / 128)
+		end
+		buf[#buf + 1] = n
+	end
+	function w.zig(n) -- whole numbers, negative too
+		w.varint(n >= 0 and n * 2 or -n * 2 - 1)
+	end
+	function w.str(s)
+		w.varint(#s)
+		for i = 1, #s do buf[#buf + 1] = s:byte(i) end
+	end
+	function w.bytes()
+		local parts = {}
+		for i = 1, #buf, 2000 do
+			parts[#parts + 1] = string.char(table.unpack(buf, i, math.min(i + 1999, #buf)))
+		end
+		return table.concat(parts)
+	end
+	return w
+end
+
+function FIX.reader(s)
+	local r, i = {}, 1
+	function r.pos() return i end
+	function r.byte()
+		local b = s:byte(i)
+		if not b then error("the code is cut off", 0) end
+		i = i + 1
+		return b
+	end
+	function r.varint()
+		local n, mul = 0, 1
+		for _ = 1, 8 do
+			local b = r.byte()
+			n = n + (b % 128) * mul
+			if b < 128 then return n end
+			mul = mul * 128
+		end
+		error("the code is damaged", 0)
+	end
+	function r.zig()
+		local n = r.varint()
+		return n % 2 == 0 and n / 2 or -(n + 1) / 2
+	end
+	function r.str(max)
+		local len = r.varint()
+		if len > (max or 100) then error("the code is damaged", 0) end
+		if i + len - 1 > #s then error("the code is cut off", 0) end
+		local t = s:sub(i, i + len - 1)
+		i = i + len
+		return t
+	end
+	return r
+end
+
+-- A turn in 90 degree steps as one number 0..23: which axis the block's right side points along (6 ways), and which of the
+-- two other axes its top points along (4 ways).
+local AXES = { Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }
+function FIX.rotCode(rot)
+	local function pick(v, skip)
+		local c, best, bi = { v.X, v.Y, v.Z }, -1, 1
+		for k = 1, 3 do
+			if k ~= skip and math.abs(c[k]) > best then best, bi = math.abs(c[k]), k end
+		end
+		return bi, c[bi] < 0 and 1 or 0
+	end
+	local ri, rs = pick(rot.RightVector)
+	local ui, us = pick(rot.UpVector, ri)
+	local choice = 0
+	for k = 1, 3 do
+		if k ~= ri then
+			if k == ui then break end
+			choice = choice + 1
+		end
+	end
+	return ((ri - 1) * 2 + rs) * 4 + choice * 2 + us
+end
+
+function FIX.rotFromCode(code)
+	local us, choice = code % 2, math.floor(code / 2) % 2
+	local r = math.floor(code / 4)
+	local rs, ri = r % 2, math.floor(r / 2) + 1
+	local others = {}
+	for k = 1, 3 do
+		if k ~= ri then others[#others + 1] = k end
+	end
+	return CFrame.fromMatrix(Vector3.zero, AXES[ri] * (rs == 1 and -1 or 1), AXES[others[choice + 1]] * (us == 1 and -1 or 1))
+end
+
+-- The colour section of a code: a palette (the colours used, 3 bytes each), then for each block that has colours how far it is from
+-- the previous one (in blocks), how many parts it has and the palette number of each part. Nothing at all when no block has colours.
+function FIX.encodeColors(records)
+	local palette, index, colored = {}, {}, 0
+	for _, r in ipairs(records) do
+		if r.cols then
+			colored = colored + 1
+			for _, c in ipairs(r.cols) do
+				if index[c] == nil then
+					palette[#palette + 1] = c
+					index[c] = #palette - 1
+				end
+			end
+		end
+	end
+	if colored == 0 then return "" end
+	local w = FIX.writer()
+	w.varint(#palette)
+	for _, c in ipairs(palette) do
+		w.byte(math.floor(c / 65536) % 256)
+		w.byte(math.floor(c / 256) % 256)
+		w.byte(c % 256)
+	end
+	w.varint(colored)
+	local last = 0
+	for i, r in ipairs(records) do
+		if r.cols then
+			w.varint(i - last)
+			last = i
+			w.varint(#r.cols)
+			for _, c in ipairs(r.cols) do w.varint(index[c]) end
+		end
+	end
+	return w.bytes()
+end
+
+-- Reads the colour section. Returns { [block number] = colours }; raises when the section is damaged (the caller then reads the
+-- build without colours).
+function FIX.decodeColors(r, count)
+	local nPalette = r.varint()
+	if nPalette > 5000 then error("the colours are damaged", 0) end
+	local palette = {}
+	for i = 1, nPalette do
+		local hi = r.byte()
+		local mid = r.byte()
+		local lo = r.byte()
+		palette[i - 1] = hi * 65536 + mid * 256 + lo
+	end
+	local colored = r.varint()
+	if colored > count then error("the colours are damaged", 0) end
+	local got, at = {}, 0
+	for _ = 1, colored do
+		at = at + r.varint()
+		if at < 1 or at > count then error("the colours are damaged", 0) end
+		local n = r.varint()
+		if n < 1 or n > 64 then error("the colours are damaged", 0) end
+		local cols = {}
+		for k = 1, n do
+			local c = palette[r.varint()]
+			if not c then error("the colours are damaged", 0) end
+			cols[k] = c
+		end
+		got[at] = cols
+	end
+	return got
+end
+
+-- The settings section of a code comes after the colour section: a mark (0xA5, 1), the setting names used, then for each block
+-- that has settings how far it is from the previous one (in blocks) and its settings (name number, kind: 0 off, 1 on, 2 a number
+-- in thousandths). Nothing at all when no block has settings.
+function FIX.encodeSettings(records)
+	local keys, index, n = {}, {}, 0
+	for _, r in ipairs(records) do
+		if r.set and next(r.set) ~= nil then
+			n = n + 1
+			for k in pairs(r.set) do
+				if index[k] == nil then
+					keys[#keys + 1] = k
+					index[k] = #keys - 1
+				end
+			end
+		end
+	end
+	if n == 0 then return "" end
+	local w = FIX.writer()
+	w.byte(0xA5)
+	w.byte(1)
+	w.varint(#keys)
+	for _, k in ipairs(keys) do w.str(k) end
+	w.varint(n)
+	local last = 0
+	for i, r in ipairs(records) do
+		if r.set and next(r.set) ~= nil then
+			w.varint(i - last)
+			last = i
+			local list = {}
+			for k in pairs(r.set) do list[#list + 1] = k end
+			table.sort(list)
+			w.varint(#list)
+			for _, k in ipairs(list) do
+				local v = r.set[k]
+				w.varint(index[k])
+				if v == false then
+					w.byte(0)
+				elseif v == true then
+					w.byte(1)
+				elseif type(v) == "string" then -- (the text of a text block)
+					w.byte(3)
+					w.str(v:sub(1, 1000))
+				else
+					w.byte(2)
+					w.zig(math.floor((tonumber(v) or 0) * 1000 + 0.5))
+				end
+			end
+		end
+	end
+	return w.bytes()
+end
+
+-- Reads the settings section. Returns { [block number] = settings }; raises when it is damaged (the build is then read without them).
+function FIX.decodeSettings(r, count)
+	if r.byte() ~= 0xA5 or r.byte() ~= 1 then error("the settings are damaged", 0) end
+	local nKeys = r.varint()
+	if nKeys > 400 then error("the settings are damaged", 0) end
+	local keys = {}
+	for i = 1, nKeys do keys[i - 1] = r.str(64) end
+	local n = r.varint()
+	if n > count then error("the settings are damaged", 0) end
+	local got, at = {}, 0
+	for _ = 1, n do
+		at = at + r.varint()
+		if at < 1 or at > count then error("the settings are damaged", 0) end
+		local m = r.varint()
+		if m < 1 or m > 64 then error("the settings are damaged", 0) end
+		local set = {}
+		for _ = 1, m do
+			local k = keys[r.varint()]
+			if not k then error("the settings are damaged", 0) end
+			local kind = r.byte()
+			if kind == 0 then
+				set[k] = false
+			elseif kind == 1 then
+				set[k] = true
+			elseif kind == 2 then
+				set[k] = r.zig() / 1000
+			elseif kind == 3 then
+				set[k] = r.str(1000)
+			else
+				error("the settings are damaged", 0)
+			end
+		end
+		got[at] = set
+	end
+	return got
+end
+
+-- snap -> "PCB1:..." and the id of its blocks.
+function FIX.encode(snap)
+	local names, index = {}, {}
+	for _, r in ipairs(snap.records) do
+		if index[r.name] == nil then
+			names[#names + 1] = r.name
+			index[r.name] = #names - 1
+		end
+	end
+	local meta, geo = FIX.writer(), FIX.writer()
+	meta.str((snap.name or ""):sub(1, 80))
+	meta.str((snap.source or ""):sub(1, 40))
+	meta.varint(snap.stamp or os.time())
+	meta.varint(snap.version or 0)
+	meta.varint(snap.unknown or 0)
+	geo.varint(snap.mode or 0)
+	geo.varint(#names)
+	for _, n in ipairs(names) do geo.str(n) end
+	geo.varint(#snap.records)
+	for _, r in ipairs(snap.records) do
+		local p = r.rel.Position
+		geo.varint(index[r.name])
+		geo.zig(math.floor(p.X * 100 + 0.5))
+		geo.zig(math.floor(p.Y * 100 + 0.5))
+		geo.zig(math.floor(p.Z * 100 + 0.5))
+		geo.byte(FIX.rotCode(rotOf(r.rel)) + (r.loose and 32 or 0) + (r.painted and 64 or 0) + (r.guess and 128 or 0))
+	end
+	local geoBytes = geo.bytes()
+	local cols, sets = FIX.encodeColors(snap.records), FIX.encodeSettings(snap.records)
+	if sets ~= "" and cols == "" then cols = string.char(0, 0) end -- (an empty colour section, so that the settings come after it)
+	local body = meta.bytes() .. geoBytes .. cols .. sets
+	local sum = FIX.adler(body)
+	local tail = string.char(math.floor(sum / 16777216) % 256, math.floor(sum / 65536) % 256, math.floor(sum / 256) % 256, sum % 256)
+	return "PCB1:" .. FIX.b64.encode(body .. tail), FIX.hash(geoBytes)
+end
+
+-- "PCB1:..." -> snap, or nil and a reason that can be shown to the player.
+function FIX.decode(text)
+	text = tostring(text or ""):gsub("%s", "")
+	if text:sub(1, 5) ~= "PCB1:" then
+		return nil, "That does not look like a build code. It should start with PCB1:"
+	end
+	local raw = FIX.b64.decode(text:sub(6))
+	if not raw then return nil, "That code has a wrong character in it, so it was probably copied badly. Copy it again." end
+	if #raw < 16 then return nil, "That code is too short." end
+	local body = raw:sub(1, -5)
+	local t1, t2, t3, t4 = raw:byte(-4, -1)
+	if FIX.adler(body) ~= t1 * 16777216 + t2 * 65536 + t3 * 256 + t4 then
+		return nil, "That code is damaged or cut off (its check number does not match). Copy it again in one piece."
+	end
+	local ok, snap = pcall(function()
+		local r = FIX.reader(body)
+		local name, source = r.str(80), r.str(40)
+		local stamp, version, unknown = r.varint(), r.varint(), r.varint()
+		local geoStart = r.pos()
+		local mode, nNames = r.varint(), r.varint()
+		if mode > 1 or nNames > 500 then error("the code is damaged", 0) end
+		local names = {}
+		for i = 1, nNames do names[i] = r.str(64) end
+		local count = r.varint()
+		if count > 30000 then error("the code is damaged", 0) end
+		local records = {}
+		for i = 1, count do
+			local nm = names[r.varint() + 1]
+			if not nm then error("the code is damaged", 0) end
+			local x, y, z = r.zig() / 100, r.zig() / 100, r.zig() / 100
+			local flags = r.byte()
+			records[i] = {
+				name = nm, rel = CFrame.new(x, y, z) * FIX.rotFromCode(flags % 32),
+				loose = flags % 64 >= 32 or nil, painted = flags % 128 >= 64 or nil, guess = flags >= 128 or nil,
+			}
+		end
+		local geoEnd = r.pos()
+		if geoEnd <= #body then
+			-- (a code from 2.14 on carries the colours here; damaged colours cost the colours, never the build)
+			local okCols, got = pcall(FIX.decodeColors, r, count)
+			if okCols then
+				for at, cols in pairs(got) do records[at].cols = cols end
+				if r.pos() <= #body then
+					-- (a code from 2.23 on can carry block settings after the colours)
+					local okSets, sets = pcall(FIX.decodeSettings, r, count)
+					if okSets then
+						for at, set in pairs(sets) do records[at].set = set end
+					end
+				end
+			end
+		end
+		return {
+			saved = true, name = name ~= "" and name or "Imported build", source = source, mode = mode, stamp = stamp,
+			version = version, unknown = unknown, records = records, count = #records, id = FIX.hash(body:sub(geoStart, geoEnd - 1)),
+		}
+	end)
+	if not ok then return nil, "That code could not be read: " .. tostring(snap) end
+	return snap
+end
+
+-- Reads a live build (a Model) as it is right now. Returns a saved build, or nil and the reason.
+function FIX.capture(src)
+	if not (src and src.Parent) then return nil, "That build is not in the game any more." end
+	local theirs = FIX.isPlotBuild(src) and findZone(src.Name)
+	local from, mode
+	if theirs then
+		from, mode = theirs.CFrame, 0
+	else
+		local seat = src:FindFirstChild(GAME.SEAT)
+		if not seat then return nil, "That aircraft is off its plot and has no seat to measure from. Pick its owner's build on the plot." end
+		from, mode = seat:GetPivot(), 1
+	end
+	local only = FIX.only -- (a test window is for building, never for saving)
+	FIX.only = nil
+	FIX.wantColors = true -- (a save also reads the colour of every part)
+	local ok, items, unknown = pcall(mapBuild, src, from)
+	FIX.wantColors = nil
+	FIX.only = only
+	if not ok then return nil, tostring(items) end
+	if #items == 0 then return nil, "No block in that build could be identified." end
+	local records = {}
+	for _, it in ipairs(items) do
+		local snapped, score = nearestCardinal(rotOf(it.rel))
+		local p = it.rel.Position
+		records[#records + 1] = {
+			name = it.name, rel = CFrame.new(p) * snapped, loose = score < 2.99 or nil, painted = it.painted or nil,
+			guess = it.others ~= nil or nil, cols = it.cols,
+			k1 = math.floor(p.Y * 100 + 0.5), k2 = math.floor(p.X * 100 + 0.5), k3 = math.floor(p.Z * 100 + 0.5),
+		}
+	end
+	table.sort(records, function(a, b) -- the same build always comes out in the same order, so it gets the same id
+		if a.k1 ~= b.k1 then return a.k1 < b.k1 end
+		if a.k2 ~= b.k2 then return a.k2 < b.k2 end
+		if a.k3 ~= b.k3 then return a.k3 < b.k3 end
+		return a.name < b.name
+	end)
+	local source = src.Name:gsub(" Aircraft$", "")
+	local own = FIX.isMine(src)
+	return {
+		saved = true, name = own and ("My plot, " .. os.date("%b %d %I:%M %p")) or (source .. "'s build"), source = source,
+		mode = mode, stamp = os.time(), version = game.PlaceVersion,
+		unknown = #unknown, records = records, count = #records,
+	}
+end
+
+-- What anchors() does for a saved build: its positions are measured from the source plot (or seat), and that frame is the
+-- identity here, so `from` is the identity and `to` is the matching frame on your plot.
+function FIX.savedAnchors(snap, mine, ours)
+	local b = mine and mine:FindFirstChild(GAME.SEAT)
+	if snap.mode == 0 then
+		if not ours then return nil, "You have no building plot yet. Claim one, then try again." end
+		local anchor = { from = CFrame.new(), to = ours.CFrame * CFrame.new(FIX.only and FIX.only.shift or Vector3.zero), zone = ours }
+		local a
+		for _, r in ipairs(snap.records) do
+			if r.name == GAME.SEAT then a = r.rel break end
+		end
+		if a and b and not FIX.only then
+			local lb = ours.CFrame:ToObjectSpace(b:GetPivot())
+			local move = lb * a:Inverse() -- the saved plot space to your plot space
+			local _, score = nearestCardinal(rotOf(move))
+			local function onGrid(v, step)
+				local r = math.abs(v) % step
+				return math.min(r, step - r) < 0.25
+			end
+			local p = move.Position
+			if move.UpVector.Y > 0.99 and score >= 2.99
+				and onGrid(p.X, CFG.GRID) and onGrid(p.Z, CFG.GRID) and onGrid(p.Y, CFG.HALF_STEP) then
+				anchor.alt = { from = a, to = b:GetPivot(), zone = ours, bySeat = true, shift = p }
+			end
+		end
+		return anchor
+	end
+	if b then return { from = CFrame.new(), to = b:GetPivot(), zone = ours } end
+	if not ours then return nil, "You have no building plot yet. Claim one (or place your PilotSeat), then try again." end
+	return { from = CFrame.new(), zone = ours }
+end
+
+-- What mapBuild() does for a saved build. Sizes come from the block templates the game has loaded.
+function FIX.restore(snap, from)
+	local items, unknown, cache = {}, {}, {}
+	local byName = loadCatalog().byName
+	local inv, only = from:Inverse(), FIX.only
+	for _, rec in ipairs(snap.records) do
+		local inside = true
+		if only then
+			local p = rec.rel.Position
+			inside = p.X >= only.min.X and p.X <= only.max.X and p.Y >= only.min.Y and p.Y <= only.max.Y
+				and p.Z >= only.min.Z and p.Z <= only.max.Z and not (only.skip and only.skip[rec.name])
+		end
+		if inside then
+			local t = byName[rec.name]
+			if not t then
+				unknown[#unknown + 1] = rec.name
+			else
+				local c = cache[rec.name]
+				if not c then
+					local boxCF, size = t.model:GetBoundingBox()
+					local off = t.model:GetPivot():ToObjectSpace(boxCF) -- pivot to box centre
+					c = { off = off, size = size, dims = halfExtent(off, size) * 2, anyRot = anyRotation(rec.name) }
+					cache[rec.name] = c
+				end
+				items[#items + 1] = {
+					name = rec.name, others = rec.guess and "?" or nil, size = c.size, tries = 0, off = c.off, dims = c.dims,
+					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set,
+				}
+			end
+		end
+	end
+	return items, unknown
+end
+
+function FIX.alive(x) return x ~= nil and (type(x) == "table" or x.Parent ~= nil) end
+
+function FIX.ago(t)
+	local s = os.time() - (t or 0)
+	if s < 60 then return "just now" end
+	if s < 3600 then return ("%d min ago"):format(math.floor(s / 60)) end
+	if s < 86400 then return ("%d h ago"):format(math.floor(s / 3600)) end
+	return ("%d d ago"):format(math.floor(s / 86400))
+end
+
+---- files
+function FIX.canSave()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+		and type(isfolder) == "function" and type(makefolder) == "function" and type(listfiles) == "function"
+end
+
+function FIX.ensureFolders()
+	if not isfolder(FIX.ROOT) then makefolder(FIX.ROOT) end
+	if not isfolder(FIX.ROOT .. "/library") then makefolder(FIX.ROOT .. "/library") end
+end
+
+-- Puts a saved build in the library (memory and file). Returns the library's entry for it (an older one when the same
+-- blocks were saved before), whether it is new, and an error text when the file could not be written.
+function FIX.libSave(snap)
+	pcall(FIX.bookApply, snap, nil, true) -- (settings read off the owner's plane go with it, and the types it shows)
+	local code, id = FIX.encode(snap)
+	local have = FIX.lib[id]
+	if have then
+		-- The same blocks were saved before. When that copy has no colours and this one does, the colours are added to it (its
+		-- name and date stay). A fourth value says that this happened. Settings this one has and that copy lacks are added the same
+		-- way (a fifth value says so).
+		local cols = #have.records == #snap.records and FIX.colorCount(snap) > 0 and FIX.colorCount(have) == 0
+		local sets = false
+		if #have.records == #snap.records then
+			for i, r in ipairs(snap.records) do
+				if r.set and not FIX.setSame(r.set, have.records[i].set) then sets = true end
+			end
+		end
+		if cols or sets then
+			for i, r in ipairs(snap.records) do
+				if cols then have.records[i].cols = r.cols end
+				if sets and r.set then have.records[i].set = FIX.setCopy(r.set) end
+			end
+			local merged = FIX.encode(have)
+			FIX.libCode[id] = merged
+			if not FIX.canSave() then return have, false, "this executor cannot write files", cols, sets end
+			local okFile, errFile = pcall(function()
+				FIX.ensureFolders()
+				writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", merged)
+			end)
+			return have, false, (not okFile) and tostring(errFile) or nil, cols, sets
+		end
+		return have, false
+	end
+	snap.id = id
+	FIX.lib[id], FIX.libCode[id] = snap, code
+	if not FIX.canSave() then return snap, true, "this executor cannot write files" end
+	local ok, err = pcall(function()
+		FIX.ensureFolders()
+		writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", code)
+	end)
+	return snap, true, (not ok) and tostring(err) or nil
+end
+
+-- Reads every file of the library again. Returns how many files could not be read.
+function FIX.libLoad()
+	FIX.lib, FIX.libCode = {}, {}
+	if not FIX.canSave() then return 0 end
+	pcall(FIX.ensureFolders)
+	local bad = 0
+	local okList, files = pcall(listfiles, FIX.ROOT .. "/library")
+	for _, path in ipairs(okList and files or {}) do
+		if tostring(path):lower():match("%.pcb$") then
+			local okRead, text = pcall(readfile, path)
+			local snap = okRead and FIX.decode(text)
+			if snap then
+				FIX.lib[snap.id], FIX.libCode[snap.id] = snap, text
+			else
+				bad = bad + 1
+			end
+		end
+	end
+	return bad
+end
+
+function FIX.libList() -- newest first
+	local list = {}
+	for _, s in pairs(FIX.lib) do list[#list + 1] = s end
+	table.sort(list, function(a, b)
+		if a.stamp ~= b.stamp then return a.stamp > b.stamp end
+		return a.id < b.id
+	end)
+	return list
+end
+
+-- Gives a saved build another name. The blocks decide its id, so everything else stays as it is. True when it changed.
+function FIX.libRename(id, name)
+	local snap = FIX.lib[id]
+	name = tostring(name or ""):gsub("%c", " "):gsub("^%s+", ""):sub(1, 80):gsub("%s+$", "")
+	if not snap or name == "" or name == snap.name then return false end
+	snap.name = name
+	FIX.libCode[id] = FIX.encode(snap)
+	if FIX.canSave() then
+		pcall(function()
+			FIX.ensureFolders()
+			writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", FIX.libCode[id])
+		end)
+	end
+	return true
+end
+
+function FIX.libRemove(id)
+	FIX.lib[id], FIX.libCode[id] = nil, nil
+	if FIX.canSave() and type(delfile) == "function" then pcall(delfile, FIX.ROOT .. "/library/" .. id .. ".pcb") end
+end
+
+---- the unfinished-build note (job.json): which saved build is being built and how far it got
+function FIX.jobRead()
+	if not FIX.canSave() then return nil end
+	local path = FIX.ROOT .. "/job.json"
+	local okFile, there = pcall(isfile, path)
+	if not (okFile and there) then return nil end
+	local okRead, text = pcall(readfile, path)
+	if not okRead then return nil end
+	local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
+	if okJson and type(data) == "table" and type(data.id) == "string" then return data end
+end
+
+function FIX.jobWrite(data)
+	if not FIX.canSave() then return end
+	pcall(function()
+		FIX.ensureFolders()
+		writefile(FIX.ROOT .. "/job.json", game:GetService("HttpService"):JSONEncode(data))
+	end)
+end
+
+---- settings (settings.json): only the finish-sound switch for now
+FIX.settings = { sound = true, speed = "auto" }
+function FIX.settingsLoad()
+	if not FIX.canSave() then return end
+	local path = FIX.ROOT .. "/settings.json"
+	local okFile, there = pcall(isfile, path)
+	if not (okFile and there) then return end
+	local okRead, text = pcall(readfile, path)
+	if not okRead then return end
+	local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
+	if okJson and type(data) == "table" and type(data.sound) == "boolean" then FIX.settings.sound = data.sound end
+	local savedSpeed = (okJson and type(data) == "table") and FIX.speedMode(data.speed) or nil
+	if savedSpeed ~= nil then
+		FIX.settings.speed = savedSpeed
+		FIX.speed.mode = savedSpeed
+	end
+	if okJson and type(data) == "table" and type(data.heightLimit) == "number" then FIX.settings.heightLimit = data.heightLimit end
+	if okJson and type(data) == "table" and type(data.tidy) == "boolean" then FIX.settings.tidy = data.tidy end
+	if okJson and type(data) == "table" and type(data.see) == "boolean" then FIX.settings.see = data.see end
+	if okJson and type(data) == "table" and type(data.autoSets) == "boolean" then FIX.settings.autoSets = data.autoSets end
+	if okJson and type(data) == "table" and type(data.scale) == "number" then FIX.settings.scale = math.clamp(data.scale, 0.6, 1.5) end
+end
+function FIX.settingsSave()
+	if not FIX.canSave() then return end
+	pcall(function()
+		FIX.ensureFolders()
+		writefile(FIX.ROOT .. "/settings.json", game:GetService("HttpService"):JSONEncode(FIX.settings))
+	end)
+end
+
+---------------------------------------------------------------- build height limit
+-- A block may only go so high over your plot (a gamepass adds a little to that). A block above the limit can never be
+-- placed, so at the start it is marked "high" and never tried, instead of failing again and again before every floor.
+-- Where the number comes from: FIX.settings.heightLimit (studs over the plot, set with api.heightLimit) when there is
+-- one, otherwise what the game says (FIX.gameHeight, which returns studs over the plot and a short text, or nil).
+function FIX.heightCap(zone)
+	if not zone then return nil end
+	local over, why = FIX.settings.heightLimit, "your setting"
+	if over == nil and FIX.gameHeight then
+		local c = FIX.heightSeen -- the game is asked at most once every few seconds (the answer can take a moment)
+		if not (c and c.fn == FIX.gameHeight and os.clock() - c.at < 5) then
+			local ok, a, b = pcall(FIX.gameHeight)
+			c = { fn = FIX.gameHeight, at = os.clock(), over = ok and type(a) == "number" and a or nil, why = ok and b or nil }
+			FIX.heightSeen = c
+		end
+		if c.over then over, why = c.over, c.why or "the game" end
+	end
+	if type(over) ~= "number" then return nil end
+	return { y = zone.Position.Y + zone.Size.Y / 2 + over, over = over, why = why }
+end
+
+-- A block is above the limit when its top is higher than the limit. The game's own volume is 0.06 stud lower than a whole
+-- number of blocks (44 rows of 2.5 studs make 110.0 from 54.84, but the plot top is at 54.90), so a little slack is allowed.
+FIX.HEIGHT_SLACK = 0.1
+function FIX.isHigh(it, cap)
+	return it.center.Y + it.half.Y > cap.y + FIX.HEIGHT_SLACK
+end
+
+-- What the game itself allows. Every plot has an invisible build volume (zone.BlackListPart.BlackListPart); its top is the
+-- highest a block may go. It is 110 studs tall (44 blocks) normally and 160 for owners of the "Extra build height" pass
+-- (game pass 851584819), so reading it includes the pass. Returns studs over the plot top and a short text, or nil.
+function FIX.gameHeight()
+	local zone = zoneOf(lp.Name)
+	if not zone then return nil end
+	local holder = zone:FindFirstChild("BlackListPart")
+	local vol = holder and (holder:FindFirstChild("BlackListPart") or holder:FindFirstChildWhichIsA("BasePart", true))
+	if not (vol and vol:IsA("BasePart")) then return nil end
+	local cf, size = vol.CFrame, vol.Size
+	local half = (math.abs(cf.RightVector.Y) * size.X + math.abs(cf.UpVector.Y) * size.Y + math.abs(cf.LookVector.Y) * size.Z) / 2
+	local over = cf.Position.Y + half - plotTop(zone)
+	if over < 10 or over > 1000 then return nil end -- not a believable limit: ignore it
+	return over, ("the game's build volume over your plot, about %d blocks high"):format(math.floor(over / 2.5 + 0.5))
+end
+
+-- Marks the blocks above the limit (the ones not built yet) so nothing tries them. Returns how many, and the limit.
+function FIX.markHigh(items, zone)
+	local cap = FIX.heightCap(zone)
+	if not cap then return 0, nil end
+	local n = 0
+	for _, it in ipairs(items) do
+		if not it.state and FIX.isHigh(it, cap) then
+			it.state = "high"
+			n = n + 1
+		end
+	end
+	return n, cap
+end
+
+-- A sound and a Roblox notification when a build ends, so it can run in the background. The sounds ship with Roblox, nothing
+-- is downloaded. Returns the sound (nil when it is switched off) and whether the notification was accepted.
+-- `volume` and `seconds` are only for tests.
+function FIX.alert(title, body, good, volume, seconds)
+	local sound
+	if FIX.settings.sound then
+		pcall(function()
+			sound = Instance.new("Sound")
+			sound.Name = "PC_AutoCloner_Alert"
+			sound.SoundId = good and "rbxasset://sounds/victory.wav" or "rbxasset://sounds/electronicpingshort.wav"
+			sound.Volume = volume or 0.7
+			sound.Parent = game:GetService("SoundService")
+			sound:Play()
+			local made = sound
+			task.delay(6, function() made:Destroy() end)
+		end)
+	end
+	local okNote = pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {
+			Title = tostring(title):sub(1, 60), Text = tostring(body):sub(1, 180), Duration = seconds or 10,
+		})
+	end)
+	return sound, okNote
+end
+
+-- Something other than the build is standing on your plot: the new blocks would fight with it, so the first press of Build
+-- only warns and a second press within 15 seconds goes ahead. Returns the warning (nil: go ahead) and how many extra blocks.
+-- `premarked` is false when the "already there" pass was cut short, since the count would be too high then.
+function FIX.plotWarning(key, items, premarked)
+	if FIX.only or not premarked then return nil, 0 end
+	local there = 0
+	for _, it in ipairs(items) do
+		if it.state == "there" then there = there + 1 end
+	end
+	local extra = FIX.countMine(true) - there
+	if extra <= math.max(30, #items * 0.15) then
+		FIX.confirm = nil
+		return nil, extra
+	end
+	local ask = FIX.confirm
+	if ask and ask.key == key and os.clock() - ask.at < 15 then
+		FIX.confirm = nil
+		return nil, extra
+	end
+	FIX.confirm = { key = key, at = os.clock() }
+	return ("Your plot already holds %d blocks that are not part of this build, and building on top of them makes many blocks miss. Clear the plot first, or press Build again within 15 seconds to build anyway."):format(extra), extra
+end
+
+-- How many blocks of a saved build are standing on your plot right now (nil when that cannot be told yet).
+function FIX.onPlot(snap)
+	if not zoneOf(lp.Name) then return nil end
+	local mine = myBuild()
+	local anchor, items = prepare(snap, mine)
+	if not anchor then return nil end
+	local shot, have, high = snapshot(mine, true), 0, 0
+	local cap = FIX.heightCap(anchor.zone)
+	for _, it in ipairs(items) do
+		if exists(shot, it) then
+			have = have + 1
+		elseif cap and FIX.isHigh(it, cap) then
+			high = high + 1
+		end
+	end
+	return have, #items - high, high, cap
+end
+
+---------------------------------------------------------------- marker
+-- A see-through box in the world. It has CanQuery off so the raycasts ignore it.
+local function mark(cf, size)
+	if marker then marker:Destroy() marker = nil end
+	if not cf then return end
+	marker = Instance.new("Part")
+	marker.Anchored, marker.CanCollide, marker.CanQuery, marker.CanTouch = true, false, false, false
+	marker.Material, marker.Color, marker.Transparency = Enum.Material.Neon, Color3.fromRGB(60, 220, 120), 0.5
+	marker.CFrame, marker.Size = cf, size
+	marker.Parent = workspace.CurrentCamera
+end
+
+---------------------------------------------------------------- input (simulated inside Roblox)
+-- MEASURED (PlaceVersion 7626): the game brings its preview up to date at most some 40 times a second. A pointer move, a turn key or a click that
+-- comes within 0.025 s of the last one does count, but the preview shows it only once the pointer moves again. FIX.unshown is true when the last
+-- thing sent may not show for that reason, and FIX.shownAt is when the last one was sent that does: FIX.WATCH.SHOWN after that the pointer is nudged
+-- (see FIX.settle and FIX.turnKeys).
+-- `act`: a key or a click. Pointer moves in one frame are as good as one (the last of them shows); one in the same frame as a key or a click is not.
+FIX.sentAt, FIX.shownAt, FIX.unshown, FIX.sentAct = -1, -1, false, false
+function FIX.sent(act)
+	local now = os.clock()
+	if act or FIX.sentAct or now - FIX.sentAt > 0.002 then
+		FIX.unshown = now - FIX.shownAt < FIX.WATCH.SHOWN
+		if not FIX.unshown then FIX.shownAt = now end
+	end
+	FIX.sentAt, FIX.sentAct = now, act == true
+end
+
+local function move(x, y)
+	keepIdentity()
+	FIX.sent()
+	VIM:SendMouseMoveEvent(x, y, game)
+end
+
+-- The pointer goes a hair to the side and back: the game then shows the preview as it really is.
+function FIX.nudge()
+	local p = UIS:GetMouseLocation()
+	move(p.X + 2, p.Y + 2)
+	move(p.X, p.Y)
+end
+
+-- No click of this script may ever cost you Robux. Two things can come up in the middle of the screen, right where most clicks go: Roblox's buy
+-- window (MEASURED: a Subspace Mine opens it just by being picked when you own none), and offers of the game that have a Buy button. While the buy
+-- window is open nothing is clicked at all, and closing it is up to you. The offers are closed during a run the way their own No button does it.
+FIX.OFFERS = { "FailurePopup", "WarningPopup", "DeleteFasterWarning", "RunFasterWarning", "BuyMoreWarning", "FreecamWarning", "Popup" } -- (in PlayerGui.BuildGUI2)
+FIX.SHOP = "a buy window was open, so nothing was clicked"
+FIX.OVERLAID = "a button of the game lies over that spot"
+FIX.shopFor = {} -- tile ID -> 2 or more when it was that tile that opened the buy window (it then counts as locked for the rest of the run)
+
+function FIX.shopOpen()
+	local ok, open = pcall(function()
+		local app = game:GetService("CoreGui"):FindFirstChild("PurchasePromptApp")
+		local box = app and app:FindFirstChild("Children")
+		for _, f in ipairs(box and box:GetChildren() or {}) do
+			if f:IsA("GuiObject") and #f:GetDescendants() > 1 then return true end -- (closed, there is one empty frame in it)
+		end
+		return false
+	end)
+	return ok and open
+end
+
+-- Closes the game's offers while a build, a colour run or a settings run is going (out of a run they are left alone). True when it closed one.
+function FIX.upsellShut()
+	if not running then return false end
+	local ok, shut = pcall(function()
+		local screen = lp.PlayerGui:FindFirstChild("BuildGUI2")
+		local any = false
+		for _, name in ipairs(FIX.OFFERS) do
+			local frame = screen and screen:FindFirstChild(name)
+			if frame and frame.Visible then
+				frame.Visible = false
+				any = true
+				FIX.trace("  closed the game's offer " .. name)
+				-- (these two say something you should know: the report has it)
+				if name == "FailurePopup" then FIX.saveSpace = "full" elseif name == "WarningPopup" then FIX.saveSpace = FIX.saveSpace or "low" end
+			end
+		end
+		return any
+	end)
+	return ok and shut or false
+end
+
+-- The button of the game that lies over the spot x, y of the screen, or nil. A click there would go to it and never reach your plot.
+function FIX.buttonAt(x, y)
+	local ok, found = pcall(function()
+		local inset = GuiService:GetGuiInset()
+		for _, o in ipairs(lp.PlayerGui:GetGuiObjectsAtPosition(x - inset.X, y - inset.Y)) do -- (only what shows is in that list)
+			if o:IsA("GuiButton") then return o end
+		end
+	end)
+	return ok and found or nil
+end
+
+-- May a click go out at x, y? It waits while the Esc menu or a buy window is open. `world`: the click is meant for your plot, so nothing of the
+-- game's own screen may lie over that spot; after a few such spots in a row it waits until they are free again.
+-- Returns true, or false and the reason (no reason: stopped, paused or in the top bar).
+function FIX.mayClick(x, y, world)
+	local shopAt = nil
+	while not cancel and not paused do
+		local menu = GuiService.MenuIsOpen
+		if not menu and not FIX.shopOpen() then break end
+		if not menu and not shopAt then
+			shopAt = os.clock()
+			keepIdentity(); hud.Text = "A buy window is open. Close it with its X: nothing is clicked while it is there"
+			FIX.trace("  a buy window is open: no clicks until it is closed")
+			-- (right after a tile was clicked it was that tile; at another time you may have opened it yourself, so that takes a second time)
+			local id = FIX.tileId
+			if id then FIX.shopFor[id] = (FIX.shopFor[id] or 0) + (shopAt - FIX.tileAt < 4 and 2 or 1) end
+		end
+		task.wait(0.3)
+	end
+	if cancel or paused or y < GuiService:GetGuiInset().Y then return false end
+	if shopAt then return false, FIX.SHOP end
+	if not world then return true end
+	if FIX.upsellShut() then task.wait() end
+	local over = FIX.buttonAt(x, y)
+	if not over then
+		FIX.covered = 0
+		return true
+	end
+	FIX.covered = (FIX.covered or 0) + 1
+	if FIX.covered > 3 then
+		keepIdentity(); hud.Text = ("Something of the game (%s) covers your plot. Close it and it goes on"):format(over.Name)
+		local stop = os.clock() + 20
+		while FIX.buttonAt(x, y) and os.clock() < stop and not cancel and not paused do task.wait(0.3) end
+	end
+	return false, FIX.OVERLAID .. " (" .. over.Name .. ")"
+end
+
+-- The start of a build, a colour run or a settings run: nothing is remembered of the run before, and an offer that is showing goes.
+function FIX.guardStart()
+	FIX.shopFor, FIX.tileId, FIX.covered, FIX.saveSpace = {}, nil, 0, nil
+	return FIX.upsellShut()
+end
+
+-- The mouse rests on the target before the press: simulated clicks only worked after a hover. (A pointer that is there already is left alone.)
+-- It never clicks into the Roblox menu, the top bar, or this script's own Stop / Skip / Pause buttons. Returns what FIX.mayClick says.
+local function click(x, y, pace, world)
+	local may, why = FIX.mayClick(x, y, world)
+	if not may then return false, why end
+	keepIdentity()
+	local over = FIX.overRunCard(x, y) -- the card's buttons are only hidden when the click would land on them
+	local skipShown, stopShown, pauseShown = skipB.Visible, stopB.Visible, pauseB.Visible
+	if over then skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false end
+	local at = pace and UIS:GetMouseLocation()
+	local there = at ~= nil and math.abs(at.X - x) < 0.6 and math.abs(at.Y - y) < 0.6
+	local instant = there and pace.instant -- (see FIX.PLACE_PACE)
+	if not there then move(x, y) end
+	if not instant then task.wait(pace and pace.hover or CFG.HOVER_WAIT) end
+	local shop = not instant and FIX.shopOpen() -- (it can come up while the mouse rests)
+	if not shop then
+		FIX.sent(true)
+		VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		if not instant then task.wait(pace and pace.press or 0.08) end
+		VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		if not instant then task.wait(pace and pace.after or 0.05) end
+	end
+	keepIdentity()
+	if over then skipB.Visible, stopB.Visible, pauseB.Visible = skipShown and not paused, stopShown, pauseShown end
+	if shop then return click(x, y, pace, world) end
+	return true
+end
+
+local function tap(code, wait)
+	keepIdentity()
+	FIX.sent(true)
+	VIM:SendKeyEvent(true, code, false, game)
+	task.wait(0.05)
+	VIM:SendKeyEvent(false, code, false, game)
+	task.wait(wait or 0.35)
+end
+
+---------------------------------------------------------------- rotation
+-- MEASURED (PlaceVersion 7626, nine camera directions): each key is a turn of 90 degrees about an axis of the world. R is always the upright one.
+-- T is the one that points to the right of the camera and Y the one that points back at it, each the nearest to where the camera really points,
+-- however steeply it looks down or up. So the presses are worked out for the camera that is aiming already, then pressed once.
+-- Returns the keys with their turns for a camera; `sure` is false when it looks about halfway between two axes.
+function FIX.turnsFor(cf)
+	local r = cf.RightVector
+	local alongX = math.abs(r.X) >= math.abs(r.Z)
+	local s = (alongX and r.X or r.Z) >= 0 and 1 or -1
+	local q = math.pi / 2 * s
+	return {
+		{ key = Enum.KeyCode.R, turn = CFrame.Angles(0, math.pi / 2, 0) },
+		{ key = Enum.KeyCode.T, turn = alongX and CFrame.Angles(q, 0, 0) or CFrame.Angles(0, 0, q) },
+		{ key = Enum.KeyCode.Y, turn = alongX and CFrame.Angles(0, 0, q) or CFrame.Angles(-q, 0, 0) },
+		sure = math.abs(math.abs(r.X) - math.abs(r.Z)) > 0.1,
+	}
+end
+
+-- The preview's orientation once it stops changing (a turn may be animated).
+local function settledRot(name)
+	local last
+	local pause = FIX.watching() and 0 or 0.08
+	for _ = 1, 10 do
+		local g = ghost(name)
+		if not g then return nil end
+		local rot = rotOf(g:GetPivot())
+		if last and last.RightVector:Dot(rot.RightVector) > 0.9999 and last.UpVector:Dot(rot.UpVector) > 0.9999 then
+			return rot
+		end
+		last = rot
+		task.wait(pause)
+	end
+	return last
+end
+
+-- Presses all turn keys of a list in consecutive frames and waits until the preview is turned the way they add up to. True when it is.
+-- Every key counts, but the preview hangs in the turn before the last one until the pointer moves again (see FIX.sent), which looks like a turn
+-- gone wrong. A nudge FIX.WATCH.NUDGE after the last key showed the right turn in 40 of 40 tries, 0.14 s after the first key.
+function FIX.turnKeys(name, now, keys, turns)
+	local want = now
+	FIX.handGap()
+	for _, code in ipairs(keys) do
+		for _, t in ipairs(turns) do
+			if t.key == code then want = t.turn * want end
+		end
+		keepIdentity()
+		FIX.sent(true)
+		VIM:SendKeyEvent(true, code, false, game)
+		task.wait()
+		VIM:SendKeyEvent(false, code, false, game)
+	end
+	local still, moved, last, t0 = 0, false, now, os.clock()
+	local restAt = t0
+	local nudgeAt = FIX.unshown and math.max(t0 + FIX.WATCH.NUDGE, FIX.shownAt + FIX.WATCH.SHOWN) or t0 + FIX.WATCH.NUDGE_AGAIN
+	local how = FIX.await(FIX.WATCH.TURN, function()
+		if os.clock() >= nudgeAt then
+			FIX.nudge()
+			nudgeAt = os.clock() + FIX.WATCH.NUDGE_AGAIN
+		end
+		local g = ghost(name)
+		local cf = g and g:GetPivot()
+		if not cf then return nil end
+		still = FIX.turnedTo(cf, want) and still + 1 or 0
+		if not FIX.turnedTo(cf, last) then moved, restAt = true, os.clock() end
+		last = cf
+		if still >= 1 then return "turned" end
+		if not moved and os.clock() - t0 > FIX.WATCH.TURN_START then return "ignored" end
+		if moved and os.clock() - restAt > FIX.WATCH.TURN_REST then return "turned another way" end
+	end)
+	if how ~= "turned" then
+		FIX.trace(("  turn keys x%d: %s after %.2fs (%.2fs after the pick)"):format(#keys, how or "no answer", os.clock() - t0, t0 - (FIX.handAt or 0)))
+	end
+	return how == "turned"
+end
+function FIX.turnedTo(a, b) return a.RightVector:Dot(b.RightVector) > 0.9999 and a.UpVector:Dot(b.UpVector) > 0.9999 end
+
+-- Shortest list of key presses from `start` to an accepted orientation, or nil if none gets there. `turns`: see FIX.turnsFor.
+local function solve(start, accepted, turns)
+	local queue, seen, i = { { rot = start, keys = {} } }, { start }, 1
+	while queue[i] do
+		local node = queue[i]
+		i = i + 1
+		if accepted(node.rot) then return node.keys end
+		for _, t in ipairs(turns) do
+			local rot, new = t.turn * node.rot, true
+			for _, s in ipairs(seen) do
+				if sameRot(s, rot) then new = false break end
+			end
+			if new then
+				seen[#seen + 1] = rot
+				local keys = { table.unpack(node.keys) }
+				keys[#keys + 1] = t.key
+				queue[#queue + 1] = { rot = rot, keys = keys }
+			end
+		end
+	end
+end
+
+-- `extraOk(rot)` (optional) narrows what counts as accepted, used to reach a different-but-equivalent turn.
+local function rotateTo(it, extraOk)
+	local function accepted(rot) return rotOk(it, rot) and (not extraOk or extraOk(rot)) end
+	local turns = FIX.turnsFor(view or workspace.CurrentCamera.CFrame)
+	for _ = 1, 3 do -- later rounds only matter if a key press got lost
+		local now = settledRot(it.name)
+		if not now or cancel or skip or paused then return false end
+		local keys = solve(now, accepted, turns)
+		if not keys then return false end
+		if #keys == 0 then return true end
+		FIX.over = nil -- (a block that is turned is not kept over any more, see placeExact)
+		local watched = FIX.watching()
+		if watched and FIX.turnKeys(it.name, now, keys, turns) then return true end -- (if not, it is read again at the top of the next round)
+		for _, code in ipairs(watched and {} or keys) do
+			if cancel or skip or paused then return false end
+			tap(code, FIX.pace.tap)
+		end
+	end
+	local last = settledRot(it.name)
+	return last ~= nil and accepted(last)
+end
+
+---------------------------------------------------------------- picking the block
+-- The game's own block table says where every block is, so nothing is searched for by trial and error.
+-- BlockDef is indexed by block ID: FixedName, Model (a template), ModelSizes (the Z / C list) and SkipThis
+-- (no tile of its own). A menu tile is named after the ID, and so is the IntValue "ID" in the preview.
+-- The only things ever clicked are tiles inside the build menu.
+local function note(text)
+	pickLog[#pickLog + 1] = text
+	if #pickLog > 40 then table.remove(pickLog, 1) end
+end
+
+local blockDefs, routes -- routes[template name] = { id = block ID, tile = ID of the tile that leads to it }
+
+local function loadDefs()
+	if routes then return end
+	local modules = ReplicatedStorage:FindFirstChild(GAME.MODULES)
+	local module = modules and modules:FindFirstChild(GAME.BLOCK_DEF)
+	if not module then error("ReplicatedStorage." .. GAME.MODULES .. "." .. GAME.BLOCK_DEF .. " is missing (was the game updated?)") end
+	local defs = require(module)
+	keepIdentity()
+	local tileOf = {}
+	for id, d in pairs(defs) do
+		if not d.SkipThis then tileOf[id] = id end
+	end
+	-- A Z / C list entry without an ID of its own stands for the block that has the entry's name. (For example the
+	-- first size of "Half Wedge Down" is block 46, but the tile it sits on is named after its second size, 86.)
+	local nameId = {}
+	for id, d in pairs(defs) do
+		if d.Name and (not nameId[d.Name] or id < nameId[d.Name]) then nameId[d.Name] = id end
+	end
+	FIX.nameIds = nameId
+	for id, d in pairs(defs) do
+		if not d.SkipThis and d.ModelSizes then
+			for _, e in ipairs(d.ModelSizes) do
+				local target = e.ID or (e.Name and nameId[e.Name])
+				if target and not tileOf[target] then tileOf[target] = id end
+			end
+		end
+	end
+	local found = {}
+	for id, d in pairs(defs) do
+		local name = d.Model and d.Model.Name
+		if name and tileOf[id] and (not found[name] or id < found[name].id) then
+			found[name] = { id = id, tile = tileOf[id] }
+		end
+	end
+	blockDefs, routes = defs, found
+end
+
+-- The game's placement rule for one block type, from its block table:
+--   offset  where the block's pivot sits relative to the anchor cell (in the block's own axes),
+--   voxels  the cells it fills, as whole-cell offsets from the anchor cell (own axes),
+--   sides   the sides of the block that attach it to a neighbour (own axes),
+--   plain   a one-cell block whose pivot is the cell centre and that attaches on all six sides.
+-- nil when the table has nothing usable for this block.
+function FIX.def(name)
+	local cached = FIX.defs[name]
+	if cached ~= nil then return cached or nil end
+	local found = false
+	pcall(function()
+		loadDefs()
+		local r = routes[name]
+		local d = r and blockDefs[r.id]
+		if d and typeof(d.Offset) == "Vector3" then
+			local voxels, sides = {}, {}
+			if type(d.VoxelsUsed) == "table" then
+				for _, v in ipairs(d.VoxelsUsed) do
+					if typeof(v) == "Vector3" then voxels[#voxels + 1] = v end
+				end
+			end
+			if #voxels == 0 then voxels[1] = Vector3.zero end
+			if type(d.AttachableSides) == "table" then
+				for _, s in ipairs(d.AttachableSides) do
+					if typeof(s) == "Vector3" then sides[#sides + 1] = s end
+				end
+			end
+			found = { id = r.id, offset = d.Offset, voxels = voxels, sides = sides, title = type(d.Name) == "string" and d.Name or nil }
+			found.plain = d.Offset.Magnitude < 0.05 and #voxels == 1 and voxels[1].Magnitude < 0.05 and #sides >= 6
+		end
+	end)
+	FIX.defs[name] = found
+	return found or nil
+end
+
+-- A cylinder block with its pivot off-centre along its axis (a plate sits at one end of its cell) is not the same
+-- turned the other way round, unless that flip moves it a whole number of cells.
+function FIX.axisSigned(name, axis)
+	local d = FIX.def(name)
+	if not d then return false end
+	local shift = math.abs(2 * d.offset:Dot(axis)) % CFG.GRID
+	return math.min(shift, CFG.GRID - shift) > 0.1
+end
+
+-- The ID of the block in your hand, or nil when no preview is showing.
+local function previewId()
+	local g = ghost()
+	local value = g and g:FindFirstChild("ID")
+	return value and value.Value
+end
+
+local function menuParts()
+	local node = lp:FindFirstChildOfClass("PlayerGui")
+	for _, name in ipairs(GAME.MENU) do
+		node = node and node:FindFirstChild(name)
+	end
+	if not node then return end
+	local inner = node:FindFirstChild("Container")
+	local tiles = inner and inner:FindFirstChild("BlockMenu")
+	local bar = inner and inner:FindFirstChild("SearchBar")
+	return node, tiles, bar and bar:FindFirstChild("SearchBox")
+end
+
+-- With another tool selected the menu is moved off the left edge of the screen.
+local function menuShown(container)
+	local o = container
+	while o and not o:IsA("ScreenGui") do
+		if o:IsA("GuiObject") and not o.Visible then return false end
+		o = o.Parent
+	end
+	return o ~= nil and o.Enabled and container.AbsolutePosition.X + container.AbsoluteSize.X > 0
+end
+
+-- Screen point of a menu object, or nil if it is hidden, scrolled out of view or off the screen. (`although`: an object that may be hidden.)
+local function clickPoint(btn, although)
+	if btn.AbsoluteSize.X < 4 or btn.AbsoluteSize.Y < 4 then return nil end
+	local c = btn.AbsolutePosition + btn.AbsoluteSize / 2
+	local o = btn
+	while o and not o:IsA("ScreenGui") do
+		if o:IsA("GuiObject") then
+			if not o.Visible and o ~= although then return nil end
+			if o ~= btn and o.ClipsDescendants then
+				local p, s = o.AbsolutePosition, o.AbsoluteSize
+				if c.X < p.X or c.Y < p.Y or c.X > p.X + s.X or c.Y > p.Y + s.Y then return nil end
+			end
+		end
+		o = o.Parent
+	end
+	if not o or not o.Enabled then return nil end
+	-- AbsolutePosition starts below the top bar even when the ScreenGui ignores the inset
+	local at = c + GuiService:GetGuiInset()
+	-- never click off the screen (that is how Roblox's own menu got hit)
+	local vp = workspace.CurrentCamera.ViewportSize
+	if at.X < 0 or at.Y < 0 or at.X > vp.X or at.Y > vp.Y then return nil end
+	return at
+end
+
+-- Scrolls every scrolling list around `obj` so that it sits in the middle of the visible part.
+local function reveal(obj)
+	local o = obj.Parent
+	while o and not o:IsA("ScreenGui") do
+		if o:IsA("ScrollingFrame") then
+			local inCanvas = obj.AbsolutePosition - o.AbsolutePosition + o.CanvasPosition
+			local want = inCanvas + obj.AbsoluteSize / 2 - o.AbsoluteWindowSize / 2
+			local limit = o.AbsoluteCanvasSize - o.AbsoluteWindowSize
+			o.CanvasPosition = Vector2.new(
+				math.clamp(want.X, 0, math.max(0, limit.X)), math.clamp(want.Y, 0, math.max(0, limit.Y)))
+			task.wait()
+		end
+		o = o.Parent
+	end
+	task.wait(0.05)
+end
+
+-- A collapsed category clips its tiles: click its header to open it.
+local function expandCategory(obj)
+	local o = obj.Parent
+	while o and not o:IsA("ScreenGui") do
+		local header = o:FindFirstChild("Header")
+		if header and header:IsA("GuiButton") and o:IsA("GuiObject") and o.ClipsDescendants
+			and obj.AbsolutePosition.Y + obj.AbsoluteSize.Y / 2 > o.AbsolutePosition.Y + o.AbsoluteSize.Y then
+			reveal(header)
+			local p = clickPoint(header)
+			if p then
+				click(p.X, p.Y)
+				task.wait(0.6)
+			end
+			return
+		end
+		o = o.Parent
+	end
+end
+
+local function findTile(tiles, id)
+	for _, d in ipairs(tiles:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Name == tostring(id) and d:FindFirstChildWhichIsA("ViewportFrame", true) then
+			return d
+		end
+	end
+end
+
+-- True if the tile shows a lock or a purchase/event text. Every tile also holds hidden "Event" labels, so
+-- anything inside an invisible frame is ignored. The number on a tile is how many of that block you may still place: with none left it counts as
+-- locked too (a click on the tile of a block that is sold one by one then opens the buy window).
+local function lockedTile(tile)
+	local left = tile:FindFirstChild("BlockCount", true)
+	left = left and tonumber(left.Text)
+	if left and left <= 0 then return true end
+	for _, d in ipairs(tile:GetDescendants()) do
+		local shown, o = true, d
+		while o and o ~= tile do
+			if o:IsA("GuiObject") and not o.Visible then shown = false break end
+			o = o.Parent
+		end
+		if shown then
+			if d.Name:sub(1, 12) == "LockedWindow" then return true end
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				local text = d.Text:lower()
+				for _, word in ipairs(CFG.SKIP_TILE_WORDS) do
+					if text:find(word, 1, true) then return true end
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- The tab of the build menu that lists block `id`: a button in BuildMenu.LeftNavigation that is named after the block's category.
+function FIX.menuTab(id)
+	local container = menuParts()
+	local nav = container and container.Parent and container.Parent:FindFirstChild("LeftNavigation")
+	local category = blockDefs[id] and blockDefs[id].Category
+	if not (nav and type(category) == "string") then return nil end
+	category = category:lower()
+	-- MEASURED (7629): a click on the Gamepasses tab alone opens Roblox's buy window (for the Tips Jar, when you do not own it). So that tab is
+	-- never clicked: its blocks are looked for with the search box, and a locked tile is never clicked either.
+	if category == "gamepasses" then return nil end
+	for _, b in ipairs(nav:GetDescendants()) do
+		if b:IsA("GuiButton") and b.Name:lower() == category then return b end
+	end
+end
+
+-- The quick way to a tile: through the menu's own tabs. (A search takes 0.2 to 0.4 s every time.) MEASURED: after a click on a tab the game fills
+-- the list at once, but it hides it for 0.2 s and takes no click on it before it shows it again; then the list slides in for another 0.25 s. So
+-- while it is hidden the pointer already goes to where the tile is going to be, and once it shows, it is held where it belongs instead of
+-- waiting for the slide: 0.37 s from the click on the tab to the block in the hand. A block of the tab that is open takes 0.1 s.
+-- Returns the tile's spot on the screen, false when it is locked, or nil when the tabs do not lead to it (the search box finds it then);
+-- the second result is called after the click.
+function FIX.tabTile(tiles, box, id)
+	local rest, hold = UDim2.new(), nil
+	local function done() if hold then hold:Disconnect() end end
+	local function pin()
+		tiles.Position = rest
+		hold = hold or RunService.RenderStepped:Connect(function() tiles.Position = rest end)
+	end
+	if box.Text ~= "" then -- (a search is still in the list)
+		box.Text = ""
+		task.wait()
+	end
+	local tile = tiles.Visible and findTile(tiles, id)
+	if not tile then
+		local tab = FIX.menuTab(id)
+		local at = tab and clickPoint(tab)
+		if not at then return nil, done end
+		local function there() return findTile(tiles, id) end
+		click(at.X, at.Y, FIX.TAB_PACE)
+		tile = FIX.await(FIX.WATCH.TAB, there)
+		if not tile then -- (the click was not taken: again, slower)
+			click(at.X, at.Y, FIX.TILE_PACE)
+			tile = FIX.await(FIX.WATCH.NO_TILE, there)
+		end
+		if not tile then return nil, done end
+		if lockedTile(tile) then return false, done end
+		if not tiles.Visible then
+			local early = clickPoint(tile, tiles)
+			if not early then
+				reveal(tile)
+				early = clickPoint(tile, tiles)
+			end
+			if early then move(early.X, early.Y) end
+			FIX.await(FIX.WATCH.NO_TILE, function() return tiles.Visible end)
+			pin()
+			task.wait()
+			local p = tile.Parent and clickPoint(tile)
+			if early and p and (p - early).Magnitude < 1 then return p, done end
+		end
+	end
+	if lockedTile(tile) then return false, done end
+	if tiles.Position ~= rest then
+		pin()
+		task.wait()
+	end
+	if hold or not clickPoint(tile) then
+		if not clickPoint(tile) then reveal(tile) end
+		tile = FIX.tileReady(tiles, id, false) or tile
+	end
+	local p = clickPoint(tile)
+	if not p then -- (its group is folded up)
+		expandCategory(tile)
+		reveal(tile)
+		tile = FIX.tileReady(tiles, id, false) or tile
+		p = clickPoint(tile)
+	end
+	return p, done
+end
+
+-- How little it takes to go from one kind of block to another: 2 = a size of the same tile (no click at all), 1 = the same tab, 0 = another one.
+function FIX.pickNear(from, to)
+	local a, b = routes and routes[from], routes and routes[to]
+	if not (a and b) then return 0 end
+	if a.tile == b.tile then return 2 end
+	local da, db = blockDefs[a.tile], blockDefs[b.tile]
+	return da and db and da.Category ~= nil and da.Category == db.Category and 1 or 0
+end
+
+-- Brings up the build menu and clicks the tile of block `id`: through the tabs, or (when they do not lead to it, or on a careful second
+-- try) by typing the block's name into the Search box, which lists the blocks of every tab. Returns true, or false and the reason.
+local LOCKED = "its tile is locked, an event item, a purchase, or you have none of it left"
+local function clickTile(id, careful)
+	keepIdentity()
+	FIX.tileId, FIX.tileAt = id, os.clock() -- (see FIX.mayClick)
+	local watched = FIX.watching() and not careful
+	local container, tiles, box = menuParts()
+	if not (tiles and box) then return false, "the build menu was not found in your PlayerGui" end
+	if not menuShown(container) then
+		tap(CFG.BUILD_TOOL_KEY) -- the key toggles the tool, so only while the menu is off screen
+		task.wait(0.5)
+		if not menuShown(container) then return false, "pressing 1 did not bring up the build menu" end
+	end
+	if watched then
+		local p, done = FIX.tabTile(tiles, box, id)
+		local at = UIS:GetMouseLocation()
+		if p then click(p.X, p.Y, math.abs(at.X - p.X) + math.abs(at.Y - p.Y) < 1 and FIX.READY_PACE or FIX.TILE_PACE) end
+		done()
+		if p then return true end
+		if p == false then return false, LOCKED end
+	end
+	local def = blockDefs[id]
+	local ok, result = false, ("no tile %d after searching for %s"):format(id, tostring(def.FixedName))
+	local queries = { def.FixedName, def.Name }
+	FIX.searchName = FIX.searchName or {}
+	if FIX.searchName[id] then table.insert(queries, 1, FIX.searchName[id]) end -- (the one of the two names that found it before)
+	for _, query in ipairs(queries) do
+		local fresh = box.Text ~= query
+		box.Text = query
+		local tile
+		if watched then
+			tile = FIX.tileReady(tiles, id, fresh)
+		else
+			task.wait(CFG.SEARCH_WAIT)
+			tile = findTile(tiles, id)
+		end
+		if tile then
+			if lockedTile(tile) then
+				result = LOCKED
+			else
+				FIX.searchName[id] = query
+				local p = watched and clickPoint(tile)
+				if not p then
+					expandCategory(tile)
+					reveal(tile)
+					p = clickPoint(tile)
+				end
+				if p then
+					click(p.X, p.Y, watched and FIX.TILE_PACE or nil)
+					if not watched then task.wait(0.3) end
+					ok, result = true, nil
+				else
+					result = "its tile could not be scrolled into view"
+				end
+			end
+			break
+		end
+	end
+	-- (emptying the box makes the game list every block again: while blocks are being placed the text stays until the next pick, a pause or
+	-- the end of the run)
+	if watched then FIX.searchBox = box else box.Text = "" end
+	return ok, result
+end
+function FIX.searchClear()
+	local box = FIX.searchBox
+	FIX.searchBox = nil
+	if box then pcall(function() box.Text = "" end) end
+end
+
+-- After a search or a change of tab: the tile of block `id` once it is there and has stopped moving (FIX.WATCH.STILL frames in a row on one
+-- spot), or nil. The list is filled within a few frames, so one without the tile a little later will not get it.
+function FIX.tileReady(tiles, id, fresh)
+	local at, still, tile, began = nil, 0, nil, os.clock()
+	if fresh then task.wait() end
+	local got = FIX.await(FIX.WATCH.TILE, function()
+		if not (tile and tile.Parent and tile:IsDescendantOf(tiles)) then tile, still = findTile(tiles, id), 0 end
+		if not tile then return os.clock() - began > FIX.WATCH.NO_TILE and "none" or nil end -- (in seconds: a fast PC draws 20 frames in no time)
+		local now = tile.AbsolutePosition
+		if at and (now - at).Magnitude < 0.5 and tile.AbsoluteSize.X > 4 then still = still + 1 else still = 0 end
+		at = now
+		return still >= FIX.WATCH.STILL and tile or nil
+	end)
+	return got ~= "none" and got or nil
+end
+
+-- Looks down at your plot, so that resting the mouse on the screen always points at something buildable.
+local function lookAtPlot()
+	if activeZone then
+		local p = activeZone.Position
+		setView(CFrame.lookAt(p + CFG.OVERVIEW, p), 8)
+	end
+end
+
+-- Raycast settings that skip the preview and every character.
+local function rayParams(extra)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { extra }
+	local objects = workspace.CurrentCamera:FindFirstChild(GAME.PREVIEW)
+	if objects then ignore[#ignore + 1] = objects end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Character then ignore[#ignore + 1] = p.Character end
+	end
+	params.FilterDescendantsInstances = ignore
+	return params
+end
+
+-- Screen spots where the mouse can rest to make a preview appear, found by casting rays first, so the mouse
+-- goes straight to a spot that really points at your plot. `good` points at your plot or your build, `fair` at
+-- anything else solid.
+local function parkSpots()
+	local cam = workspace.CurrentCamera
+	local vp = cam.ViewportSize
+	local container = menuParts()
+	local edge = container and menuShown(container) and container.AbsolutePosition.X + container.AbsoluteSize.X or 0
+	local params = rayParams()
+	local mine = current()
+	local good, fair = {}, {}
+	for _, s in ipairs(CFG.PARK_SPOTS) do
+		local x, y = vp.X * s[1], vp.Y * s[2]
+		if x > edge + 30 and y > 70 then
+			local ray = cam:ViewportPointToRay(x, y)
+			local hit = workspace:Raycast(ray.Origin, ray.Direction * 800, params)
+			if hit then
+				local onPlot = (mine and hit.Instance:IsDescendantOf(mine))
+					or (activeZone and insidePlot(activeZone, hit.Position, Vector3.new(0, 0, 0)))
+				table.insert(onPlot and good or fair, { x, y })
+			end
+		end
+	end
+	return { good = good, fair = fair }
+end
+
+-- Rests the mouse on your plot, clear of the menu, until a preview is showing. At most three resting spots are
+-- tried, and the camera only turns to your plot when no spot on screen points at it.
+local function showPreview()
+	local spots = parkSpots()
+	if #spots.good == 0 then
+		lookAtPlot()
+		spots = parkSpots()
+	end
+	local order = {}
+	for _, s in ipairs(spots.good) do order[#order + 1] = s end
+	for _, s in ipairs(spots.fair) do order[#order + 1] = s end
+	for n = 1, math.min(#order, 3) do
+		if cancel or skip or paused or outOfTime() then break end
+		local x, y = order[n][1], order[n][2]
+		local quick = FIX.watching()
+		move(x, y)
+		task.wait(quick and 0 or 0.05)
+		move(x + 3, y + 3) -- a second move, so the game updates the preview
+		local stop = os.clock() + CFG.PICK_WAIT
+		repeat
+			if previewId() then return true end
+			task.wait(quick and 0 or 0.1)
+		until os.clock() > stop or cancel or skip or paused or outOfTime()
+	end
+	return false
+end
+
+-- Position of a block ID in the Z / C list behind a tile.
+local function variantIndex(tile, id)
+	for i, e in ipairs(blockDefs[tile].ModelSizes or {}) do
+		if (e.ID or (e.Name and FIX.nameIds and FIX.nameIds[e.Name]) or tile) == id then return i end
+	end
+	return id == tile and 1 or nil
+end
+
+-- C steps forward through the list and Z back; neither wraps around.
+local function stepTo(tile, id)
+	local want = variantIndex(tile, id)
+	for _ = 1, 2 * #(blockDefs[tile].ModelSizes or {}) + 2 do
+		if cancel or skip or paused or outOfTime() then return false end
+		local now = previewId()
+		if now == id then return true end
+		local at = now and variantIndex(tile, now)
+		if not (at and want) then return false end
+		local key = at < want and CFG.NEXT_VARIANT_KEY or CFG.PREVIOUS_VARIANT_KEY
+		if FIX.watching() then
+			FIX.handGap()
+			keepIdentity()
+			FIX.sent(true)
+			VIM:SendKeyEvent(true, key, false, game)
+			task.wait()
+			VIM:SendKeyEvent(false, key, false, game)
+			FIX.await(FIX.WATCH.SIZE, function() -- (the old preview goes and the next size comes)
+				local new = previewId()
+				return new ~= nil and new ~= now
+			end)
+			FIX.handAt = os.clock()
+		else
+			tap(key)
+		end
+		if not previewId() then showPreview() end
+	end
+	return previewId() == id
+end
+
+-- True once the preview is the wanted block. It never waits for you, and gives up after CFG.PICK_BUDGET seconds.
+local function hold(name)
+	loadDefs()
+	local began, had = os.clock(), previewId()
+	pickDeadline = began + CFG.PICK_BUDGET
+	lastPickWhy = nil
+	local route = routes[name]
+	local got = false
+	if not route then
+		lastPickWhy = "the game's block table has no build menu route to it"
+	elseif (FIX.shopFor[route.tile] or 0) >= 2 then
+		lastPickWhy = "picking it opens Roblox's buy window, so it counts as locked"
+	else
+		for round = 1, CFG.PICK_ROUNDS do
+			if cancel or skip or paused or outOfTime() then break end
+			keepIdentity(); hud.Text = ("Picking %s (try %d of %d)"):format(name, round, CFG.PICK_ROUNDS)
+			local now = previewId()
+			if now ~= route.id then
+				-- already holding a block from the same Z / C list: stepping is enough on the first try
+				if round > 1 or not (now and variantIndex(route.tile, now)) then
+					-- (the camera is no longer moved here: showPreview does it only if nothing on screen points at the plot)
+					local ok, why = clickTile(route.tile, round > 1) -- (a second round takes its time)
+					if not ok then
+						lastPickWhy = why
+					elseif not showPreview() then
+						lastPickWhy = "no preview appeared after clicking the tile"
+					elseif FIX.watching() then
+						local function came() -- (the block that was in the hand before can still be showing)
+							local new = previewId()
+							return new ~= nil and variantIndex(route.tile, new) ~= nil
+						end
+						if not FIX.await(FIX.WATCH.HAND_SOON, came) then
+							FIX.trace(("  the click on the tile of %s was not taken (%.2f s): again"):format(name, os.clock() - began))
+							if clickTile(route.tile, false) and showPreview() then FIX.await(FIX.WATCH.HAND, came) end
+						end
+						FIX.handAt = os.clock()
+					end
+				end
+			end
+			if stepTo(route.tile, route.id) then
+				got = true
+				break
+			end
+			lastPickWhy = lastPickWhy or ("the preview is block %s, wanted %d"):format(tostring(previewId()), route.id)
+			task.wait(0.5)
+		end
+	end
+	local timedOut = outOfTime()
+	pickDeadline = math.huge
+	if got then
+		everPicked = true
+		if had ~= route.id then
+			FIX.over = nil -- (see placeExact)
+			FIX.trace(("pick %s: %.2f s"):format(name, os.clock() - began))
+		end
+	else
+		if timedOut then
+			lastPickWhy = (lastPickWhy or "unknown") .. (" (gave up after %d s)"):format(CFG.PICK_BUDGET)
+		end
+		note(("%s: %s"):format(name, lastPickWhy or "stopped"))
+	end
+	return got
+end
+
+---------------------------------------------------------------- aiming
+local DIRS = {
+	Vector3.new(0, -1, 0), Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0),
+	Vector3.new(0, 0, 1), Vector3.new(0, 0, -1), Vector3.new(0, 1, 0),
+}
+local SPOTS = { { 0, 0 }, { 0.7, 0.7 }, { -0.7, 0.7 }, { 0.7, -0.7 }, { -0.7, -0.7 } }
+
+-- True if a ray hit belongs to `container`. Never raises, in case the hit object cannot be read.
+local function inside(hit, container)
+	local ok, result = pcall(function() return hit.Instance:IsDescendantOf(container) end)
+	return ok and result
+end
+
+-- Faces around the empty target that can be clicked: your blocks on any side, or the ground right under it.
+-- Blocks that follow the game's exact rule (FIX.plans) get their exact faces, and nothing else: when there is none, no pointer can put the
+-- block there. (Measured: the old search over the faces around the box found nothing for them in 476 of 476 tries.) Only one that has missed
+-- twice gets the old search as well, in case the block table is wrong about it, and so does scaffold, which may also stand a cell over.
+-- `relaxed` (used once nothing with an exact face is left to place): the old search comes in after the first miss already.
+-- `held`: how the preview in the hand is turned (see FIX.planHits).
+local function surfaces(mine, it, relaxed, held)
+	local params, h, found = rayParams(), it.half, {}
+	local planned = FIX.planHits(it, mine, held)
+	if planned then
+		for _, hit in ipairs(planned) do found[#found + 1] = hit end
+		if not it.free and (it.attempts or 0) < (relaxed and 1 or 2) then return found end
+		-- it came out whole cells off before: the older face search cannot fix that, only a face next to its first cell can
+		if #planned == 0 and (it.deferrals or 0) > 0 and not it.towered then return found end
+	end
+	for _, d in ipairs(DIRS) do
+		local reach = math.abs(d.X) * h.X + math.abs(d.Y) * h.Y + math.abs(d.Z) * h.Z + CFG.TOUCH_GAP
+		for _, s in ipairs(SPOTS) do
+			local offset
+			if d.X ~= 0 then
+				offset = Vector3.new(0, s[1] * h.Y, s[2] * h.Z)
+			elseif d.Y ~= 0 then
+				offset = Vector3.new(s[1] * h.X, 0, s[2] * h.Z)
+			else
+				offset = Vector3.new(s[1] * h.X, s[2] * h.Y, 0)
+			end
+			local hit = workspace:Raycast(it.center + offset, d * reach, params)
+			if hit and (d.Y < 0 or (mine and inside(hit, mine))) then
+				found[#found + 1] = hit
+				break
+			end
+		end
+	end
+	-- A block resting on the plot still has a surface if the ray misses the plot part (e.g. CanQuery is off).
+	if activeZone then
+		local top = plotTop(activeZone)
+		local point = Vector3.new(it.center.X, top, it.center.Z)
+		if math.abs(it.bottom - top) <= CFG.TOUCH_GAP and insidePlot(activeZone, point, Vector3.new(0, 0, 0))
+			and not workspace:Raycast(it.center, Vector3.new(0, -(h.Y + CFG.TOUCH_GAP), 0), params) then
+			found[#found + 1] = { Position = point, Normal = Vector3.new(0, 1, 0), Instance = activeZone }
+		end
+	end
+	return found
+end
+
+-- True if nothing stands between the eye and the point.
+local function clearLine(eye, point, params)
+	local seen = workspace:Raycast(eye, (point - eye) * 1.05, params)
+	return not seen or (seen.Position - eye).Magnitude >= (point - eye).Magnitude - 0.2
+end
+
+local function screen(p)
+	local v = workspace.CurrentCamera:WorldToViewportPoint(p)
+	return Vector2.new(v.X, v.Y)
+end
+
+-- True if `p` falls well inside the screen for a camera at `cf` (assumes the default vertical field of view).
+local function inView(cf, p)
+	local cam = workspace.CurrentCamera
+	local rel = cf:PointToObjectSpace(p)
+	if rel.Z >= -0.5 then return false end
+	local vs = cam.ViewportSize
+	local vfov = math.rad(cam.FieldOfView) / 2
+	local hfov = math.atan(math.tan(vfov) * vs.X / math.max(vs.Y, 1))
+	return math.abs(math.atan2(rel.Y, -rel.Z)) < vfov * 0.7 and math.abs(math.atan2(rel.X, -rel.Z)) < hfov * 0.7
+end
+
+-- A camera that looks exactly toward -Z and can see a surface point, so the mouse can rest on that point and the
+-- preview exists while it is rotated. The click point is tried first, then spots on your plot.
+local function rotationView(hit)
+	local params = rayParams()
+	local points = { hit.Position }
+	if activeZone then
+		local z = activeZone
+		for _, dz in ipairs({ 1, 0, -1 }) do
+			for _, dx in ipairs({ 0, 1, -1 }) do
+				points[#points + 1] = z.CFrame * Vector3.new(dx * z.Size.X * 0.4, z.Size.Y / 2, dz * z.Size.Z * 0.4)
+			end
+		end
+	end
+	for _, point in ipairs(points) do
+		for _, dist in ipairs(CFG.ROT_CAM_DIST) do
+			for _, height in ipairs(CFG.ROT_CAM_HEIGHT) do
+				local eye = point + Vector3.new(0, height, dist)
+				local cf = CFrame.lookAt(eye, eye + ROT_LOOK)
+				if inView(cf, point) then
+					if clearLine(eye, point, params) then return cf, point end
+				end
+			end
+		end
+	end
+end
+
+-- Turns the preview if the block needs it. The keys are worked out for the camera as it is, so it does not have to move for them; only when it looks
+-- halfway between two axes, or when the keys did not do it, does it go to a spot from where it looks exactly toward -Z.
+-- `extraOk(rot)` (optional) asks for a different turn than the one the preview has, among the accepted ones.
+local function orient(it, hit, aimCF, extraOk)
+	local g = ghost(it.name)
+	if not g then return false, "the preview disappeared" end
+	local now = g:GetPivot()
+	if rotOk(it, now) and (not extraOk or extraOk(now)) then return true end
+	if FIX.turnsFor(aimCF or view).sure and rotateTo(it, extraOk) then return true end
+	if cancel or skip or paused then return false, "skipped" end
+	local cf, point = rotationView(hit)
+	if not cf then return false, "no camera looking toward -Z could see a surface to rotate on" end
+	FIX.trace("  turning from a camera that looks toward -Z")
+	setView(cf, CFG.AIM_FRAMES)
+	task.wait(FIX.watching() and 0 or 0.1)
+	local p = screen(point)
+	move(p.X + 2, p.Y + 2)
+	move(p.X, p.Y)
+	task.wait(FIX.watching() and 0.05 or FIX.pace.aim * 3)
+	FIX.await(0.3, function() return ghost(it.name) end)
+	if not rotateTo(it, extraOk) then
+		local want = rotOf(it.wantRot or it.target)
+		return false, ("could not rotate it to match (wanted up %s look %s)"):format(vec(want.UpVector), vec(want.LookVector))
+	end
+	return true
+end
+
+-- Is the preview where the block should go? `centre` is where the block's middle would be if placed now.
+-- Scaffold blocks only need the right height and the right grid cell; loose blocks only need to be close.
+local function aimed(it, gcf, centre)
+	if it.free then
+		local d = gcf.Position - it.target.Position
+		return math.abs(d.Y) < CFG.POS_TOL and Vector3.new(d.X, 0, d.Z).Magnitude <= CFG.FREE_RADIUS
+	end
+	if it.loose then return (centre - it.center).Magnitude < CFG.APPROX_RADIUS end
+	return (centre - it.center).Magnitude < CFG.POS_TOL
+end
+
+-- True if `a` is (nearly) a whole number of grid cells.
+local function wholeCells(a)
+	local r = math.abs(a) % CFG.GRID
+	return math.min(r, CFG.GRID - r) < 0.2
+end
+
+local function cellKey(p)
+	return ("%d,%d,%d"):format(math.floor(p.X * 2 + 0.5), math.floor(p.Y * 2 + 0.5), math.floor(p.Z * 2 + 0.5))
+end
+
+-- Middle of the grid cell holding `p`, kept on the face plane. Aiming at a cell edge makes the preview jump.
+local function cellPoint(p, normal)
+	if not activeZone then return p end
+	local g = CFG.GRID
+	local origin = Vector3.new(activeZone.Position.X, plotTop(activeZone) + g / 2, activeZone.Position.Z)
+	local r = (p - origin) / g
+	local s = origin + Vector3.new(math.floor(r.X + 0.5), math.floor(r.Y + 0.5), math.floor(r.Z + 0.5)) * g
+	return s - normal * (s - p):Dot(normal)
+end
+
+-- A camera looking at `point` on a face, or nil if that face cannot be seen there. Order of tries:
+--   1. head-on from far away to near (CFG.VIEW_DIST),
+--   2. angled views from CFG.TILT_DIST away (CFG.TILT_ANGLES degrees off head-on, 6 directions around the face),
+--   3. last of all, from inside the empty spot (`depth` studs deep, about 1 stud from the face), where nothing can
+--      be in the way but the view is very close.
+-- `skip` (optional) is a set of view numbers that read the face wrongly before; they are tried last. So are views from farther away than
+-- `reach` (optional), for a spot too small to hit from there.
+-- Returns the camera and the number of the view used. FIX.lastView says which kind it was (shown in miss reports).
+local function faceView(point, normal, depth, skip, reach)
+	local side = math.abs(normal.Y) > 0.9 and Vector3.zAxis or Vector3.yAxis
+	local params = rayParams()
+	local ref = math.abs(normal.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = normal:Cross(ref).Unit
+	local v = normal:Cross(u).Unit
+	local cands = {}
+	local n = #CFG.VIEW_DIST
+	for i, dist in ipairs(CFG.VIEW_DIST) do
+		cands[#cands + 1] = { id = i, dist = dist, dir = (normal + side * 0.02).Unit, kind = "head-on" }
+	end
+	local id = n + 1 -- number n + 1 is the inside-the-spot view, as before
+	for _, deg in ipairs(CFG.TILT_ANGLES) do
+		local a = math.rad(deg)
+		for k = 0, 5 do
+			local phi = k * math.pi / 3
+			local dir = (normal * math.cos(a) + (u * math.cos(phi) + v * math.sin(phi)) * math.sin(a)).Unit
+			for _, dist in ipairs(CFG.TILT_DIST) do
+				id = id + 1
+				cands[#cands + 1] = { id = id, dist = dist, dir = dir, kind = ("angled %d deg"):format(deg) }
+			end
+		end
+	end
+	cands[#cands + 1] = {
+		id = n + 1, dist = math.clamp(depth - 0.1, 0.6, 1.2), dir = (normal + side * 0.02).Unit, kind = "inside the spot",
+	}
+	for pass = 1, 2 do
+		for _, c in ipairs(cands) do
+			if pass == 2 or not (skip and skip[c.id] or reach and c.dist > reach) then
+				local eye = point + c.dir * c.dist
+				local seen = workspace:Raycast(eye, (point - eye) * 1.05, params)
+				local good = false
+				if seen and (seen.Position - point).Magnitude < 0.15 and seen.Normal:Dot(normal) > 0.9 then
+					good = true
+				elseif not seen and activeZone and normal.Y > 0.9 and math.abs(point.Y - plotTop(activeZone)) < 0.05 then
+					-- the plot itself may not answer rays (CanQuery off): accept the ground if nothing else is in the way
+					good = true
+				end
+				if good then
+					FIX.lastView = ("%.0f studs, %s"):format(c.dist, c.kind)
+					return CFrame.lookAt(eye, point), c.id
+				end
+			end
+		end
+		if not reach and (not skip or next(skip) == nil) then break end
+	end
+end
+
+-- Moves the camera, then the mouse. Tries again if your real mouse dragged the pointer away.
+local function aimAt(cf, point)
+	local watched, last = FIX.watching(), FIX.aimedAt
+	if watched and last and view == cf and last.cf == cf and last.point == point and (UIS:GetMouseLocation() - last.p).Magnitude <= 1 then
+		return last.p -- (camera and pointer are there already: nothing was turned since)
+	end
+	setView(cf, FIX.pace.cam or CFG.AIM_FRAMES)
+	local p
+	for _ = 1, 3 do
+		p = screen(point)
+		move(p.X + 2, p.Y + 2) -- a second move, so the game updates the preview
+		move(p.X, p.Y)
+		if watched then break end -- (FIX.settle waits for the preview, and a pointer that was dragged away does not bring it to the spot)
+		task.wait(FIX.pace.aim)
+		if (UIS:GetMouseLocation() - p).Magnitude <= 3 then break end
+	end
+	FIX.aimedAt = watched and { cf = cf, point = point, p = p } or nil
+	return p
+end
+
+-- Grid cells on one face that really have a surface under them. The cell under the mouse is the one the preview
+-- snaps to, so these are the only cells worth aiming at.
+function FIX.faceCells(base, normal, hit, range)
+	local ref = math.abs(normal.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = normal:Cross(ref).Unit
+	local v = normal:Cross(u).Unit
+	local params = rayParams()
+	local mine = current()
+	local origin = cellPoint(base, normal)
+	local found, seen = {}, {}
+	local function consider(p)
+		local key = cellKey(p)
+		if seen[key] then return end
+		seen[key] = true
+		local onGround = activeZone ~= nil and normal.Y > 0.9 and math.abs(p.Y - plotTop(activeZone)) < 0.3
+			and insidePlot(activeZone, p, Vector3.zero)
+		local got = workspace:Raycast(p + normal * 0.6, -normal * 1.2, params)
+		local good
+		if got then
+			good = got.Normal:Dot(normal) > 0.9 and math.abs((got.Position - p):Dot(normal)) < 0.3
+				and ((mine ~= nil and inside(got, mine)) or onGround)
+		else
+			good = onGround
+		end
+		if good then found[#found + 1] = { point = p, key = key } end
+	end
+	consider(cellPoint(hit.Position, normal))
+	for i = -range, range do
+		for j = -range, range do
+			consider(cellPoint(origin + (u * i + v * j) * CFG.GRID, normal))
+		end
+	end
+	return found
+end
+
+-- MEASURED: after the mouse moves, the preview slides to its snapped spot (in 0.08 s with a soft start and end, however far it is; it used to
+-- take some 20 frames). Reading it earlier gives a made-up error. This waits until it has stopped moving (4 still frames in a row, at least
+-- FIX.pace.aim, at most 2.5 s). Returns it and its CFrame.
+-- With `lined` (a function: would a block at this CFrame be right?) one still frame is enough when it stands where it should: what it does in
+-- the first frames, before the slide begins, is to stand where the last block went, and that is never right for this one.
+-- A preview that stands somewhere else may just not have been shown the last move (see FIX.sent), so the pointer is nudged once before such a
+-- reading is believed: without that, whole searches went by a reading of the spot before.
+-- `near` is only given for a block that goes where the pointer says every time (see FIX.sureShot): near(cf) is how far the preview is from the
+-- spot, or nil when it is turned another way. The game places by the pointer, not by what it shows (MEASURED: 36 of 36 clicks in the middle of
+-- a slide went to the right cell), so once the pointer has been there for 0.06 s, a preview that is closing in and nearer to the spot than to any
+-- other cell will do. The third result is then true.
+function FIX.settle(name, lined, near)
+	local t0 = os.clock()
+	local stop = t0 + 2.5
+	local last, still, from = nil, 0, t0
+	local quick = lined ~= nil and FIX.pace.quick and FIX.watching()
+	local nudgeAt, sure = FIX.unshown and FIX.shownAt + FIX.WATCH.SHOWN or nil, lined == nil
+	local g, cf, rest, gap, closing
+	repeat
+		task.wait()
+		if nudgeAt and os.clock() >= nudgeAt then
+			FIX.nudge()
+			nudgeAt, sure, still, from = nil, true, 0, os.clock()
+		end
+		g = ghost(name)
+		if not g then
+			FIX.lastSettle = os.clock() - t0
+			return nil
+		end
+		cf = g:GetPivot()
+		if last and (cf.Position - last.Position).Magnitude < 0.004 and FIX.turnedTo(last, cf) then
+			still = still + 1
+		else
+			still = 0
+		end
+		last = cf
+		if quick and near then
+			local d = near(cf)
+			closing = d ~= nil and d < CFG.GRID / 2 and gap ~= nil and d <= gap + 0.004 and not FIX.unshown and os.clock() - FIX.shownAt >= 0.06
+			gap = d
+		end
+		rest = still >= 4 and os.clock() - from >= FIX.pace.aim and not nudgeAt
+		if rest and not sure and not lined(cf) then
+			rest, nudgeAt = false, math.max(os.clock(), FIX.sentAt + FIX.WATCH.SHOWN)
+		end
+	until rest or closing or (quick and still >= 1 and lined(cf)) or os.clock() > stop or cancel
+	FIX.lastSettle = os.clock() - t0
+	return g, cf, closing
+end
+
+-- A block that goes where the pointer says every time: in the game's block table, of a kind that has been placed before, and nothing wrong lately.
+function FIX.sureShot(it) return FIX.def(it.name) ~= nil and FIX.canGoOn(it) end
+
+-- The camera as it is now, if it can already see `point` on this face from roughly the front. Moving only the mouse
+-- (not the camera) between neighbouring cells is what stops the screen from jumping around. `reach`: as in faceView.
+function FIX.keepView(point, normal, reach)
+	if not view or not inView(view, point) then return nil end
+	local eye = view.Position
+	if reach and (eye - point).Magnitude > reach then return nil end
+	if (eye - point).Unit:Dot(normal) < 0.7 then return nil end
+	local seen = workspace:Raycast(eye, (point - eye) * 1.05, rayParams())
+	if seen and (seen.Position - point).Magnitude < 0.15 and seen.Normal:Dot(normal) > 0.9 then return view end
+	if not seen and activeZone and normal.Y > 0.9 and math.abs(point.Y - plotTop(activeZone)) < 0.05 then return view end
+end
+
+-- The check after a read that already lined up: the preview must still be where it was. At the quicker speeds one frame
+-- is enough to see that; a full settle only when it moved.
+-- Blocks that are still on their way are waited for first: false when one went wrong, nil when one has come to stand between the camera and the
+-- spot (the preview does not show that by itself: the game only looks again when the pointer moves). Else the preview and its CFrame.
+-- `near`: as in FIX.settle, when that said the preview was closing in on the spot. Up to FIX.WATCH.AHEAD such blocks may be on their way at the
+-- same time, as long as none of them is going to stand in the way.
+function FIX.recheck(name, gcf, lined, near)
+	local at = FIX.aimedAt
+	local keep = near and at and not FIX.inTheWay(at.cf.Position, at.point) and FIX.WATCH.AHEAD - 1 or 0
+	local ok, waited = FIX.land(keep)
+	if not ok then return false end
+	if at and not clearLine(at.cf.Position, at.point, rayParams()) then
+		FIX.trace("  the block before this one stands in the way now: looking from somewhere else")
+		return nil
+	end
+	local g = ghost(name)
+	if near and g and (near(g:GetPivot()) or math.huge) < CFG.GRID / 2 then return g, g:GetPivot(), true end
+	if FIX.pace.quick and gcf then
+		if not (FIX.watching() and lined and not waited) then task.wait() end -- (it was read in this very frame otherwise)
+		g = ghost(name)
+		local cf = g and g:GetPivot()
+		if cf and (cf.Position - gcf.Position).Magnitude < 0.004 and FIX.turnedTo(cf, gcf) then return g, cf end
+	end
+	return FIX.settle(name, lined)
+end
+
+FIX.WRONG = "landed in the wrong spot"
+
+-- Does the part `m` of your build count as the block `it`? The same rule as exists(): the same block type, on the spot,
+-- turned the right way (a block that looks the same turned any way is judged by its box). nil = cannot tell (yet).
+function FIX.fits(it, m)
+	local name = identify(m)
+	if not name then return nil end
+	if name ~= it.name then return false end
+	local tol = it.loose and CFG.APPROX_RADIUS or CFG.POS_TOL
+	local cf = m:GetPivot()
+	if sameRot(cf, it.target) then return (cf.Position - it.target.Position).Magnitude < tol end
+	if it.anyRot and rotOk(it, cf) then return (m:GetBoundingBox().Position - it.center).Magnitude < tol end
+	return false
+end
+
+-- Is `m` the right block for ANY spot of the build being copied? Such a block is never taken out, even when it is not the
+-- spot that was being filled (it only means the click landed one spot over).
+function FIX.fitsAny(m)
+	local grid = FIX.itemGrid
+	if not grid then return false end
+	local cf, size = m:GetBoundingBox()
+	return FIX.gridFind(grid, cf.Position, halfExtent(cf, size), 0.6, function(item) return FIX.fits(item, m) == true end) ~= nil
+end
+
+-- The blocks in the list `now` that were not in the older list `prior`.
+function FIX.newSince(prior, now)
+	local seen, fresh, from = {}, {}, #prior
+	if from > 0 and now[from] ~= prior[from] then -- (something was taken away meanwhile, so the places in the list do not match)
+		from = 0
+		for _, m in ipairs(prior) do seen[m] = true end
+	end
+	for i = from + 1, #now do
+		if not seen[now[i]] then fresh[#fresh + 1] = now[i] end
+	end
+	return fresh
+end
+
+-- Blocks that are never called wrong: scaffold, loose and nearest-spot placements (they are not meant to be exact), and types that never land
+-- where the preview says.
+function FIX.asItLands(it)
+	return it.free or it.loose or it.slack or (FIX.typeLenient ~= nil and FIX.typeLenient[it.name] == true)
+end
+
+-- Writes down that a block of this type landed in the wrong spot. One that lands away from the preview's spot every time (three wrong, none
+-- ever right) is not going to get better by trying again: from here on its blocks are taken as they land.
+function FIX.noteWrong(it)
+	FIX.typeWrong = FIX.typeWrong or {}
+	FIX.typeWrong[it.name] = (FIX.typeWrong[it.name] or 0) + 1
+	if FIX.typeWrong[it.name] >= 3 and not (FIX.typeOk and FIX.typeOk[it.name]) then
+		FIX.typeLenient = FIX.typeLenient or {}
+		FIX.typeLenient[it.name] = true
+		FIX.notes = FIX.notes or {}
+		FIX.notes[#FIX.notes + 1] = ("%s keeps landing away from the spot the preview showed (3 times, none right): the rest are kept as they land"):format(it.name)
+	end
+end
+
+-- How long to wait for a block after the click. The game answers a click it accepts within a fraction of a second; a click
+-- it refuses gets no answer at all, so waiting the full 3 s every time was most of the time lost on refused blocks. The wait
+-- is 4 times the slowest of the last answers (plus 0.4 s), never under 1.2 s and never over 3 s; 3 s until 3 answers were seen.
+FIX.REFUSED = "clicked, but no matching part appeared"
+function FIX.noteLatency(dt)
+	local L = FIX.latencies or {}
+	FIX.latencies = L
+	L[#L + 1] = dt
+	if #L > 12 then table.remove(L, 1) end
+end
+function FIX.commitWait()
+	local L = FIX.latencies
+	if not L or #L < 3 then return 3 end
+	local worst = 0
+	for _, v in ipairs(L) do if v > worst then worst = v end end
+	return math.clamp(worst * 4 + 0.4, 1.2, 3)
+end
+-- A block the game refused at least twice (the preview was on its spot, nothing came) and that never failed in any other way
+-- is not short of support, so scaffold paths and slow extra rounds are not built for it.
+function FIX.refusedOnly(it)
+	return (it.refused or 0) >= 2 and not it.otherFail
+end
+
+-- A click and the block it makes are two things: the block arrives a moment later (one trip to the server and back). A block that can be
+-- counted on (see FIX.canGoOn) is left to arrive while the pointer already goes to the next spot, and the next one may be clicked before it is
+-- there (MEASURED: 84 of 84 such clicks were taken). The others are waited for, as before.
+--   FIX.trips  the blocks that are on their way, in the order of the clicks: { it, at, stop }
+--   FIX.falls  the ones that did not arrive, or arrived in the wrong spot: { it, why, wrong = what arrived instead } (the main loop books them)
+--   FIX.before what stood before the first of those clicks: { list, done = the new blocks that are accounted for, since = when others were first seen }
+FIX.trips, FIX.falls = {}, {}
+FIX.BEHIND = "the block before this one has to be seen to first"
+
+-- Looks which of the blocks on their way have come. A new block is right when it is right for any of them. One that is not right for any is
+-- looked at again for a quarter of a second (its parts can still be arriving) before it is called wrong, and a click that nothing comes from
+-- was refused when its time is over.
+function FIX.arrivals()
+	local trips, B, t = FIX.trips, FIX.before, os.clock()
+	if #trips == 0 then return end
+	local _, now = FIX.countMine(true)
+	local strays, unsure = {}, nil
+	local function fall(i, why, wrong)
+		local it = table.remove(trips, i).it
+		for _, m in ipairs(wrong or {}) do B.done[m] = true end
+		if wrong then FIX.noteWrong(it) end
+		FIX.falls[#FIX.falls + 1] = { it = it, why = why, wrong = wrong }
+	end
+	for _, m in ipairs(FIX.newSince(B.list, now)) do
+		if not B.done[m] and m.Parent then
+			local at
+			for i, trip in ipairs(trips) do
+				local fits = FIX.asItLands(trip.it) or FIX.fits(trip.it, m)
+				if fits then at = i break end
+				if fits == nil then unsure = unsure or i end
+			end
+			B.since[m] = B.since[m] or t
+			if not at and unsure and t - B.since[m] > 0.5 then at = unsure end -- (it cannot be told what it is: taken as good)
+			if at then
+				local trip = table.remove(trips, at)
+				B.done[m] = true
+				if trip.missing then FIX.noteLatency(t - trip.at) end -- (one that had come before anybody looked says nothing about how long it took)
+				unsure = nil
+			else
+				strays[#strays + 1] = m
+			end
+		end
+	end
+	if #strays > 0 and not unsure and #strays >= #trips and t - B.since[strays[1]] >= 0.25 then
+		while #trips > 0 do -- every click has been answered, so each of them has one of these (the last one all that are left)
+			local wrong = {}
+			repeat wrong[#wrong + 1] = table.remove(strays, 1) until #strays < #trips or #strays == 0
+			while #trips == 1 and #strays > 0 do wrong[#wrong + 1] = table.remove(strays, 1) end
+			fall(1, FIX.WRONG, wrong)
+		end
+	end
+	for i = #trips, 1, -1 do
+		local trip = trips[i]
+		trip.missing = true
+		if t > trip.stop then
+			local mine = current()
+			if #strays > 0 then
+				fall(i, FIX.WRONG, { table.remove(strays, 1) })
+			elseif mine and exists(snapshot(mine), trip.it) then
+				table.remove(trips, i)
+			else
+				fall(i, FIX.REFUSED)
+			end
+		end
+	end
+end
+
+-- Waits until no more than `keep` blocks (none, if not given) are on their way. Returns true, or false when one of them went wrong; the second
+-- result is true when it had to wait. With `all` it waits for every one of them, whatever happens to the others and also after a stop (at the
+-- end of a run, so that the count is right).
+function FIX.land(keep, all)
+	local waited = false
+	while #FIX.trips > 0 and (all or #FIX.falls == 0) do
+		FIX.arrivals()
+		if #FIX.trips <= (keep or 0) or not all and (cancel or #FIX.falls > 0) then break end
+		waited = true
+		task.wait(FIX.watching() and #FIX.before.list < FIX.WATCH.COUNT_EACH_FRAME and 0 or FIX.pace.poll)
+	end
+	return #FIX.falls == 0, waited
+end
+
+-- May the run go on before this block has arrived? Only at a pace that watches, for a block that goes where it goes every time: its type has
+-- been placed before, it has not been in trouble itself, and there has been no trouble for the last few blocks (FIX.wary counts them down).
+-- `it.sure` marks the ones that something else stands on: a scaffold, and the block a scaffold is for.
+function FIX.canGoOn(it)
+	return FIX.WATCH.AHEAD > 0 and FIX.watching() and (FIX.wary or 0) <= 0 and FIX.typeOk ~= nil and FIX.typeOk[it.name] == true
+		and not (it.careful or it.sure or it.free or it.loose or it.slack or it.failed or it.reopened)
+		and not (FIX.typeLenient and FIX.typeLenient[it.name])
+end
+
+-- May this block be aimed at while others are still on their way? Where a block of one cell goes only depends on the face under the pointer. A
+-- longer one is moved a cell over by the game when some part of another block reaches into its cells (MEASURED: on free ground 72 of 72 readings
+-- were right, wherever the pointer came from), so next to it nothing may still be arriving.
+function FIX.aimAhead(it)
+	if #FIX.trips == 0 then return true end
+	local def = FIX.def(it.name)
+	if def and #def.voxels == 1 then return true end
+	local room = Vector3.one * CFG.GRID * 0.7
+	for _, trip in ipairs(FIX.trips) do
+		if overlaps(it.center, it.half + room, trip.it.center, trip.it.half) then return false end
+	end
+	return true
+end
+
+-- Is one of the blocks on their way going to stand between the camera and the spot the pointer is on?
+function FIX.inTheWay(eye, point)
+	local d = point - eye
+	for _, trip in ipairs(FIX.trips) do
+		local c, h = trip.it.center, trip.it.half
+		local from, to = 0, 1
+		for _, axis in ipairs({ "X", "Y", "Z" }) do -- (the stretch of the line that is inside the box, cut down axis by axis)
+			local lo, hi = c[axis] - h[axis] - 0.05 - eye[axis], c[axis] + h[axis] + 0.05 - eye[axis]
+			if math.abs(d[axis]) < 1e-6 then
+				if lo > 0 or hi < 0 then from, to = 1, 0 end
+			else
+				local a, b = lo / d[axis], hi / d[axis]
+				from, to = math.max(from, math.min(a, b)), math.min(to, math.max(a, b))
+			end
+		end
+		if from <= to then return true end
+	end
+	return false
+end
+
+-- Clicks. Returns true once the block stands (or when it can be left to arrive by itself), or false and the reason.
+function FIX.commit(it, p)
+	local px = p.X
+	local pushed = FIX.sabotage and FIX.sabotage > 0
+	if pushed then -- (test option: miss the spot on purpose, to watch the wrong-block repair work)
+		FIX.sabotage = FIX.sabotage - 1
+		px = px + (FIX.sabotageShift or 75)
+	end
+	local goOn = FIX.canGoOn(it)
+	if not goOn and not FIX.land() then return false, FIX.BEHIND end -- (one that has to be waited for is clicked on its own)
+	local watched = FIX.watching()
+	if watched then
+		local early = (FIX.clickedAt or 0) + FIX.WATCH.CLICK_GAP - os.clock()
+		if early > 0 then task.wait(early) end
+	end
+	if #FIX.trips == 0 then
+		local _, list = FIX.countMine(true)
+		FIX.before = { list = list, done = {}, since = {} }
+	end
+	FIX.clickedAt, FIX.lastSpot = os.clock(), it.center
+	local _, barred = click(px, p.Y, watched and not pushed and FIX.PLACE_PACE or FIX.pace, true)
+	if barred then return false, barred end -- (nothing was clicked)
+	local now = os.clock()
+	FIX.trips[#FIX.trips + 1] = { it = it, at = now, stop = now + FIX.commitWait() }
+	if goOn then return true end
+	FIX.land()
+	local f = table.remove(FIX.falls)
+	if not f then return true end
+	FIX.wrong = f.wrong
+	return false, f.why
+end
+
+---------------------------------------------------------------- taking a wrong block out again
+-- The game's Delete tool is hotbar key 2. The active tool on the toolbar shows a tall strip, the others a thin one.
+function FIX.toolIs(name)
+	local g = lp.PlayerGui:FindFirstChild("BuildGUI2")
+	local bar = g and g:FindFirstChild("Toolbar")
+	local btn = bar and bar:FindFirstChild(name .. "Button")
+	local group = btn and btn:FindFirstChild("CanvasGroup")
+	local strip = group and group:FindFirstChild("Strip")
+	return strip ~= nil and strip.Size.Y.Scale > 0.5
+end
+
+-- Switches the Delete tool on or off (off = back to the build tool). True once the toolbar shows it.
+function FIX.deleteMode(on)
+	for _ = 1, 3 do
+		if FIX.toolIs("Delete") == on then return true end
+		if cancel or paused then return false end
+		keepIdentity()
+		tap(on and Enum.KeyCode.Two or CFG.BUILD_TOOL_KEY, 0.3)
+		local stop = os.clock() + 0.8
+		repeat task.wait(0.05) until FIX.toolIs("Delete") == on or os.clock() > stop or cancel
+	end
+	return FIX.toolIs("Delete") == on
+end
+
+-- Back to the build tool, whatever else is going on (a stop or a pause does not hold it back): used wherever the Delete tool
+-- was kept on, so that a click in the game afterwards cannot delete anything. True once the toolbar shows the tool is off.
+function FIX.leaveDelete()
+	for _ = 1, 3 do
+		if not FIX.toolIs("Delete") then return true end
+		keepIdentity()
+		tap(CFG.BUILD_TOOL_KEY, 0.3)
+		local stop = os.clock() + 0.8
+		repeat task.wait(0.05) until not FIX.toolIs("Delete") or os.clock() > stop
+	end
+	return not FIX.toolIs("Delete")
+end
+
+-- Nothing of your build is inside this spot (a camera inside a block would see through it).
+function FIX.eyeFree(eye)
+	local mine = current()
+	local ok, parts = pcall(function()
+		local op = OverlapParams.new()
+		op.FilterType = Enum.RaycastFilterType.Include
+		op.FilterDescendantsInstances = { mine }
+		return workspace:GetPartBoundsInRadius(eye, 0.8, op)
+	end)
+	return not ok or #parts == 0
+end
+
+-- A camera spot and a point on the block `m` that a ray from there hits FIRST, so a click on that point lands on this block
+-- and on no other. `skip` holds the views already tried. Returns the camera, the point and the view's number.
+FIX.ERASE_DIRS = {
+	Vector3.new(0, 1, 0), Vector3.new(0, 1, 1), Vector3.new(0, 1, -1), Vector3.new(1, 1, 0), Vector3.new(-1, 1, 0),
+	Vector3.new(1, 1, 1), Vector3.new(-1, 1, 1), Vector3.new(1, 1, -1), Vector3.new(-1, 1, -1),
+	Vector3.new(0, 0, 1), Vector3.new(0, 0, -1), Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, -1, 0),
+}
+FIX.RING = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
+-- Is the spot `hit` on the block `m` well inside a free part of one face? Rays from the camera to eight points around it, `margin`
+-- studs away in the plane of the face, must all hit this block first, on the same face. Then the click lands on this block even
+-- when the pointer is a pixel off, and no plate or neighbour lies right next to the spot (a ray to the middle of the block from 45
+-- degrees enters it exactly at an edge, and a plate lying there took the click once).
+function FIX.clearAround(eye, hit, m, params, margin)
+	local normal = hit.Normal
+	local ref = math.abs(normal.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = normal:Cross(ref).Unit
+	local v = normal:Cross(u).Unit
+	for _, o in ipairs(FIX.RING) do
+		local p = hit.Position + (u * o[1] + v * o[2]) * margin
+		local to = p - eye
+		local seen = workspace:Raycast(eye, to.Unit * (to.Magnitude + 3), params)
+		if not (seen and inside(seen, m) and seen.Normal:Dot(normal) > 0.9) then return false end
+	end
+	return true
+end
+
+-- What the game itself finds under the pointer: true when that is this block, false when it is another part, nil when that cannot be
+-- told (nothing found, or the pointer information is not there).
+function FIX.pointerSees(m)
+	local okT, target = pcall(function() return lp:GetMouse().Target end)
+	if not okT or target == nil then return nil end
+	local okD, inM = pcall(function() return target:IsDescendantOf(m) end)
+	if not okD then return nil end
+	return inM
+end
+
+function FIX.eraseView(m, params, skip)
+	local cf, size = m:GetBoundingBox()
+	local c = cf.Position
+	local reach = math.max(size.X, size.Y, size.Z) / 2
+	local n = 0
+	-- (a thin block has no room for the wide margin; one like a Trail, 0.2 studs thick, only for one that takes a camera close by)
+	for _, look in ipairs({ { CFG.ERASE_MARGIN, { 12, 7, 18 } }, { CFG.ERASE_MARGIN_THIN, { 12, 7, 18 } }, { 0.05, { 7, 4 } } }) do
+		local margin = look[1]
+		for _, dist in ipairs(look[2]) do
+			for _, d in ipairs(FIX.ERASE_DIRS) do
+				n = n + 1
+				if not (skip and skip[n]) then
+					local eye = c + d.Unit * (reach + dist)
+					local hit = workspace:Raycast(eye, (c - eye).Unit * (reach + dist + 3), params)
+					if hit and inside(hit, m) and FIX.eyeFree(eye) then
+						local look = CFrame.lookAt(eye, hit.Position)
+						if inView(look, hit.Position) and FIX.clearAround(eye, hit, m, params, margin) then
+							return look, hit.Position, n
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Removes the block `m` of your build with the game's own Delete tool: the camera looks at it, the pointer rests on it
+-- (checked with a ray: the first thing under the pointer must be this block), one click, then it must be gone. The build tool
+-- is switched back on afterwards. Returns true, or false and the reason.
+function FIX.erase(m, keep)
+	local mine = current()
+	if not (m and m.Parent) then return true end
+	if not (mine and m:IsDescendantOf(mine)) then return false, "that block is not on your plot" end
+	if FIX.eraseBroken then return false, "the Delete tool did not work earlier in this run" end
+	keepIdentity()
+	local began, params = os.clock(), rayParams()
+	local skip, why, entered = {}, "the block was still there after the click", false
+	for try = 1, 3 do
+		if cancel or paused then why = "stopped" break end
+		local look, point, idx = FIX.eraseView(m, params, skip)
+		if not look then why = "no camera spot can see that block" break end
+		skip[idx] = true
+		if not FIX.deleteMode(true) then why = "the Delete tool did not open" break end
+		entered = true
+		local p = aimAt(look, point)
+		local ray = workspace.CurrentCamera:ViewportPointToRay(p.X, p.Y)
+		local over = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
+		local mineOk = over ~= nil and inside(over, m)
+		local sees = FIX.pointerSees(m) -- what the game itself puts under the pointer
+		if mineOk and sees == false then
+			task.wait(0.12) -- (it may only be a frame behind the camera)
+			sees = FIX.pointerSees(m)
+		end
+		if FIX.eraseLog then
+			local at = m:GetPivot().Position
+			FIX.eraseLog[#FIX.eraseLog + 1] = ("cube (%.1f,%.1f,%.1f) view %d: my ray %s, the game %s"):format(at.X, at.Y, at.Z, idx,
+				over and (mineOk and "finds the cube" or "finds " .. tostring(over.Instance and over.Instance.Name)) or "finds nothing",
+				sees == nil and "cannot tell" or sees and "finds the cube" or "finds another part")
+		end
+		if mineOk and sees ~= false and FIX.eraseDry then
+			why = "dry run, no click"
+			break
+		end
+		if mineOk and sees ~= false then
+			local before = #mine:GetChildren()
+			local quick = keep and FIX.pace.watch and try == 1 -- (scaffold, first try: the pointer is known to be on it already)
+			local _, barred = click(p.X, p.Y, quick and FIX.ERASE_PACE or nil, true)
+			if barred then why = barred break end -- (nothing was clicked)
+			local stop = os.clock() + (quick and 1.2 or 3)
+			local function gone() return not (m.Parent and m:IsDescendantOf(mine)) end
+			repeat task.wait(quick and 0 or 0.1) until gone() or os.clock() > stop or cancel or paused
+			if paused then FIX.await(0.3, gone) end -- (a click made right before the pause gets its answer; then the Delete tool leaves your hand)
+			local after = #mine:GetChildren()
+			if gone() then
+				if after < before - 1 then
+					-- more than this one block went: nothing else is deleted until somebody has looked
+					FIX.eraseBroken, FIX.eraseWhy = true, "more than one block disappeared at once"
+					FIX.trace(("  erase: %d blocks disappeared at once, deleting stopped"):format(before - after))
+				end
+				why = nil
+				break
+			elseif after < before then
+				-- a block went, but not this one: the game's pointer was not where the ray said, so stop at once
+				FIX.eraseBroken, FIX.eraseWhy = true, "the Delete tool removed a different block"
+				FIX.trace("  erase: a different block disappeared, deleting stopped")
+				why = FIX.eraseWhy
+				break
+			end
+		else
+			why = mineOk and "the game puts another block under the pointer" or "the pointer was not over that block"
+		end
+	end
+	if entered and not keep then FIX.deleteMode(false) end
+	if why then
+		-- (a stop, a pause or something that lies over the plot is no fault of the Delete tool)
+		if why == "stopped" or why == FIX.SHOP or why:find(FIX.OVERLAID, 1, true) then return false, why end
+		-- (with `keep`, a cube that cannot be seen or reached says nothing about the Delete tool itself)
+		if keep and why ~= "the Delete tool did not open" and why ~= "the block was still there after the click" then
+			return false, why
+		end
+		FIX.eraseFails = (FIX.eraseFails or 0) + 1
+		if FIX.eraseFails >= 3 then FIX.eraseBroken = true end
+		return false, why
+	end
+	FIX.eraseFails = 0
+	FIX.countMine(true)
+	FIX.trace(("take out %s: %.2f s"):format(tostring(m.Name), os.clock() - began))
+	return true
+end
+
+-- May this part be taken out? Only a part of your build that is not the seat and is not the right block for any spot of the
+-- build being copied.
+function FIX.safeToErase(m)
+	local mine = current()
+	if not (mine and m and m.Parent and m:IsDescendantOf(mine)) then return false end
+	if m.Name == GAME.SEAT or identify(m) == GAME.SEAT then return false end
+	return not FIX.fitsAny(m)
+end
+
+-- Takes out the parts that landed in the wrong spot (FIX.wrong, see FIX.arrivals). Returns how many were removed, how many
+-- were kept because they are right for another spot, and the reason for the last one that would not come out.
+function FIX.clear()
+	local list = FIX.wrong or {}
+	FIX.wrong = nil
+	local gone, kept, why = 0, 0, nil
+	for _, m in ipairs(list) do
+		if m.Parent then
+			if FIX.safeToErase(m) then
+				local ok, e = FIX.erase(m)
+				while not ok and paused and not cancel do -- (paused in the middle of it: the wrong block still comes out afterwards)
+					FIX.io.pause()
+					if not cancel then ok, e = FIX.erase(m) end
+				end
+				if ok then gone = gone + 1 else why = e end
+			else
+				kept = kept + 1
+			end
+		end
+	end
+	return gone, kept, why
+end
+
+---------------------------------------------------------------- repairing a floor before the next one goes on top
+-- The lowest floor that still has a block that missed (and has not used up its repair rounds), or nil.
+function FIX.lowestFailed(items)
+	for _, it in ipairs(items) do
+		if it.failed and (not it.state or it.state == "missed") and (FIX.repairs[it.floor] or 0) < CFG.FLOOR_REPAIRS then
+			return it.floor
+		end
+	end
+end
+
+-- Puts every missed block of the floor back in the queue, to be placed slowly from fresh faces. False when there is none.
+function FIX.repair(items, floor, report)
+	FIX.repairs[floor] = (FIX.repairs[floor] or 0) + 1
+	local again = 0
+	for _, it in ipairs(items) do
+		if it.floor == floor and it.failed and (not it.state or it.state == "missed") and not FIX.refusedOnly(it) then
+			it.state, it.tries, it.failContacts, it.bridged = nil, 0, nil, nil
+			it.careful = true
+			again = again + 1
+		end
+	end
+	if again > 0 then
+		report[#report + 1] = ("floor %d: %d missed block(s) tried again, slowly, before the next floor goes on top (round %d)"):format(
+			floor, again, FIX.repairs[floor])
+	end
+	return again > 0
+end
+
+-- Is everything that was marked as built on floors up to `upTo` really standing? What is not goes back in the queue (slowly).
+-- Returns how many were put back.
+function FIX.audit(items, upTo)
+	local snap, back = snapshot(current(), true), 0
+	for _, it in ipairs(items) do
+		if it.floor <= upTo and (it.state == "placed" or it.state == "there") and not it.free and not it.reopened
+			and not (FIX.typeLenient and FIX.typeLenient[it.name]) and not exists(snap, it) then
+			it.state, it.tries, it.failContacts, it.failed, it.careful, it.reopened = nil, 0, nil, nil, true, true
+			back = back + 1
+		end
+	end
+	return back
+end
+
+---------------------------------------------------------------- the game's exact placement rule
+-- Read from the game's block table (BlockDef) and checked against 2,196 blocks in other players' builds (every
+-- anchor on the plot's grid, no two blocks ever share a cell):
+--   * the pointer picks an ANCHOR CELL, the empty cell next to the face under it,
+--   * the block's pivot then sits at  anchor + turn * Offset,
+--   * and it fills the cells  anchor + turn * (voxel * 2.5)  for every voxel in VoxelsUsed.
+-- So for every block that is not a plain one-cell box, the exact turn, cell and face to click are worked out
+-- instead of searched for.
+
+-- True if `x` is a whole number of grid cells, give or take `tol` of a cell.
+function FIX.whole(x, tol)
+	local r = x / CFG.GRID
+	return math.abs(r - math.floor(r + 0.5)) <= tol
+end
+
+-- A spot on the cell face centred at `f` (outward normal `n`) where the pointer really lands on your block: the
+-- centre when a small patch around it is all flat face, else a quarter of the face. (A triangular face has its centre
+-- right on its edge, so a pointer there lands on the block or misses it depending on a pixel.)
+-- Returns the spot (on the surface itself: a CompressionBlock is only 2.25 studs tall, so its top lies 0.25 below the face of its cell, and
+-- the camera check asks for the exact spot) and the part that is there, or nil.
+function FIX.solidSpot(f, n, mine, ray)
+	local ref = math.abs(n.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = n:Cross(ref).Unit
+	local v = n:Cross(u).Unit
+	local function flat(p)
+		local got = workspace:Raycast(p + n * 0.6, -n * 1.2, ray)
+		if got and inside(got, mine) and got.Normal:Dot(n) > 0.9 and math.abs((got.Position - p):Dot(n)) < 0.3 then
+			return got
+		end
+	end
+	local function solid(p)
+		local first = flat(p)
+		if not first then return nil end
+		for _, o in ipairs({ u * 0.3, -u * 0.3, v * 0.3, -v * 0.3 }) do
+			if not flat(p + o) then return nil end
+		end
+		return first
+	end
+	local tries = {
+		Vector3.zero, (u + v) * 0.7, (u - v) * 0.7, (v - u) * 0.7, -(u + v) * 0.7,
+		u * 0.8, -u * 0.8, v * 0.8, -v * 0.8,
+	}
+	for _, o in ipairs(tries) do
+		local got = solid(f + o)
+		if got then return got.Position, got.Instance end
+	end
+end
+
+-- MEASURED (PlaceVersion 7626, 10 of 10 tries): the game takes the cell of the block under the pointer and goes one cell on, the way the
+-- surface there faces. So every surface in the neighbour's cell will do, however narrow it is (a plate on edge shows a strip of a tenth of the
+-- face) and however deep in the cell it lies (a plate at the far side, the dip of a compression block).
+-- `f` is the middle of the face between the neighbour's cell and the free one, `n` points at the free one. Returns the spot, the part that is
+-- there and how much room there is around the spot (studs), or nil.
+function FIX.cellSpot(f, n, mine, ray)
+	local g = CFG.GRID
+	local ref = math.abs(n.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = n:Cross(ref).Unit
+	local v = n:Cross(u).Unit
+	local op = OverlapParams.new()
+	op.FilterType = Enum.RaycastFilterType.Include
+	op.FilterDescendantsInstances = { mine }
+	local parts = workspace:GetPartBoundsInBox(CFrame.new(f - n * (g / 2)), Vector3.new(g - 0.06, g - 0.06, g - 0.06), op)
+	if #parts == 0 then return nil end
+	local function at(a, b)
+		local got = workspace:Raycast(f + u * a + v * b + n * 0.6, -n * (g + 0.5), ray)
+		return got and got.Normal:Dot(n) > 0.9 and inside(got, mine) and got or nil
+	end
+	local function try(a, b, ra, rb)
+		local got = at(a, b)
+		if got and at(a + ra, b) and at(a - ra, b) and at(a, b + rb) and at(a, b - rb) then return got end
+	end
+	-- the middle of what each part shows of itself inside the cell, the widest first
+	local spots = {}
+	for _, p in ipairs(parts) do
+		local d, h = p.Position - f, halfExtent(p.CFrame, p.Size)
+		local function span(axis)
+			local c, e = d:Dot(axis), math.abs(h.X * axis.X) + math.abs(h.Y * axis.Y) + math.abs(h.Z * axis.Z)
+			local lo, hi = math.max(c - e, 0.05 - g / 2), math.min(c + e, g / 2 - 0.05)
+			return (lo + hi) / 2, (hi - lo) / 2
+		end
+		local a, ra = span(u)
+		local b, rb = span(v)
+		if ra > 0.05 and rb > 0.05 then spots[#spots + 1] = { a, b, math.min(ra * 0.6, 0.3), math.min(rb * 0.6, 0.3), math.min(ra, rb) } end
+	end
+	table.sort(spots, function(x, y) return x[5] > y[5] end)
+	for i = 1, math.min(#spots, 6) do
+		local s = spots[i]
+		local got = try(s[1], s[2], s[3], s[4])
+		if got then return got.Position, got.Instance, s[5] end
+	end
+	-- (a slope or a curve: its middle may face another way while some other bit of it faces this one)
+	for _, a in ipairs({ 0, 0.55, -0.55, 1, -1 }) do
+		for _, b in ipairs({ 0, 0.55, -0.55, 1, -1 }) do
+			local got = try(a, b, 0.15, 0.15)
+			if got then return got.Position, got.Instance, 0.15 end
+		end
+	end
+end
+
+-- A spot to point at on the face `f` of a block of yours, so that the game picks the free cell in front of it: the middle of a flat face when
+-- there is one, else any surface in that cell that faces the right way. Returns the spot, the part, and (only for the second kind) the room.
+function FIX.spotOn(f, n, mine, ray)
+	local point, inst = FIX.solidSpot(f, n, mine, ray)
+	if point then return point, inst end
+	return FIX.cellSpot(f, n, mine, ray)
+end
+
+-- How far away the camera may be for a spot with `room` studs around it, so that the pointer can be 3 pixels off and still be on it.
+function FIX.viewReach(room)
+	if not room or room >= 0.3 then return nil end
+	local cam = workspace.CurrentCamera
+	return math.max(6, room * cam.ViewportSize.Y / (6 * math.tan(math.rad(cam.FieldOfView) / 2)))
+end
+
+-- Ways to put `it` on its spot, best first. Each plan is
+--   { rot, any, anchor, dir, normal, point, inst, room, attachOk }
+--   rot      the turn the preview must have,
+--   any      true for a cube: any turn will do,
+--   anchor   centre of the cell the pointer has to select,
+--   dir      from the anchor toward the cell it rests against (normal = -dir),
+--   point    where to point: a spot on that cell's block, or the plot's surface,
+--   room     only for a narrow or a deep spot: how much of it there is around the point,
+--   attachOk the block attaches with the side that faces that neighbour.
+-- nil means this block has no exact rule here (off-angle or off-grid blocks, or not in the block table): the old
+-- search is used. With `prospective` the neighbour may still be empty, to say where a support would have to go.
+function FIX.plans(it, mine, prospective, every)
+	local def = FIX.def(it.name)
+	local zone = activeZone
+	if not def or not zone or (it.free and not it.scaffold) or it.loose or not it.target or not it.off then return nil end
+	local S = FIX.cellMap(mine)
+	local version = S and S.version or 0
+	if not prospective and it.planStamp == version and it.planCache then return it.planCache end
+
+	local g = CFG.GRID
+	local top = plotTop(zone)
+	local want = rotOf(it.target)
+	local star = it.target.Position - want:VectorToWorldSpace(def.offset) -- the anchor the original block had
+	local _, _, _, off = FIX.cellAt(zone, star)
+	if off > 0.12 then return nil end -- its anchor is not on this plot's grid, so the rule cannot place it exactly
+	local rots = { want }
+	if not def.plain then
+		for _, r in ipairs(CARDINALS) do
+			if not sameRot(r, want) and rotOk(it, r) then rots[#rots + 1] = r end
+		end
+	end
+	local ray = rayParams()
+	local offset = it.off.Position
+
+	-- what is in the cell at `c`: true when it is inside the plot, above the ground and empty, else false and the block of yours that is there
+	local function cellFree(c)
+		local lc = zone.CFrame:PointToObjectSpace(c)
+		if c.Y - g / 2 < top - 0.3
+			or math.abs(lc.X) + g / 2 > zone.Size.X / 2 + 0.2 or math.abs(lc.Z) + g / 2 > zone.Size.Z / 2 + 0.2 then
+			return false
+		end
+		if not S then return true end
+		local i, j, k = FIX.cellAt(zone, c)
+		local e = S.cells[FIX.cellKey(i, j, k)]
+		return e == nil, e
+	end
+	local function whole3(v)
+		return math.abs(v.X - math.floor(v.X + 0.5)) < 0.08 and math.abs(v.Y - math.floor(v.Y + 0.5)) < 0.08
+			and math.abs(v.Z - math.floor(v.Z + 0.5)) < 0.08
+	end
+
+	local plans = {}
+	for ri, R in ipairs(rots) do
+		local pivot = it.center - R:VectorToWorldSpace(offset) -- where the pivot must be for the box to be where it is
+		local A = pivot - R:VectorToWorldSpace(def.offset)
+		if whole3((A - star) / g) then
+			local free = true
+			for _, v in ipairs(def.voxels) do
+				if not cellFree(A + R:VectorToWorldSpace(v * g)) then free = false break end
+			end
+			if free then
+				for di, dir in ipairs(DIRS) do
+					local n = -dir
+					local point, inst, room
+					local onGround = dir.Y < -0.5 and math.abs(A.Y - g / 2 - top) < 0.3
+					if prospective then
+						if not onGround and cellFree(A + dir * g) then point, inst = A + dir * (g / 2), false end
+					elseif onGround then
+						point, inst = Vector3.new(A.X, top, A.Z), zone
+					elseif mine then
+						local _, there = cellFree(A + dir * g)
+						if there then point, inst, room = FIX.spotOn(A + dir * (g / 2), n, mine, ray) end
+					end
+					if point then
+						local ok = #def.sides == 0
+						for _, s in ipairs(def.sides) do
+							if R:VectorToWorldSpace(s):Dot(dir) > 0.99 then ok = true break end
+						end
+						plans[#plans + 1] = {
+							rot = R, any = def.plain or nil, anchor = A, dir = dir, normal = n, point = point, inst = inst, attachOk = ok, room = room,
+							rank = (ri == 1 and 0 or 100) + (ok and 0 or 20) + (room and 10 or 0) + di,
+						}
+					end
+				end
+			end
+		end
+	end
+	table.sort(plans, function(a, b) return a.rank < b.rank end)
+	if every then return plans end -- (planning a tower: any side will do, the game does not check which side attaches)
+	-- a plan that attaches with a side the block really attaches with is better than any that does not
+	local good = {}
+	for _, p in ipairs(plans) do
+		if p.attachOk then good[#good + 1] = p end
+	end
+	if #good > 0 then plans = good end
+	while #plans > 6 do table.remove(plans) end
+	if not prospective then it.planStamp, it.planCache = version, plans end
+	return plans
+end
+
+-- The plans as faces to click, shaped like the hits `surfaces` finds. nil when the block has no exact rule.
+-- `held` is how the preview in your hand is turned: a block that looks the same turned another way goes in as it is, without a turn.
+function FIX.planHits(it, mine, held)
+	local plans = FIX.plans(it, mine)
+	if not plans then return nil end
+	local hits, turned = {}, {}
+	for _, p in ipairs(plans) do
+		local list = held and not p.any and not sameRot(p.rot, held) and turned or hits
+		list[#list + 1] = { Position = p.point, Normal = p.normal, Instance = p.inst, plan = p }
+	end
+	for _, h in ipairs(turned) do hits[#hits + 1] = h end
+	return hits
+end
+-- Can the first of these faces be clicked with the preview turned the way it is now?
+function FIX.asHeld(it, hits, held)
+	local first = hits and hits[1]
+	local plan = type(first) == "table" and first.plan or nil
+	if held == nil then return true end
+	if plan then return plan.any or sameRot(plan.rot, held) end
+	return rotOk(it, held)
+end
+
+-- A scaffold tower whose top fills the cell this block would rest against, so that its exact plan has a face to
+-- click. `solid` is every box a new tower must stay out of. Returns the tower, or nil.
+function FIX.towerFor(it, mine, zone, solid)
+	local cands = FIX.plans(it, mine, true, true)
+	if not cands then return nil end
+	-- A column straight under the block first. MEASURED with a seat two cells tall: placed against the side of a column
+	-- that stops at the seat's first cell, the preview lands a whole cell lower (the game keeps both of its cells
+	-- against the column). Under the block there is nothing to shift along.
+	table.sort(cands, function(a, b)
+		local da, db = a.dir.Y < -0.5, b.dir.Y < -0.5
+		if da ~= db then return da end
+		return a.rank < b.rank
+	end)
+	local g = CFG.GRID
+	local def = FIX.def(it.name)
+	local cellHalf = Vector3.new(g / 2 - 0.1, g / 2 - 0.1, g / 2 - 0.1)
+	-- everything a new tower has to stay out of: all the boxes except the block it is for
+	local others = {}
+	for _, other in ipairs(solid) do
+		if other ~= it then others[#others + 1] = other end
+	end
+	for _, c in ipairs(cands) do
+		local cell = c.anchor + c.dir * g
+		local usable = true
+		-- the cell it rests against cannot be one the block itself fills
+		for _, v in ipairs(def and def.voxels or {}) do
+			if (c.anchor + c.rot:VectorToWorldSpace(v * g) - cell).Magnitude < g / 2 then usable = false break end
+		end
+		for _, other in ipairs(others) do
+			if not usable then break end
+			if overlaps(cell, cellHalf, other.center, other.half) then usable = false end
+		end
+		if usable then
+			-- A column beside the block reaches the top of the highest cell the block fills, so that the block is held
+			-- along its whole height (see above).
+			local top = cell.Y + g / 2
+			if c.dir.Y > -0.5 then
+				for _, v in ipairs(def and def.voxels or {}) do
+					top = math.max(top, (c.anchor + c.rot:VectorToWorldSpace(v * g)).Y + g / 2)
+				end
+			end
+			local proxy = {
+				name = it.name, center = cell + Vector3.new(0, g, 0), half = Vector3.new(g / 2, g / 2, g / 2),
+				bottom = top,
+			}
+			local tower = planTower(proxy, zone, others, rotOf(zone.CFrame))
+			if tower and #tower > 0 then return tower end
+		end
+	end
+end
+
+-- MEASURED with beams of seven cells (PlaceVersion 7626, some ninety readings): a block longer than one cell does not always go where the cell
+-- under the pointer says. When it would touch just one other block there, and a cell further along its own length it would touch a second one as
+-- well (one that stands a cell away from its end, or beside or under the cell next to its end), the game puts it a cell over, against that one.
+-- When that is so at both ends it stays in the middle. The game then keeps it that cell over, also at the next spots, for as long as the same
+-- block is in the hand and is not turned, until a spot calls for something else.
+-- It never depends on where inside the cell the pointer is, but pointing at the cell that many cells over brings the block to its spot.
+
+-- How far over the face the preview came out: `err` (plan minus preview) when that is a whole number of cells along the face, else nil.
+function FIX.cellsOver(normal, err)
+	local g = CFG.GRID
+	if math.abs(err:Dot(normal)) > 0.4 then return nil end
+	local ref = math.abs(normal.Y) < 0.9 and Vector3.yAxis or Vector3.xAxis
+	local u = normal:Cross(ref).Unit
+	local v = normal:Cross(u).Unit
+	local shift = Vector3.zero
+	for _, axis in ipairs({ u, v }) do
+		local d = err:Dot(axis)
+		local k = math.floor(d / g + 0.5)
+		if math.abs(d - k * g) > 0.4 or math.abs(k) > 3 then return nil end
+		shift = shift + axis * (k * g)
+	end
+	return shift.Magnitude >= g - 0.4 and shift or nil
+end
+
+-- The spot to point at on the cell of a face whose middle is `cell` (on the ground, for a plan that has the block on the ground), or nil when
+-- there is nothing to point at.
+function FIX.faceSpot(plan, cell, normal)
+	local zone = activeZone
+	if zone and plan.inst == zone then
+		local lc = zone.CFrame:PointToObjectSpace(cell)
+		if math.abs(lc.X) < zone.Size.X / 2 - 0.5 and math.abs(lc.Z) < zone.Size.Z / 2 - 0.5 then return cell end
+		return nil
+	end
+	local mine = current()
+	return mine and FIX.spotOn(cell, normal, mine, rayParams()) or nil
+end
+
+-- Points at the exact face a plan names, turns the block the way the plan says, and clicks once the preview
+-- really sits on the block's spot. Nothing is searched for: if the preview is somewhere else, it gives up and the
+-- next face (or the old search) takes over.
+function FIX.placeExact(it, hit)
+	local plan = hit.plan
+	local normal, point = plan.normal, plan.point
+	local h = it.half
+	local depth = 2 * (math.abs(normal.X) * h.X + math.abs(normal.Y) * h.Y + math.abs(normal.Z) * h.Z)
+	it.wantRot = not plan.any and plan.rot or nil
+	FIX.trace(("  exact plan: anchor=(%s) face=(%s) normal=(%.0f,%.0f,%.0f) attach-side=%s%s%s"):format(
+		vec(plan.anchor), vec(point), normal.X, normal.Y, normal.Z, tostring(plan.attachOk), plan.room and (" room=%.2f"):format(plan.room) or "",
+		plan.any and "" or (" turn up=(%s) look=(%s)"):format(vec(plan.rot.UpVector), vec(plan.rot.LookVector))))
+
+	local reach = FIX.viewReach(plan.room)
+	local cf = FIX.keepView(point, normal, reach) or faceView(point, normal, depth, nil, reach)
+	if not cf then return false, "the camera could not see the face" end
+	aimAt(cf, point)
+	local turned, whyTurn = orient(it, hit, cf)
+	if not turned then return false, whyTurn end
+
+	local function lined(cf) return rotOk(it, cf) and aimed(it, cf, (cf * it.off).Position) end
+	local near = FIX.sureShot(it) and function(cf) return rotOk(it, cf) and ((cf * it.off).Position - it.center).Magnitude or nil end or nil
+	local badView, closest, fresh, off = {}, math.huge, false, 0
+	-- where the pointer really goes (a spot on the face cell, or on the ground), the middle of that face cell, how many
+	-- times it was moved over, and the cells it has been on
+	local aim, cell, moved = point, point, 0
+	if plan.inst ~= activeZone then cell = plan.anchor + plan.dir * (CFG.GRID / 2) end
+	local home, missing = cell, nil -- (missing: where a surface would have to be to point at)
+	if FIX.over and not plan.any then -- (the last one of these was kept some cells over by the game, and so is this one, most likely)
+		local spot = math.abs(FIX.over:Dot(normal)) < 0.1 and FIX.faceSpot(plan, cell + FIX.over, normal)
+		if spot then cell, aim = cell + FIX.over, spot end
+	end
+	local been = { [cellKey(cell)] = true }
+	local function shoot(p)
+		FIX.over = (cell - home).Magnitude > 0.1 and cell - home or nil
+		return FIX.commit(it, p)
+	end
+	for round = 1, 6 do
+		if cancel or skip or paused then return false, "skipped" end
+		local viewIdx
+		cf = nil
+		if not fresh then cf = FIX.keepView(aim, normal, reach) end
+		if not cf then cf, viewIdx = faceView(aim, normal, depth, badView, reach) end
+		fresh = false
+		if not cf then return false, "the camera could not see the face" end
+		local p = aimAt(cf, aim)
+		local g, gcf, shot = FIX.settle(it.name, lined, near)
+		if not g then
+			task.wait(0.15)
+			g, gcf = FIX.settle(it.name, lined)
+		end
+		if not g then return false, "the preview disappeared" end
+		if shot then
+			g, gcf, shot = FIX.recheck(it.name, gcf, lined, near)
+			if g == false then return false, FIX.BEHIND end
+			if g and (shot or lined(gcf)) then
+				FIX.trace(("  exact shot: %.2f studs to go, cam=[%s] settle=%.2fs"):format(near(gcf) or 0, tostring(FIX.lastView), FIX.lastSettle or 0))
+				return shoot(p)
+			end
+		elseif not rotOk(it, gcf) then
+			-- the turn did not stay: turn it again, then read it again
+			local again, whyAgain = orient(it, hit, cf)
+			if not again then return false, whyAgain end
+		else
+			local centre = (gcf * it.off).Position
+			local err = it.center - centre
+			closest = math.min(closest, err.Magnitude)
+			FIX.trace(("  exact read %d: err=(%.2f,%.2f,%.2f) cam=[%s] settle=%.2fs"):format(
+				round, err.X, err.Y, err.Z, tostring(FIX.lastView), FIX.lastSettle or 0))
+			if aimed(it, gcf, centre) then
+				g, gcf = FIX.recheck(it.name, gcf, lined) -- once more after it has sat still
+				if g == false then return false, FIX.BEHIND end
+				if g and lined(gcf) then
+					if it.free then it.target, it.center = gcf, (gcf * it.off).Position end
+					return shoot(p)
+				end
+			else
+				-- A block longer than one cell can come out whole cells along the face from the plan (see above). Pointing at the face
+				-- cell that many cells over moves the preview by exactly that much, so this is tried
+				-- (twice at most, and never on a cell it has already been on) before the reading is believed.
+				local shift = FIX.cellsOver(normal, err)
+				local spot = shift and moved < 2 and not been[cellKey(cell + shift)] and FIX.faceSpot(plan, cell + shift, normal)
+				if spot then
+					cell, aim = cell + shift, spot
+					been[cellKey(cell)] = true
+					moved = moved + 1
+					FIX.trace(("  off by whole cells along the face: pointing at the cell that far over, (%s)"):format(vec(spot)))
+				else
+					missing = shift and cell + shift + plan.dir * (CFG.GRID / 2) or nil
+					off = off + 1
+					if off >= 2 then break end
+					if viewIdx then badView[viewIdx] = true end
+					fresh = true -- one more reading from a freshly chosen camera before believing it
+				end
+			end
+		end
+	end
+	it.gapAt = missing
+	return false, ("the preview did not land on the spot (closest %.2f studs)%s"):format(closest, missing and FIX.WHOLE_OFF or "")
+end
+
+-- Look head-on at the face, rotate if needed, then find the cell that makes the preview land on the block's spot:
+--   1. work out the corner cell the block needs (see the note at the top), keep only cells with a surface,
+--   2. rest the mouse in the middle of the best cell, read where the preview really snapped,
+--   3. if it is a whole number of cells off, aim exactly that far over (only onto cells that have a surface),
+--   4. if it is off by a half cell, turn the block to an equivalent orientation that snaps to the other side,
+--   5. otherwise try the next nearest cell. At most CFG.MAX_MOVES mouse moves are made on a face.
+--   6. from the third try on (CFG.SLACK_AFTER) the nearest spot the grid allows is used if no exact one exists.
+function FIX.placeCore(it, hit)
+	if type(hit) == "table" and hit.plan then return FIX.placeExact(it, hit) end -- (a RaycastResult has no `plan`)
+	local normal = hit.Normal
+	local base = it.center - normal * (it.center - hit.Position):Dot(normal) -- block centre dropped onto the face
+	local h = it.half
+	local depth = 2 * (math.abs(normal.X) * h.X + math.abs(normal.Y) * h.Y + math.abs(normal.Z) * h.Z)
+	local K = Vector3.new((it.dims.X - CFG.GRID) / 2, (it.dims.Y - CFG.GRID) / 2, (it.dims.Z - CFG.GRID) / 2)
+	local reach = math.min(8, math.ceil(math.max(it.dims.X, it.dims.Y, it.dims.Z) / CFG.GRID) + 1)
+
+	local cells = FIX.faceCells(base, normal, hit, reach)
+	if #cells == 0 then return false, "no grid cell on that face has a surface under it" end
+	local valid = {}
+	for _, c in ipairs(cells) do valid[c.key] = c end
+
+	local guess = base
+	local function resort(rot)
+		local corner = rot:VectorToWorldSpace(K)
+		corner = corner - normal * corner:Dot(normal)
+		guess = base - corner
+		table.sort(cells, function(a, b) return (a.point - guess).Magnitude < (b.point - guess).Magnitude end)
+	end
+	resort(rotOf(it.target))
+
+	local cf, first
+	for _, c in ipairs(cells) do
+		cf = faceView(c.point, normal, depth)
+		if cf then first = c break end
+	end
+	if not first then return false, "the camera could not see the spot" end
+	aimAt(cf, first.point)
+	local turned, whyTurn = orient(it, hit, cf)
+	if not turned then return false, whyTurn end
+	do
+		local g0 = ghost(it.name)
+		if g0 then resort(rotOf(g0:GetPivot())) end
+	end
+
+	local point = cells[1].point
+	local tried, sigs = {}, {}
+	local moves, flips, closest, reoriented = 0, 0, math.huge, false
+	local closestWhole = false -- was the closest reading a whole number of cells from the spot (at least one cell)?
+	local badView, wrongTries, viewIdx = {}, 0, nil
+	local slack = (it.attempts or 0) >= CFG.SLACK_AFTER
+	local lined -- (a block that may land anywhere near its spot is read where it stops, because its spot is then moved there)
+	if not (it.free or it.loose) then
+		lined = function(cf) return rotOk(it, cf) and aimed(it, cf, (cf * it.off).Position) end
+	end
+	local best
+	local fresh = false
+
+	local function advance(predicted)
+		if predicted then
+			local key = cellKey(cellPoint(predicted, normal))
+			local c = valid[key]
+			if c and not tried[key] then return c.point end
+		end
+		for _, c in ipairs(cells) do
+			if not tried[c.key] then return c.point end
+		end
+	end
+
+	while moves < CFG.MAX_MOVES do
+		if cancel or skip or paused then return false, "skipped" end
+		local pointKey = cellKey(point)
+		tried[pointKey] = true
+		viewIdx, cf = nil, nil
+		if not fresh then cf = FIX.keepView(point, normal) end
+		if not cf then cf, viewIdx = faceView(point, normal, depth, badView) end
+		fresh = false
+		if not cf then
+			point = advance()
+			if not point then break end
+			continue
+		end
+		moves = moves + 1
+		local p = aimAt(cf, point)
+		local g, gcf = FIX.settle(it.name, lined)
+		if not g then
+			task.wait(0.15)
+			g, gcf = FIX.settle(it.name, lined)
+		end
+		if not g then return false, "the preview disappeared" end
+		if not rotOk(it, gcf) then
+			if reoriented then return false, "the preview would not stay rotated" end
+			reoriented = true
+			local again, whyAgain = orient(it, hit, cf)
+			if not again then return false, whyAgain end
+			moves = moves - 1 -- same spot again, not a new move
+			tried[pointKey] = nil
+			continue
+		end
+
+		-- Work out the centre from the pivot: the preview's own bounding box includes its SelectionBoxPart.
+		local centre = (gcf * it.off).Position
+		local err = it.center - centre
+		if err.Magnitude < closest then
+			closestWhole = err.Magnitude > CFG.GRID * 0.8 and wholeCells(err.X) and wholeCells(err.Y) and wholeCells(err.Z)
+		end
+		closest = math.min(closest, err.Magnitude)
+		FIX.trace(("  move %d cell=%s cam=[%s] err=(%.2f,%.2f,%.2f) along-normal=%.2f settle=%.2fs"):format(moves, cellKey(point),
+			tostring(FIX.lastView), err.X, err.Y, err.Z, err:Dot(normal), FIX.lastSettle or 0))
+		if aimed(it, gcf, centre) then
+			g, gcf = FIX.recheck(it.name, gcf, lined) -- check again once it has sat still
+			if g == false then return false, FIX.BEHIND end
+			if g and rotOk(it, gcf) and aimed(it, gcf, (gcf * it.off).Position) then
+				if it.free or it.loose then it.target, it.center = gcf, (gcf * it.off).Position end
+				return FIX.commit(it, p)
+			end
+			tried[pointKey] = nil -- it moved while settling: measure again at the same spot
+			continue
+		end
+
+		-- Not lined up. Which way is the error?
+		local errN = err:Dot(normal) -- along the face's normal: the preview always sits flush against the face
+		local plane = err - normal * errN
+		if not (it.free or it.loose) and math.abs(errN) > 0.6 then
+			-- the mouse may not have been over this face at all: look again from another distance before believing it
+			if wrongTries < CFG.WRONG_SIDE_RETRIES then
+				wrongTries = wrongTries + 1
+				if viewIdx then badView[viewIdx] = true end
+				fresh = true -- one more reading from a freshly chosen camera
+				tried[pointKey] = nil
+				continue
+			end
+			return false, ("wrong side of this face (closest %.2f studs)"):format(closest)
+		end
+		sigs[latticeSig(it, rotOf(gcf))] = true
+		if math.abs(errN) < 0.3 and plane.Magnitude <= CFG.SLACK_TOL and (not best or plane.Magnitude < best.err) then
+			best = { point = point, err = plane.Magnitude }
+		end
+		if plane.Magnitude > 0.5 and wholeCells(plane.X) and wholeCells(plane.Y) and wholeCells(plane.Z) then
+			-- a whole number of grid cells away: aim exactly that far over, if there is a surface there
+			point = advance(point + plane)
+		elseif it.anyRot and flips < 3 then
+			-- off by a half cell: the same block turned the other way snaps to the other side of the grid line
+			flips = flips + 1
+			local ok = orient(it, hit, cf, function(rot) return not sigs[latticeSig(it, rot)] end)
+			if not ok then break end
+			local g2 = ghost(it.name)
+			if g2 then resort(rotOf(g2:GetPivot())) end
+			tried = {}
+			point = cells[1].point
+		else
+			point = advance()
+		end
+		if not point then break end
+	end
+
+	-- Last resort: no exact spot on this face, so use the nearest one the grid allows (never off the face).
+	if slack and best and not (cancel or skip or paused) then
+		if not FIX.land() then return false, FIX.BEHIND end
+		cf = faceView(best.point, normal, depth)
+		if cf then
+			local p = aimAt(cf, best.point)
+			local g, gcf = FIX.settle(it.name)
+			if gcf and rotOk(it, gcf) then
+				local e = it.center - (gcf * it.off).Position
+				local en = e:Dot(normal)
+				if math.abs(en) < 0.3 and (e - normal * en).Magnitude <= CFG.SLACK_TOL then
+					it.slack = true -- a nearest-spot placement is not judged against the exact spot
+					local ok, why = FIX.commit(it, p)
+					if ok then it.target, it.center = gcf, (gcf * it.off).Position else it.slack = nil end
+					return ok, why
+				end
+			end
+		end
+	end
+	return false, ("the preview never lined up (closest %.2f studs)%s"):format(closest, closestWhole and FIX.WHOLE_OFF or "")
+end
+
+local function place(it, hit)
+	FIX.trace(("PLACE %s dims=(%.2f,%.2f,%.2f) normal=(%.0f,%.0f,%.0f) attempt=%d"):format(it.name, it.dims.X, it.dims.Y, it.dims.Z,
+		hit.Normal.X, hit.Normal.Y, hit.Normal.Z, it.attempts or 0))
+	local fine, ok, why = xpcall(FIX.placeCore, function(e) return tostring(e) .. "\n" .. debug.traceback() end, it, hit)
+	it.wantRot = nil -- the turn a plan asked for only lasts for that one try
+	if not fine then
+		FIX.trace("  -> ERROR: " .. tostring(ok):match("^[^\n]*"))
+		error(ok, 0)
+	end
+	FIX.trace(("  -> %s%s"):format(ok and "PLACED" or "MISS: ", ok and "" or tostring(why)))
+	return ok, why
+end
+
+-- The next block on the lowest unfinished floor that has something to attach to.
+-- On that floor, the block type already in your hand goes first, and of those one that is already turned the way the preview in
+-- your hand is (so the preview is not turned back and forth between blocks of the same kind).
+-- When another kind has to be picked, one that is close in the build menu goes first: `near(name)` says how close (see FIX.pickNear). (Tried on
+-- 31 saved builds with 20,492 blocks: counting first which kind can be finished on the floor saves 2 % of the picks, so that is not done.)
+-- `look(it, eligible)` is asked about every block not yet done: it may mark it as already there, and for an eligible one returns the
+-- faces it can be placed against (or nil).
+-- With `choose` a few blocks that need nothing but the click are collected, and choose(list of { it, hits }) says which one goes first.
+FIX.CHOICE = 8
+function FIX.pickNext(items, held, heldRot, look, near, choose)
+	local best, bestHits, bestNear = nil, nil, -1
+	local turned, turnedHits -- (the first block of the held type that needs the preview turned)
+	local ready = {}
+	local function asHeld(it, hits)
+		if hits then return FIX.asHeld(it, hits, heldRot) end
+		return heldRot == nil or rotOk(it, heldRot)
+	end
+	for _, it in ipairs(items) do
+		local first = ready[1] and ready[1][1] or best or turned
+		if first and it.floor ~= first.floor then break end
+		if not it.state then
+			local mine, closer = it.name == held, 0
+			local eligible
+			if ready[1] then
+				eligible = mine and asHeld(it)
+			else
+				if not mine and near and not turned and bestNear < 2 then closer = near(it.name) end
+				eligible = not turned and (mine or closer > bestNear) or turned ~= nil and mine and asHeld(it)
+			end
+			local hits = look(it, eligible)
+			if eligible and hits and #hits > 0 then
+				if mine then
+					if asHeld(it, hits) then
+						if not choose then return it, hits end
+						ready[#ready + 1] = { it, hits }
+						if #ready >= FIX.CHOICE then break end
+					end
+					turned, turnedHits = turned or it, turnedHits or hits
+				else
+					best, bestHits, bestNear = it, hits, closer
+				end
+			end
+		end
+	end
+	if ready[1] then
+		local r = ready[#ready > 1 and choose(ready) or 1]
+		return r[1], r[2]
+	end
+	if turned then return turned, turnedHits end
+	return best, bestHits
+end
+
+-- Of a few blocks that could go next: one that the camera can see from where it is now (only the pointer has to move then), and of those the
+-- one closest to the last block placed.
+function FIX.closest(ready)
+	local last, best, bestScore = FIX.lastSpot, 1, math.huge
+	for i, r in ipairs(ready) do
+		local hit = r[2][1]
+		local plan = type(hit) == "table" and hit.plan or nil -- (a RaycastResult has no `plan`)
+		local score = last and (r[1].center - last).Magnitude or i
+		if view and not FIX.keepView(hit.Position, hit.Normal, plan and FIX.viewReach(plan.room)) then score = score + 1000 end
+		if not FIX.aimAhead(r[1]) then score = score + 100 end -- (it would have to wait for the last one to arrive)
+		if score < bestScore - 0.01 then best, bestScore = i, score end
+	end
+	return best
+end
+
+-- Is the preview in the hand (`held`) already turned the way this block needs it for the face it is going to be clicked on?
+function FIX.turnedFor(it, hits, held)
+	local ok, fine = pcall(function() return FIX.asHeld(it, hits, rotOf(held:GetPivot())) end)
+	return ok and fine
+end
+
+-- A block that missed before is skipped until a new block has been placed touching it.
+local function nextBlock(items, mine, held, relaxed)
+	local S = mine and FIX.look(mine) or nil
+	local slot = relaxed and "bareRelaxed" or "bare"
+	local g = held and ghost(held)
+	local okR, heldRot = pcall(function() return g and rotOf(g:GetPivot()) end)
+	if not okR then heldRot = nil end
+	local slice = os.clock()
+	return FIX.pickNext(items, held, heldRot, function(it, eligible)
+		if not eligible then return nil end -- (looked at when its turn comes)
+		if S and exists(S.snap, it) then
+			it.state = "there"
+			return nil
+		end
+		if it.tries >= CFG.TRIES_PER_BLOCK then return nil end
+		if it.nestedAt and it.nestedAt == stats.placed + stats.scaffold then return nil end
+		if it.overNear then
+			if it.overNear == FIX.around(it) then return nil end
+			it.overNear = nil
+		end
+		local touch, near, fresh = 0, 0, false
+		if S then touch, near, fresh = FIX.contacts(S, it) end
+		if it.failContacts and touch <= it.failContacts then return nil end
+		-- Nothing to place it against the last time, and the same blocks next to it as then: the answer is still the same.
+		-- (Looking for its faces takes some thirty rays, and a floor can have hundreds of blocks that wait for a neighbour.)
+		local key = near * 1024 + math.min(it.attempts or 0, 7) * 64 + (it.nested and 32 or 0) + (it.towered and 16 or 0)
+			+ ((it.deferrals or 0) > 0 and 8 or 0)
+		if it[slot] == key then return nil end
+		if os.clock() - slice > 0.05 then -- looking at many blocks at once must not freeze the game
+			task.wait()
+			slice = os.clock()
+		end
+		local hits = surfaces(mine, it, relaxed, heldRot)
+		it[slot] = #hits == 0 and not fresh and key or nil -- (the parts of a block that has just arrived may not all be there yet)
+		return hits
+	end, held and function(name) return FIX.pickNear(held, name) end, FIX.pace.watch and FIX.closest or nil)
+end
+
+---------------------------------------------------------------- pause and resume
+local savedCamType, savedCamSubject
+
+local function holdCamera()
+	local cam = workspace.CurrentCamera
+	savedCamType, savedCamSubject = cam.CameraType, cam.CameraSubject
+	view = cam.CFrame
+	RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, function()
+		cam.CameraType = Enum.CameraType.Scriptable
+		cam.CFrame = view
+	end)
+end
+
+local function releaseCamera()
+	pcall(function() RunService:UnbindFromRenderStep(BIND) end)
+	if savedCamType then
+		local cam = workspace.CurrentCamera
+		cam.CameraType, cam.CameraSubject = savedCamType, savedCamSubject
+		savedCamType = nil
+	end
+end
+
+-- Waits here while paused with the camera handed back, then takes it again after a short countdown.
+local function waitWhilePaused()
+	if not paused then return end
+	local began = os.clock() -- (the time spent paused is kept, so that the time left does not count it)
+	FIX.leaveDelete() -- (you have the mouse now: a click of yours must not delete a block)
+	releaseCamera()
+	FIX.searchClear()
+	while paused and not cancel do
+		keepIdentity(); hud.Text = "Paused. Home goes on"
+		while paused and not cancel do task.wait(0.1) end
+		for i = 3, 1, -1 do
+			if paused or cancel then break end
+			keepIdentity(); hud.Text = "Going on in " .. i .. ". Keep your mouse still"
+			task.wait(1)
+		end
+	end
+	FIX.pausedTotal = (FIX.pausedTotal or 0) + (os.clock() - began)
+	FIX.stand = nil -- (what stands on your plot is read from the beginning again: you may have changed something)
+	if cancel then return end
+	holdCamera()
+	local container = menuParts()
+	if container and not menuShown(container) then
+		tap(CFG.BUILD_TOOL_KEY) -- you may have switched tools while paused
+		task.wait(0.5)
+	end
+end
+
+local function togglePause()
+	if not running then return end
+	keepIdentity()
+	paused = not paused
+	if paused then pauses = pauses + 1 end
+	FIX.ui.pauseLook()
+	skipB.Visible = not paused
+end
+
+---------------------------------------------------------------- one block
+-- Something landed in the wrong spot. It comes out (only a part this click made, and never one that is right for another spot of the
+-- build), then the block it was meant to be is placed again, slowly. Returns "wrong", what happened, and whether the spot is clear again.
+function FIX.takeOut()
+	FIX.placing = false -- (taking a block out keeps its own timing)
+	local gone, kept, why = FIX.clear()
+	if gone > 0 then return "wrong", "landed in the wrong spot and was removed", true end
+	if kept > 0 then return "wrong", "landed on another spot of the build that it fits, so it stays there", true end
+	return "wrong", "landed in the wrong spot and could not be removed (" .. tostring(why) .. ")", false
+end
+
+-- Picks the block in the menu and places it on the first surface that works.
+-- Returns "placed", "missed", "wrong", "nopick", "skipped", "cancel", "paused" or "unattached", plus the reason for a miss.
+-- "wrong" = the block landed in the wrong spot; what landed has been taken out again (third value true) or could not be.
+-- "again" = nothing was clicked, because the block before this one did not arrive the way it should (FIX.falls says how).
+-- On every later try of the same block the list of faces starts from a different one.
+local function tryBlock(it, hits, label)
+	local pausesBefore = pauses
+	if paused then return "paused" end
+	hits = hits or surfaces(current(), it, true)
+	if #hits == 0 then return "unattached", "nothing to attach it to" end
+	local turn = ((it.attempts or 0) + (it.wrongs or 0)) % #hits
+	if turn > 0 then
+		local rotated = {}
+		for i = 1, #hits do rotated[i] = hits[(i - 1 + turn) % #hits + 1] end
+		hits = rotated
+	end
+	skip, it.gapAt = false, nil
+	if not hold(it.name) then
+		if cancel then return "cancel" end
+		if paused or pauses ~= pausesBefore then return "paused" end
+		if skip then return "skipped" end
+		return "nopick", lastPickWhy or "unknown"
+	end
+	keepIdentity(); hud.Text = label
+	local success, failure = false, nil
+	local stop = os.clock() + CFG.PLACE_BUDGET
+	local over = {} -- the faces where the game puts this block whole cells over: it does that whichever way round the block is held
+	for _, hit in ipairs(hits) do
+		-- the first face is always tried; more faces only while there is time left
+		if cancel or skip or paused or (failure and os.clock() > stop) then break end
+		local plan = type(hit) == "table" and hit.plan or nil -- (a RaycastResult has no `plan`)
+		local face = plan and cellKey(plan.anchor + plan.dir * (CFG.GRID / 2))
+		if not (face and over[face]) then
+			success, failure = place(it, hit)
+			if success or failure == FIX.WRONG or failure == FIX.BEHIND then break end -- (a wrong block has to come out before anything else is tried)
+			if face and FIX.wholeOff(failure) then over[face] = true end
+		end
+	end
+	if success then return "placed" end
+	if failure == FIX.WRONG then return FIX.takeOut() end
+	if failure == FIX.BEHIND then return "again" end
+	if cancel then return "cancel" end
+	if paused or pauses ~= pausesBefore then return "paused" end
+	if skip then return "skipped" end
+	return "missed", failure
+end
+
+-- tryBlock, but a pause is waited out and the same block is then done again from the start.
+-- A block marked `careful` (it was wrong or missed before) is placed at the careful pace, never faster than the speed picked.
+local function attempt(it, hits, label)
+	FIX.pace = FIX.blockPace(it)
+	FIX.placing, FIX.aimedAt = true, nil
+	local ok, status, failure, cleared = pcall(function()
+		while true do
+			local status, failure, cleared = tryBlock(it, hits, label)
+			if status ~= "paused" then return status, failure, cleared end
+			waitWhilePaused()
+			if cancel then return "cancel" end
+			-- things may have changed while paused: the block may be there now, and the old surfaces may be gone
+			if exists(snapshot(current()), it) then return "placed" end
+			hits = nil
+		end
+	end)
+	FIX.placing = false
+	FIX.pace = FIX.basePace() -- (what the speed setting asks for now: right also when the speed button was used in the middle of this block)
+	if not ok then error(status, 0) end
+	return status, failure, cleared
+end
+
+---------------------------------------------------------------- window
+-- The window is a drawing sheet. On the left the list (players, or your library); on the right the picked build, drawn on the sheet with
+-- its title block, and under it the route it takes: Blocks, Colors, Settings. Yellow is only used for what comes next.
+local function connect(signal, fn) conns[#conns + 1] = signal:Connect(fn) end
+
+FIX.on = {} -- what each button does; filled in further down, once run() and the rest exist
+FIX.ui = {}
+
+function FIX.commas(n)
+	local s = tostring(math.floor(n + 0.5))
+	while true do
+		local new, k = s:gsub("^(%-?%d+)(%d%d%d)", "%1,%2")
+		s = new
+		if k == 0 then return s end
+	end
+end
+local function plural(n, one, many) return ("%s %s"):format(FIX.commas(n), n == 1 and one or (many or one .. "s")) end
+
+-- The three stops of the route for the picked build: { state = "done", "now" or "", fact, button, force }, in order.
+-- kind = "none" (nothing picked), "own" (your plot), "player" or "library"; s = what FIX.study found (nil while it is looking);
+-- job = the note of an unfinished build of it; read = what is known about the player's settings (FIX.setState).
+function FIX.route(kind, s, job, read)
+	local blocks, colors, sets = { state = "" }, { state = "" }, { state = "" }
+	local route = { blocks, colors, sets }
+	if kind == "none" then
+		blocks.fact, colors.fact, sets.fact = "Every block, floor by floor", "Every painted part", "Motors, texts and more"
+		return route
+	elseif kind == "own" then
+		blocks.fact, colors.fact, sets.fact = "This is your own plot", "Nothing to copy", "Nothing to copy"
+		return route
+	end
+	blocks.button, colors.button, sets.button = "Build", "Paint fast", "Copy settings"
+	if not s then
+		blocks.fact, colors.fact, sets.fact = "Looking at your plot", "Looking at your plot", "Looking at your plot"
+		return route
+	end
+	local left = math.max(0, s.total - s.have - s.locked)
+	if s.have == 0 then
+		blocks.fact = ("%s to build"):format(FIX.commas(s.total))
+	elseif left > 0 then
+		blocks.fact = ("%s of %s placed"):format(FIX.commas(s.have), FIX.commas(s.total))
+		blocks.button = job and "Resume build" or "Carry on"
+	else
+		blocks.state, blocks.button = "done", "Build again"
+		blocks.fact = s.locked > 0 and ("%s placed, %d locked"):format(FIX.commas(s.have), s.locked) or ("All %s placed"):format(FIX.commas(s.have))
+	end
+	if s.high > 0 and blocks.state ~= "done" then blocks.fact = blocks.fact .. (", %d too high"):format(s.high) end
+	if s.colored == 0 then
+		colors.fact = "None saved"
+	elseif s.have == 0 then
+		colors.fact = plural(s.colors, "color") .. " saved"
+	elseif s.paint > 0 then
+		colors.fact = plural(s.paint, "part") .. " to paint"
+	elseif left > 0 then
+		colors.fact = plural(s.colors, "color") .. " saved" -- (what stands has its colors; the rest is not there yet)
+	else
+		colors.state, colors.fact, colors.button, colors.force = "done", "All colors match", "Paint again", true
+	end
+	if s.sets == 0 then
+		if kind == "player" and read and read.total > 0 then
+			sets.fact = ("%d of %d read"):format(read.done, read.total)
+		else
+			sets.fact = kind == "player" and "Read when they fly" or "None saved"
+		end
+	elseif s.have == 0 then
+		sets.fact = plural(s.sets, "block") .. " to set"
+	elseif s.setTodo > 0 then
+		sets.fact = plural(s.setTodo, "block") .. " to set"
+	elseif s.setRight > 0 then
+		sets.state, sets.fact = "done", ("All %d set"):format(s.setRight)
+	else
+		sets.fact = plural(s.sets, "block") .. " to set"
+	end
+	if blocks.state ~= "done" then
+		blocks.state = "now"
+	elseif s.paint > 0 then
+		colors.state = "now"
+	elseif s.setTodo > 0 then
+		sets.state = "now"
+	end
+	return route
+end
+
+-- What the window says about a picked build: { snap, blocks, floors, colored, colors, sets, total, have, high, locked, paint, setTodo,
+-- setRight }. A player's build is read off their plot first. nil and a reason when it cannot be read.
+function FIX.study(x)
+	local snap, why = x, nil
+	if type(x) ~= "table" then
+		snap, why = FIX.capture(x)
+		if not snap then return nil, why end
+	end
+	pcall(FIX.bookApply, snap)
+	local s = { snap = snap, blocks = snap.count, sets = FIX.setCount(snap), colored = 0, colors = 0, total = snap.count, have = 0, high = 0, locked = 0,
+		paint = 0, setTodo = 0, setRight = 0 }
+	local seen = {}
+	for _, r in ipairs(snap.records) do
+		if r.cols then
+			s.colored = s.colored + 1
+			for _, c in ipairs(r.cols) do
+				if not seen[c] then
+					seen[c] = true
+					s.colors = s.colors + 1
+				end
+			end
+		end
+	end
+	local mine = zoneOf(lp.Name) and myBuild() or nil
+	local anchor, items, _, floors = FIX.io.prepare(snap, mine)
+	if not anchor then
+		s.note = items
+		return s
+	end
+	s.floors = floors
+	local shot, cap = snapshot(mine, true), FIX.heightCap(anchor.zone)
+	for _, it in ipairs(items) do
+		if exists(shot, it) then
+			s.have = s.have + 1
+		elseif cap and FIX.isHigh(it, cap) then
+			s.high = s.high + 1
+		end
+	end
+	s.total, s.cap = #items - s.high, cap
+	local locks = FIX.lastLocked
+	if locks and locks.id == snap.id and s.have > 0 then s.locked = math.min(locks.n, s.total - s.have) end
+	if s.have > 0 then
+		local okP, jobs = pcall(FIX.paintJobs, items, mine)
+		if okP then s.paint = #jobs end
+		local okS, todo, tally = pcall(FIX.setJobs, items, mine)
+		if okS then s.setTodo, s.setRight = #todo, tally.right end
+	end
+	return s
+end
+
+-- The points of a model that stick out the most, seen from `n` sides: what a picture has to have inside. `parts` = { { cf, size }, ... }.
+function FIX.outline(parts, n)
+	local points = {}
+	for k = 0, n - 1 do
+		local y = 1 - 2 * (k + 0.5) / n -- (directions spread evenly over a ball)
+		local r, a = math.sqrt(1 - y * y), k * 2.399963
+		local d = Vector3.new(r * math.cos(a), y, r * math.sin(a))
+		local best, most = nil, -math.huge
+		for _, p in ipairs(parts) do
+			local cf, h = p[1], p[2] / 2
+			local x, u, z = cf.RightVector, cf.UpVector, cf.LookVector
+			local dx, du, dz = x:Dot(d), u:Dot(d), z:Dot(d)
+			local reach = cf.Position:Dot(d) + math.abs(dx) * h.X + math.abs(du) * h.Y + math.abs(dz) * h.Z
+			if reach > most then
+				most = reach
+				best = cf.Position + x * (dx < 0 and -h.X or h.X) + u * (du < 0 and -h.Y or h.Y) + z * (dz < 0 and -h.Z or h.Z)
+			end
+		end
+		if best then points[#points + 1] = best end
+	end
+	return points
+end
+
+-- The same for a model made of parts.
+function FIX.outlineOf(model, n)
+	local parts = {}
+	for i, p in ipairs(model:GetChildren()) do parts[i] = { p.CFrame, p.Size } end
+	return FIX.outline(parts, n)
+end
+
+-- Where a camera has to be to show all of `points`: `yaw` and `pitch` in radians around them, `aspect` = width / height of the picture.
+function FIX.orbitCamera(points, fov, aspect, yaw, pitch)
+	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), -math.cos(pitch) * math.cos(yaw))
+	local look = -dir
+	local right = look:Cross(Vector3.new(0, 1, 0)).Unit
+	local up = right:Cross(look)
+	local big = math.huge
+	local x0, x1, y0, y1, z0, z1 = big, -big, big, -big, big, -big
+	for _, p in ipairs(points) do
+		local x, y, z = p:Dot(right), p:Dot(up), p:Dot(look)
+		x0, x1, y0, y1, z0, z1 = math.min(x0, x), math.max(x1, x), math.min(y0, y), math.max(y1, y), math.min(z0, z), math.max(z1, z)
+	end
+	if x0 > x1 then return CFrame.new() end
+	local target = right * ((x0 + x1) / 2) + up * ((y0 + y1) / 2) + look * ((z0 + z1) / 2)
+	local tanY = math.tan(math.rad(fov / 2))
+	local tanX = tanY * aspect
+	local dist = 2
+	for _, p in ipairs(points) do
+		local c = p - target
+		dist = math.max(dist, math.max(math.abs(c:Dot(right)) / tanX, math.abs(c:Dot(up)) / tanY) - c:Dot(look))
+	end
+	return CFrame.lookAt(target + dir * (dist * 1.05), target)
+end
+
+-- Builds the whole window. The pieces other parts of the script use are kept on FIX.ui; buttons call FIX.on[name].
+function FIX.buildUI()
+	local TweenService = game:GetService("TweenService")
+	local ui = FIX.ui
+	local W, H, HEAD, LEFT = 820, 540, 46, 270
+	local PW, PH = W - LEFT, H - HEAD -- the right side
+	local function rgb(n) return Color3.fromRGB(FIX.colRGB(n)) end
+	local C = {
+		ink = rgb(0x07243A), ink2 = rgb(0x0D3350), sheet = rgb(0x11507A), deep = rgb(0x0C4166), faint = rgb(0x1D5B85), rule = rgb(0x3F779B),
+		line = rgb(0x8FC3E0), haze = rgb(0xA5C8DD), paper = rgb(0xEEF7FC), trace = rgb(0xFFD54A), red = rgb(0xFF7A6B), done = rgb(0x7FE0B0),
+	}
+	local HAZE, RED = "#A5C8DD", "#FF7A6B"
+
+	---- small makers
+	local function tween(o, props, t)
+		TweenService:Create(o, TweenInfo.new(t or 0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+	end
+	local function new(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function box(parent, x, y, w, h, color, props)
+		local o = new("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BorderSizePixel = 0 }, nil)
+		if color then o.BackgroundColor3 = color else o.BackgroundTransparency = 1 end
+		for k, v in pairs(props or {}) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function corner(o, r) return new("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
+	local function stroke(o, color, thickness)
+		return new("UIStroke", { Color = color, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+	end
+	local FACES = {}
+	for name, weight in pairs({ regular = "Regular", semi = "SemiBold", bold = "Bold" }) do
+		pcall(function() FACES[name] = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight[weight]) end)
+	end
+	local function face(o, name)
+		if FACES[name] then o.FontFace = FACES[name] else o.Font = name == "bold" and Enum.Font.GothamBold or Enum.Font.GothamMedium end
+	end
+	local function px(size) return math.floor(size * 1.52 + 0.5) end -- (Roblox counts the height of the whole line)
+	-- One line of text: `size` as on the drawing, `weight` = "regular", "semi" or "bold".
+	local function label(parent, str, x, y, w, size, weight, color, props)
+		local o = new("TextLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Text = str, TextSize = px(size), TextColor3 = color or C.paper,
+			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, math.ceil(size * 1.3)), TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, nil)
+		face(o, weight or "regular")
+		for k, v in pairs(props or {}) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local STYLE = {
+		next = { bg = C.trace, over = rgb(0xFFE58C), text = C.ink, face = "bold" }, -- what comes next
+		line = { bg = C.sheet, over = C.faint, text = C.paper, face = "semi", edge = C.rule, clear = true },
+		quiet = { bg = C.sheet, over = C.sheet, text = C.haze, textOver = C.paper, face = "semi", clear = true, still = true },
+		link = { bg = C.sheet, over = C.sheet, text = C.paper, textOver = C.line, face = "semi", clear = true, still = true },
+		head = { bg = C.ink2, over = C.ink2, text = C.haze, textOver = C.paper, face = "semi", clear = true },
+		headOn = { bg = C.sheet, over = C.sheet, text = C.paper, face = "semi" },
+		pick = { bg = C.paper, over = C.paper, text = C.ink, face = "bold" }, -- the chosen one of a few
+		small = { bg = C.sheet, over = C.faint, text = C.paper, face = "semi" },
+		stop = { bg = C.ink, over = C.ink2, text = C.red, face = "semi", edge = C.red, clear = true },
+		dark = { bg = C.ink, over = C.ink2, text = C.paper, face = "semi", edge = C.rule, clear = true },
+	}
+	local styleOf, edgeOf = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
+	local function style(b, kind)
+		local s = STYLE[kind]
+		if styleOf[b] == s then return end
+		styleOf[b] = s
+		b.BackgroundColor3, b.TextColor3, b.BackgroundTransparency = s.bg, s.text, s.clear and 1 or 0
+		face(b, s.face)
+		local edge = edgeOf[b]
+		edge.Enabled = s.edge ~= nil
+		if s.edge then edge.Color = s.edge end
+	end
+	local function button(parent, str, x, y, w, h, size, kind, props)
+		local b = new("TextButton", { Text = str, TextSize = px(size), AutoButtonColor = false, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(w, h) }, nil)
+		corner(b, 4)
+		edgeOf[b] = stroke(b, C.rule, 1)
+		style(b, kind)
+		for k, v in pairs(props or {}) do b[k] = v end
+		b.MouseEnter:Connect(function()
+			local s = styleOf[b]
+			if not s.still then tween(b, { BackgroundColor3 = s.over, BackgroundTransparency = 0 }) end
+			if s.textOver then b.TextColor3 = s.textOver end
+		end)
+		b.MouseLeave:Connect(function()
+			local s = styleOf[b]
+			if not s.still then tween(b, { BackgroundColor3 = s.bg, BackgroundTransparency = s.clear and 1 or 0 }) end
+			b.TextColor3 = s.text
+		end)
+		b.Parent = parent
+		return b
+	end
+	local function press(b, fn) b.MouseButton1Click:Connect(function() keepIdentity() fn() end) end
+	local function act(b, id) press(b, function() if FIX.on[id] then FIX.on[id]() end end) end
+	local function scroller(parent, x, y, w, h)
+		return new("ScrollingFrame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0,
+			ScrollBarThickness = 3, ScrollBarImageColor3 = C.rule, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollingDirection = Enum.ScrollingDirection.Y }, parent)
+	end
+	-- The plane of the logo, made of five bars, turned by `turn` degrees. Returns it and a function that colors it.
+	local BARS = { { 0, 0, 3.2, 21, 0 }, { -5.2, 1.2, 11.5, 3.2, -24 }, { 5.2, 1.2, 11.5, 3.2, 24 }, { -2.6, 8.2, 5.6, 2.4, -24 }, { 2.6, 8.2, 5.6, 2.4, 24 } }
+	local function plane(parent, x, y, size, turn, color)
+		local holder = box(parent, x, y, size, size, nil)
+		local k, a, bars = size / 24, math.rad(turn), {}
+		for i, b in ipairs(BARS) do
+			local cx, cy = b[1] * k, b[2] * k
+			bars[i] = box(holder, size / 2 + cx * math.cos(a) - cy * math.sin(a), size / 2 + cx * math.sin(a) + cy * math.cos(a), b[3] * k, b[4] * k, color,
+				{ AnchorPoint = Vector2.new(0.5, 0.5), Rotation = b[5] + turn })
+			corner(bars[i], math.max(1, math.floor(math.min(b[3], b[4]) * k / 2 + 0.5)))
+		end
+		return holder, function(c) for _, b in ipairs(bars) do b.BackgroundColor3 = c end end
+	end
+	-- A dashed line; returns the holder (its width can be changed, it cuts the dashes off).
+	local function dashes(parent, x, y, w, color)
+		local holder = box(parent, x, y, w, 2, nil, { ClipsDescendants = true })
+		for i = 0, math.ceil(w / 11) do box(holder, i * 11, 0, 6, 2, color) end
+		return holder
+	end
+
+	---- the window
+	gui = new("ScreenGui", { Name = "Skyprint", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1000,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
+	gui.Parent = gethui and gethui() or game:GetService("CoreGui")
+	local win = box(gui, 0, 0, W, H, C.ink, { Name = "Window", Active = true, Position = UDim2.new(1, -W - 18, 0, 64) })
+	corner(win, 6)
+	stroke(win, rgb(0x031523), 1)
+	ui.win = win
+	-- One scale for the window and one for the card. A UIScale grows its window from the top-left corner and leaves the position alone.
+	local scaleObj = new("UIScale", { Name = "Scale", Scale = 1 }, win)
+	local cardScale -- (made with the card)
+	do
+		local okS, screenY = pcall(function() return gui.AbsoluteSize.Y end)
+		local s = FIX.fitScale(FIX.settings.scale, okS and screenY or nil, H)
+		scaleObj.Scale = s
+		if s ~= 1 then win.Position = UDim2.new(1, -math.floor(W * s + 0.5) - 18, 0, 64) end
+	end
+
+	---- header: name, speed, options
+	local header = box(win, 0, 0, W, HEAD, nil, { Name = "Header", Active = true })
+	plane(header, 13, 11, 24, 45, C.trace)
+	label(header, "Skyprint", 46, 12, 80, 16.5, "bold")
+	label(header, FIX.VERSION, 117, 15, 60, 12.5, "regular", C.haze)
+	label(header, "Speed", 330, 14, 44, 13, "regular", C.haze)
+	local speedB = {}
+	for i = 0, 7 do
+		local b = button(header, i == 0 and "Auto" or tostring(i), i == 0 and 374 or 393 + i * 25, 11, i == 0 and 44 or 25, 24, 13.5, "head")
+		speedB[i] = b
+		press(b, function()
+			FIX.setSpeed(i == 0 and "auto" or i)
+			ui.toast(FIX.speedToast())
+			if ui.restudy then ui.restudy(true) end -- (the estimate changes with the speed)
+		end)
+	end
+	function ui.speedLook()
+		local m = FIX.speed.mode
+		for i = 0, 7 do style(speedB[i], ((i == 0 and m == "auto") or i == m) and "pick" or "head") end
+	end
+	ui.speedB = speedB
+	ui.speedLook()
+	local optionsB = button(header, "Options", 650, 11, 74, 24, 13.5, "head")
+	optionsB.TextColor3 = C.paper
+	local minB = button(header, "", 742, 11, 26, 24, 14, "head")
+	box(minB, 7, 12, 12, 2, C.haze)
+	local minCross = box(minB, 12, 7, 2, 12, C.haze, { Visible = false }) -- (a plus while the window is small)
+	local closeB = button(header, "", 776, 11, 26, 24, 14, "head")
+	for _, turn in ipairs({ 45, -45 }) do box(closeB, 13, 12, 14, 2, C.haze, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = turn }) end
+	act(closeB, "close")
+
+	local body = box(win, 0, HEAD, W, PH, nil, { Name = "Body" })
+
+	---- left side: Players and Library
+	local left = box(body, 0, 0, LEFT, PH, nil, { Name = "List" })
+	local tabB, tabLine = {}, {}
+	for i, name in ipairs({ "players", "library" }) do
+		local x = i == 1 and 14 or 118
+		tabB[name] = button(left, "", x, 6, 92, 28, 15, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
+		styleOf[tabB[name]] = STYLE.quiet
+		tabLine[name] = box(left, x, 35, 76, 2, C.paper, { Visible = false })
+	end
+	box(left, 0, 36, LEFT, 1, C.ink2)
+	local counted = { players = 0, library = 0 }
+	local tab = "players"
+	local function tabLook()
+		for name, b in pairs(tabB) do
+			local on = name == tab
+			b.Text = ("%s <font size=\"%d\" color=\"%s\">%d</font>"):format(name == "players" and "Players" or "Library", px(13), HAZE, counted[name])
+			face(b, on and "bold" or "semi")
+			b.TextColor3 = on and C.paper or C.haze
+			tabLine[name].Visible = on
+		end
+	end
+	local pageP = box(left, 0, 44, LEFT, PH - 50, nil, { Name = "Players" })
+	local pageL = box(left, 0, 44, LEFT, PH - 50, nil, { Name = "Library", Visible = false })
+	local listP = scroller(pageP, 0, 0, LEFT, PH - 54)
+	local listL = scroller(pageL, 0, 0, LEFT, 392)
+	for _, l in ipairs({ listP, listL }) do new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, l) end
+	box(pageL, 0, 394, LEFT, 1, C.ink2)
+	local importFrame = box(pageL, 12, 405, 246, 34, C.ink)
+	corner(importFrame, 4)
+	stroke(importFrame, C.rule, 1)
+	local importBox = new("TextBox", { Text = "", PlaceholderText = "Paste a build code", PlaceholderColor3 = rgb(0x7FA6BE), ClearTextOnFocus = false,
+		TextSize = px(13.5), TextColor3 = C.paper, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
+		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(164, 34) }, nil)
+	face(importBox, "regular")
+	importBox.Parent = importFrame
+	local importB = button(importFrame, "Import", 182, 4, 60, 26, 13.5, "small")
+	act(importB, "import")
+	importBox.FocusLost:Connect(function(enter)
+		if enter then keepIdentity() if FIX.on.import then FIX.on.import() end end
+	end)
+	ui.importBox = importBox
+
+	---- right side: the sheet
+	local pane = box(body, LEFT, 0, PW, PH, C.sheet, { Name = "Sheet" })
+	corner(pane, 6)
+	box(pane, 0, 0, PW, 8, C.sheet) -- (only the lower right corner is round)
+	box(pane, 0, 0, 8, PH, C.sheet)
+	local main = box(pane, 0, 0, PW, PH, nil, { Name = "Build" })
+	local BW, PICH = PW - 32, 214
+	local board = box(main, 16, 14, BW, PICH + 52, C.sheet, { Name = "Board" })
+	stroke(board, C.line, 1.5)
+	for x = 22, BW - 1, 22 do box(board, x, 0, 1, PICH, C.faint) end
+	for y = 22, PICH - 1, 22 do box(board, 0, y, BW, 1, C.faint) end
+	local pic = new("ViewportFrame", { Name = "Picture", Size = UDim2.fromOffset(BW, PICH), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Ambient = Color3.fromRGB(158, 164, 174), LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, board)
+	local hint = label(board, "", 60, 90, BW - 120, 14, "regular", C.haze, { Name = "Hint", TextXAlignment = Enum.TextXAlignment.Center })
+	local turner = new("TextButton", { Name = "Turn", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(BW, PICH) }, board)
+	box(board, 0, PICH, BW, 1.5, C.line)
+	local nameL = label(board, "", 14, PICH + 5, 236, 19, "bold")
+	local subL = label(board, "", 14, PICH + 29, 236, 12.5, "regular", C.haze)
+	local nameBox = new("TextBox", { Name = "Rename", Text = "", ClearTextOnFocus = false, TextSize = px(19), TextColor3 = C.paper, BackgroundColor3 = C.ink, BorderSizePixel = 0,
+		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true, Position = UDim2.fromOffset(10, PICH + 4), Size = UDim2.fromOffset(238, 26), Visible = false, ZIndex = 5 }, board)
+	face(nameBox, "bold")
+	corner(nameBox, 3)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, nameBox)
+	local cell = {}
+	do
+		local x = BW
+		for _, c in ipairs({ { "sets", "with settings", 104 }, { "floors", "floors", 74 }, { "blocks", "blocks", 84 } }) do
+			x = x - c[3]
+			box(board, x, PICH, 1.5, 52, C.line)
+			cell[c[1]] = label(board, "", x + 12, PICH + 6, c[3] - 14, 17, "bold")
+			label(board, c[2], x + 12, PICH + 28, c[3] - 14, 12.5, "regular", C.haze)
+		end
+	end
+
+	---- the route
+	local stops, legs = {}, {}
+	local COL = BW / 3
+	for i, name in ipairs({ "Blocks", "Colors", "Settings" }) do
+		local x, y = 16 + (i - 1) * COL, 300
+		if i < 3 then
+			legs[i] = { solid = box(main, x + 20, y + 6, COL - 26, 2, C.done, { Visible = false }), dashed = dashes(main, x + 20, y + 6, COL - 26, C.haze) }
+		end
+		local stop = { mark = box(main, x + 7.5, y + 7, 11, 11, C.sheet, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 45 }) }
+		stop.edge = stroke(stop.mark, C.haze, 2)
+		label(main, name, x, y + 22, COL - 16, 16, "bold")
+		stop.fact = label(main, "", x, y + 43, COL - 8, 13, "regular", C.haze)
+		stop.button = button(main, "", x, y + 68, COL - 16, 34, 14.5, "line")
+		stops[i] = stop
+	end
+	local altB = button(main, "Paint with the camera", 16 + COL, 404, COL - 16, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
+	local laterB = button(main, "Not now", 16, 404, COL - 16, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
+
+	---- links and the message line
+	box(main, 16, 434, BW, 1, C.rule)
+	local links = box(main, 16, 440, BW, 22, nil)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 22), SortOrder = Enum.SortOrder.LayoutOrder }, links)
+	local function link(order, str, id)
+		local b = button(links, str, 0, 0, 0, 22, 13.5, "link", { LayoutOrder = order, AutomaticSize = Enum.AutomaticSize.X })
+		if id then act(b, id) end
+		return b
+	end
+	local saveB, copyB, plotB = link(1, "Save to library", "save"), link(2, "Copy code", "copy"), link(3, "Show on plot", "ghost")
+	local listB, renameB, deleteB = link(4, "Block list"), link(5, "Rename"), link(6, "Delete", "delete")
+	ui.deleteB, ui.plotB = deleteB, plotB
+	local sayL = label(main, "", 16, 465, BW - 66, 13, "regular", C.haze, { Name = "Message" })
+	local detailsB = button(main, "Details", PW - 16 - 50, 463, 50, 22, 13, "link", { TextXAlignment = Enum.TextXAlignment.Right })
+
+	---- details: the whole message, and the report
+	local details = box(pane, 0, 0, PW, PH, C.deep, { Name = "Details", Visible = false, Active = true })
+	corner(details, 6)
+	box(details, 0, 0, PW, 8, C.deep)
+	box(details, 0, 0, 8, PH, C.deep)
+	label(details, "Details", 20, 14, 200, 16, "bold")
+	local detailsList = scroller(details, 20, 44, PW - 36, PH - 104)
+	out = label(detailsList, "", 0, 0, PW - 52, 13.5, "regular", C.paper, { AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.None })
+	act(button(details, "Copy report", 20, PH - 48, 130, 32, 14, "line"), "report")
+	press(button(details, "Close", PW - 20 - 110, PH - 48, 110, 32, 14, "line"), function() ui.page("build") end)
+	-- the message line shows the first line of what the script has to say; Details has all of it
+	out:GetPropertyChangedSignal("Text"):Connect(function()
+		sayL.Text = out.Text:match("^[^\n]*") or ""
+	end)
+
+	---- toast: a short note over the message line
+	local toast = box(pane, 16, 463, BW, 26, C.ink, { Name = "Toast", Visible = false, ZIndex = 50 })
+	corner(toast, 4)
+	local toastBar = box(toast, 0, 0, 4, 26, C.done, { ZIndex = 51 })
+	corner(toastBar, 2)
+	local toastText = label(toast, "", 16, 4, BW - 32, 13.5, "semi", C.paper, { ZIndex = 51 })
+	local toastGen = 0
+	function ui.toast(str, kind)
+		keepIdentity()
+		toastGen = toastGen + 1
+		local gen = toastGen
+		toastText.Text = str
+		toastBar.BackgroundColor3 = kind == "bad" and C.red or kind == "warn" and C.trace or C.done
+		toast.Visible = true
+		task.delay(3.2, function()
+			if gen == toastGen then toast.Visible = false end
+		end)
+	end
+	function ui.toastOff() toast.Visible = false end
+
+	---- options
+	local options = box(pane, 0, 0, PW, PH, C.sheet, { Name = "Options", Visible = false, Active = true })
+	corner(options, 6)
+	box(options, 0, 0, PW, 8, C.sheet)
+	box(options, 0, 0, 8, PH, C.sheet)
+	local looks = {} -- what has to be brought up to date when the page opens
+	local rowY = 10
+	local function option(title, note)
+		local y = rowY
+		rowY = rowY + 55
+		label(options, title, 20, note and y + 7 or y + 17, 260, 14.5, "semi")
+		if note then label(options, note, 20, y + 27, 420, 12.5, "regular", C.haze) end
+		box(options, 20, y + 54, PW - 40, 1, rgb(0x2C6890))
+		return y
+	end
+	-- a switch for one entry of settings.json that is on unless it was switched off
+	local function switch(title, note, key, onText, offText)
+		local y = option(title, note)
+		local b = new("TextButton", { Text = "", AutoButtonColor = false, BorderSizePixel = 0, Position = UDim2.fromOffset(490, y + 16), Size = UDim2.fromOffset(40, 22) }, options)
+		corner(b, 4)
+		local edge, knob = stroke(b, C.rule, 1), box(b, 3, 3, 16, 16, C.haze)
+		corner(knob, 2)
+		local function look()
+			local on = FIX.settings[key] ~= false
+			b.BackgroundColor3, edge.Color = on and C.done or C.sheet, on and C.done or C.rule
+			knob.BackgroundColor3 = on and C.ink or C.haze
+			knob.Position = UDim2.fromOffset(on and 21 or 3, 3)
+		end
+		look()
+		looks[#looks + 1] = look
+		press(b, function()
+			FIX.settings[key] = not (FIX.settings[key] ~= false)
+			FIX.settingsSave()
+			look()
+			ui.toast(FIX.settings[key] and onText or offText, FIX.settings[key] and nil or "warn")
+		end)
+		return b, look
+	end
+	local _, autoLook = switch("Copy settings after a build", "Starts by itself when settings were read for that plane.", "autoSets",
+		"Copy settings starts by itself after a build", "Copy settings runs only when you press it")
+	ui.autoSetsLook = autoLook
+	switch("Take scaffold out while building", "Off: it stays until the build is done.", "tidy", "Scaffold is taken out while the build goes on", "Scaffold stays until the build is done")
+	ui.seeB, ui.seeLook = switch("Paint covered parts too", "Blocks in front turn click-through for a moment, only on your screen.", "see",
+		"Covered parts are painted too", "Covered parts are left alone")
+	ui.soundB = switch("Sound when it finishes", "Plays once when a build, paint or settings run ends.", "sound", "Finish sound on", "Finish sound off")
+	-- build height limit
+	do
+		local y = option("Build height limit", "Blocks above it are left out.")
+		local note = label(options, "Blocks above it are left out.", 20, y + 27, 300, 12.5, "regular", C.haze)
+		note.BackgroundTransparency, note.BackgroundColor3 = 0, C.sheet
+		local auto = button(options, "From the game", 344, y + 14, 100, 27, 13, "pick")
+		local field = new("TextBox", { Text = "", PlaceholderText = "studs", PlaceholderColor3 = rgb(0x7FB0CC), ClearTextOnFocus = false, TextSize = px(13),
+			TextColor3 = C.paper, BackgroundColor3 = C.sheet, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(452, y + 14), Size = UDim2.fromOffset(78, 27) }, options)
+		face(field, "regular")
+		corner(field, 3)
+		stroke(field, C.rule, 1)
+		local function look()
+			local set = FIX.settings.heightLimit
+			local ok, cap = pcall(function() return FIX.heightCap(findZone(lp.Name)) end)
+			style(auto, set == nil and "pick" or "line")
+			field.Text = type(set) == "number" and ("%g"):format(set) or ""
+			note.Text = type(set) == "number" and ("Blocks above it are left out. Now %g studs, your number."):format(set)
+				or ok and cap and ("Blocks above it are left out. The game allows %d studs."):format(math.floor(cap.over + 0.5))
+				or "Blocks above it are left out."
+		end
+		looks[#looks + 1] = function() pcall(look) end
+		press(auto, function()
+			FIX.settings.heightLimit = nil
+			FIX.settingsSave()
+			pcall(look)
+			ui.toast("Height limit: from the game")
+		end)
+		field.FocusLost:Connect(function()
+			keepIdentity()
+			local n = tonumber(field.Text)
+			if n and n >= 1 and n <= 500 then
+				FIX.settings.heightLimit = n
+				FIX.settingsSave()
+				ui.toast(("Height limit: %g studs"):format(n))
+			elseif field.Text ~= "" then
+				ui.toast("Type a number of studs, like 30", "warn")
+			end
+			pcall(look)
+		end)
+	end
+	-- window size
+	do
+		local y = option("Window size")
+		local SIZES, sizeB = { 0.85, 1, 1.25, 1.5 }, {}
+		local function look()
+			for i, v in ipairs(SIZES) do style(sizeB[i], math.abs(v - (FIX.settings.scale or 1)) < 0.01 and "pick" or "line") end
+		end
+		for i, v in ipairs(SIZES) do
+			sizeB[i] = button(options, ("%d%%"):format(v * 100), 318 + (i - 1) * 54, y + 14, 50, 27, 13, "line")
+			press(sizeB[i], function() ui.setScale(v) end)
+		end
+		look()
+		looks[#looks + 1] = look
+		function ui.setScale(v)
+			keepIdentity()
+			local okA, abs = pcall(function() return win.AbsolutePosition - gui.AbsolutePosition end)
+			local okS, screen_ = pcall(function() return gui.AbsoluteSize end)
+			local s = FIX.fitScale(v, okS and screen_.Y or nil, H)
+			local old = scaleObj.Scale
+			scaleObj.Scale = s
+			if cardScale then cardScale.Scale = s end
+			FIX.settings.scale = v
+			FIX.settingsSave()
+			if okA and okS and type(abs.X) == "number" and type(screen_.X) == "number" then -- the window stays where it was, and on the screen
+				local x, y_ = FIX.windowSpot(abs.X, abs.Y, screen_.X, screen_.Y, W, s, old)
+				win.Position = UDim2.fromOffset(x, y_)
+			end
+			look()
+			ui.toast(("Window size: %d%%"):format(math.floor(s * 100 + 0.5)) .. (s < v - 0.01 and " (the most that fits this screen)" or ""))
+		end
+		function ui.resetWindow()
+			keepIdentity()
+			ui.setScale(1)
+			win.Position = UDim2.new(1, -W - 18, 0, 64)
+		end
+		FIX.on.resetWindow = function() ui.resetWindow() end
+	end
+	-- tools, keys, version
+	do
+		local y = option("Tools")
+		press(button(options, "Check setup", 210, y + 12, 104, 30, 13.5, "line"), function()
+			if FIX.on.checkSetup then FIX.on.checkSetup() end
+			ui.page("details")
+		end)
+		press(button(options, "Remove scaffold", 322, y + 12, 124, 30, 13.5, "line"), function()
+			ui.page("build")
+			if FIX.on.cleanup then FIX.on.cleanup() end
+		end)
+		act(button(options, "Reset size", 454, y + 12, 76, 30, 13.5, "line"), "resetWindow")
+		local function key(k, does) return ("<b>%s</b> <font color=\"%s\">%s</font>"):format(k, HAZE, does) end
+		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide this window") }, "     "),
+			20, rowY + 12, PW - 40, 12.5, "regular", C.paper, { RichText = true })
+		local about = label(options, "", 20, rowY + 36, PW - 40, 12.5, "regular", C.haze)
+		looks[#looks + 1] = function()
+			about.Text = ("Version %s for game version %d. %s in %s."):format(FIX.VERSION, game.PlaceVersion, plural(#FIX.libList(), "saved build"), FIX.ROOT)
+		end
+	end
+	function ui.settingsLook()
+		keepIdentity()
+		for _, look in ipairs(looks) do pcall(look) end
+	end
+
+	-- Which page the right side shows: "build", "options" or "details".
+	local shownPage = "build"
+	function ui.page(name)
+		keepIdentity()
+		shownPage = name
+		main.Visible, options.Visible, details.Visible = name == "build", name == "options", name == "details"
+		style(optionsB, name == "options" and "headOn" or "head")
+		optionsB.TextColor3 = C.paper
+		if name == "options" then task.spawn(ui.settingsLook) end
+		if name ~= "build" and ui.toastOff then ui.toastOff() end -- (it would cover the buttons at the bottom)
+	end
+	press(optionsB, function() ui.page(shownPage == "options" and "build" or "options") end)
+	press(detailsB, function() ui.page("details") end)
+	press(listB, function()
+		if FIX.on.map then FIX.on.map() end
+		ui.page("details")
+	end)
+
+	---- the picture on the sheet: drag it to turn it
+	local cam = new("Camera", { FieldOfView = 30 }, pic)
+	pic.CurrentCamera = cam
+	local YAW, PITCH = math.rad(38), math.rad(22)
+	local view3 = { yaw = YAW, pitch = PITCH }
+	local function aimPicture()
+		if view3.points then cam.CFrame = FIX.orbitCamera(view3.points, cam.FieldOfView, BW / PICH, view3.yaw, view3.pitch) end
+	end
+	local pictureGen = 0
+	local function clearPicture()
+		pictureGen = pictureGen + 1
+		if view3.model then view3.model:Destroy() end
+		view3.model, view3.points = nil, nil
+	end
+	local function drawPicture(snap)
+		clearPicture()
+		local gen = pictureGen
+		if not (snap and snap.records) then return end
+		view3.yaw, view3.pitch = YAW, PITCH
+		task.spawn(function()
+			local okM, model = pcall(FIX.previewModel, snap, FIX.PREVIEW.SHEET)
+			if not okM or not model then return end
+			keepIdentity()
+			if gen ~= pictureGen then model:Destroy() return end
+			view3.points = FIX.outlineOf(model, 72)
+			view3.model = model
+			aimPicture()
+			model.Parent = pic
+			hint.Text = ""
+		end)
+	end
+
+	---- the build that is picked
+	local shown = { x = false } -- (false: nothing was put on the sheet yet)
+	-- Brings the right side up to date. x = the build (a player's Model, a saved build, or nil), s = what FIX.study found.
+	function ui.show(x, s)
+		keepIdentity()
+		local other = x ~= shown.x
+		shown.x, shown.s = x, s or (not other and shown.s or nil)
+		s = shown.s
+		local kind = x == nil and "none" or type(x) == "table" and "library" or FIX.isMine(x) and "own" or "player"
+		local owner = kind == "player" and FIX.ownerOf(x) or nil
+		local job = kind == "library" and ui.job and ui.job.id == x.id and ui.job or nil
+		if other then
+			clearPicture()
+			hint.Text = kind == "none" and "Pick a build on the left" or "Drawing it"
+			if kind == "library" then drawPicture(x) end
+		end
+		if s and s.snap and kind ~= "library" and not view3.model and shown.drawn ~= s.snap then
+			shown.drawn = s.snap
+			drawPicture(s.snap)
+		end
+		nameL.Text = kind == "none" and "No build picked" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or x.name
+		if kind == "none" then
+			subL.Text = "Players in this server, or your library"
+		elseif kind == "library" then
+			subL.Text = job and ("Stopped at %s of %s, %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0), FIX.ago(job.updated)) or "Saved " .. os.date("%b %d, %I:%M %p", x.stamp)
+		else
+			subL.Text = kind == "own" and "Save it to keep a copy" or "On their plot now"
+		end
+		subL.TextColor3 = job and C.trace or C.haze
+		cell.blocks.Text = kind == "none" and "-" or FIX.commas(s and s.blocks or (type(x) == "table" and x.count) or shown.count or 0)
+		cell.floors.Text = s and s.floors and tostring(s.floors) or "-"
+		cell.sets.Text = s and tostring(s.sets) or "-"
+		local okR, read = pcall(FIX.setState, owner)
+		local route = FIX.route(kind, s, job, okR and read or nil)
+		for i, r in ipairs(route) do
+			local stop = stops[i]
+			stop.fact.Text = r.fact
+			stop.button.Visible = r.button ~= nil
+			if r.button then stop.button.Text = r.button end
+			style(stop.button, r.state == "now" and "next" or "line")
+			stop.force = r.force
+			stop.mark.BackgroundColor3 = r.state == "done" and C.done or r.state == "now" and C.trace or C.sheet
+			stop.edge.Color = r.state == "done" and C.done or r.state == "now" and C.trace or C.haze
+			if legs[i] then
+				legs[i].solid.Visible = r.state == "done"
+				legs[i].dashed.Visible = r.state ~= "done"
+			end
+		end
+		altB.Visible = route[2].button ~= nil
+		laterB.Visible = job ~= nil
+		saveB.Visible = kind == "player" or kind == "own"
+		copyB.Visible = kind ~= "none"
+		plotB.Visible = kind == "player" or kind == "library"
+		listB.Visible, renameB.Visible, deleteB.Visible = plotB.Visible, kind == "library", kind == "library"
+		if other then nameBox.Visible = false end
+		ui.kind = kind
+	end
+	press(stops[1].button, function()
+		local job = ui.job
+		if job and type(selected) == "table" and job.id == selected.id and FIX.on.resume then FIX.on.resume() elseif FIX.on.build then FIX.on.build() end
+	end)
+	press(stops[2].button, function() if FIX.on.paint then FIX.on.paint("fast", stops[2].force == true) end end)
+	press(stops[3].button, function() if FIX.on.settings then FIX.on.settings() end end)
+	press(altB, function() if FIX.on.paint then FIX.on.paint("camera", stops[2].force == true) end end)
+	act(laterB, "dismiss")
+	-- a new name for a saved build: typed right where the name is, Enter keeps it
+	press(renameB, function()
+		if ui.kind ~= "library" then return end
+		nameBox.Text, nameBox.Visible = shown.x.name, true
+		nameBox:CaptureFocus()
+	end)
+	nameBox.FocusLost:Connect(function(enter)
+		keepIdentity()
+		nameBox.Visible = false
+		local s = shown.x
+		if enter and type(s) == "table" and FIX.libRename(s.id, nameBox.Text) then
+			ui.libLook()
+			ui.show(s)
+			ui.toast("Renamed")
+		end
+	end)
+	ui.stops = stops
+
+	turner.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and view3.model then
+			view3.drag = { mouse = UIS:GetMouseLocation(), yaw = view3.yaw, pitch = view3.pitch }
+		end
+	end)
+
+	---- the card shown while a build runs: the plane flies along the route, one tick for every floor
+	local CW, CH, X0, X1 = 660, 136, 22, 638
+	local runCard = box(gui, 0, 10, CW, CH, C.ink, { Name = "RunCard", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), Visible = false })
+	corner(runCard, 6)
+	stroke(runCard, C.rule, 1.5)
+	local rTitle = label(runCard, "", 18, 10, 400, 16, "bold")
+	local rEta = label(runCard, "", 422, 12, 220, 14, "regular", C.haze, { TextXAlignment = Enum.TextXAlignment.Right })
+	local rDash = dashes(runCard, X0, 51, X1 - X0, rgb(0x5F93B3))
+	local rCover = box(runCard, X0, 44, 0, 17, C.ink) -- (hides the dashes behind the plane)
+	local rSolid = box(runCard, X0, 51, 0, 3, C.trace)
+	local ticks = {}
+	local rPlane, planeColor = plane(runCard, X0 - 13, 39, 26, 90, C.trace)
+	local rCount = label(runCard, "", 18, 69, 624, 14, "regular", C.haze, { RichText = true, Name = "Counts" })
+	hud = label(runCard, "", 18, 69, 624, 14, "regular", C.haze, { TextXAlignment = Enum.TextXAlignment.Right, Name = "Status" })
+	local function named(str, key, color) return ("%s  <font color=\"%s\" weight=\"400\">%s</font>"):format(str, color, key) end
+	pauseB = button(runCard, named("Pause", "Home", HAZE), 18, 97, 122, 28, 13.5, "dark", { RichText = true })
+	skipB = button(runCard, named("Skip this block", "Page Down", HAZE), 148, 97, 190, 28, 13.5, "dark", { RichText = true })
+	stopB = button(runCard, named("Stop", "End", RED), 538, 97, 104, 28, 13.5, "stop", { RichText = true })
+	act(pauseB, "pause")
+	act(skipB, "skipType")
+	act(stopB, "stop")
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false
+	ui.runCard = runCard
+	cardScale = new("UIScale", { Name = "Scale", Scale = scaleObj.Scale }, runCard)
+	function ui.pauseLook()
+		pauseB.Text = named(paused and "Go on" or "Pause", "Home", HAZE)
+	end
+	-- Where the floors end, as shares of the whole build (nil: no ticks).
+	function ui.floors(list)
+		keepIdentity()
+		for _, t in ipairs(ticks) do t.o:Destroy() end
+		ticks = {}
+		for _, f in ipairs(list or {}) do
+			if f > 0.01 and f < 0.995 then
+				ticks[#ticks + 1] = { at = f, o = box(runCard, X0 + (X1 - X0) * f, 47, 1.5, 11, rgb(0x5F93B3)) }
+			end
+		end
+	end
+	function ui.toggle() -- the Insert / Right Ctrl key (the window is hidden by itself while a build runs)
+		keepIdentity()
+		if running then return end
+		win.Visible = not win.Visible
+	end
+	function ui.mode(on)
+		keepIdentity()
+		win.Visible = not on
+		runCard.Visible = on
+		if on then
+			rCount.Text, rEta.Text, hud.Text = "", "", ""
+			ui.floors(nil)
+		end
+	end
+	-- done of total, `eta` a text, unit = "blocks" or "parts"; tally = { left, missed, locked } for a build.
+	function ui.progress(title, done, total, eta, unit, tally)
+		local frac = total > 0 and math.clamp(done / total, 0, 1) or 0
+		local x = X0 + (X1 - X0) * math.clamp(frac, 0.02, 0.98)
+		local color = frac >= 1 and C.done or C.trace
+		rTitle.Text, rEta.Text = title, eta or ""
+		tween(rPlane, { Position = UDim2.fromOffset(x - 13, 39) }, 0.3)
+		tween(rSolid, { Size = UDim2.fromOffset(math.max(0, x - X0 - 16), 3) }, 0.3)
+		tween(rCover, { Size = UDim2.fromOffset(x - X0 + 16, 17) }, 0.3)
+		rSolid.BackgroundColor3 = color
+		planeColor(color)
+		for _, t in ipairs(ticks) do
+			t.o.BackgroundColor3 = t.at <= frac and color or rgb(0x5F93B3)
+			t.o.Visible = math.abs(X0 + (X1 - X0) * t.at - x) > 18
+		end
+		local bits = { ("<font color=\"#EEF7FC\"><b>%s</b></font> of %s %s"):format(FIX.commas(done), FIX.commas(tally and total + tally.locked or total),
+			tally and "placed" or unit == "parts" and "painted" or "done") }
+		if tally then
+			bits[#bits + 1] = FIX.commas(tally.left) .. " to go"
+			bits[#bits + 1] = tally.missed > 0 and ("<font color=\"%s\">%d missed</font>"):format(RED, tally.missed) or "0 missed"
+			if tally.locked > 0 then bits[#bits + 1] = tally.locked .. " locked" end
+		end
+		rCount.Text = table.concat(bits, "      ")
+		-- what is being done right now takes the rest of that line
+		local okW, w = pcall(function() return rCount.TextBounds.X / scaleObj.Scale end)
+		local room = math.max(120, 604 - (okW and type(w) == "number" and w or 330))
+		hud.Size, hud.Position = UDim2.fromOffset(room, 19), UDim2.fromOffset(642 - room, 69)
+	end
+
+	---- rows
+	local playerRows, libRows, ownRow = {}, {}, nil
+	local function rowLook(row)
+		row.card.BackgroundColor3 = row.on and C.sheet or C.ink
+		row.card.BackgroundTransparency = row.on and 0 or 1
+	end
+	local function makeRow(parent, title, onClick)
+		local card = new("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = C.ink, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromOffset(LEFT, 54) }, nil)
+		local row = { card = card, on = false }
+		row.picture = box(card, 12, 9, 36, 36, rgb(0x1B5E8C))
+		corner(row.picture, 3)
+		row.title = label(card, title, 58, 7, 142, 15, "semi")
+		row.sub = label(card, "", 58, 28, 200, 12.5, "regular", C.haze)
+		row.number = label(card, "", 190, 7, 66, 15, "semi", C.paper, { TextXAlignment = Enum.TextXAlignment.Right })
+		card.MouseEnter:Connect(function() if not row.on then card.BackgroundColor3, card.BackgroundTransparency = C.ink2, 0 end end)
+		card.MouseLeave:Connect(function() rowLook(row) end)
+		card.MouseButton1Click:Connect(function() keepIdentity() onClick() end)
+		card.Parent = parent
+		return row
+	end
+	local function clear(list)
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+	end
+	local function empty(parent, str)
+		return label(parent, str, 0, 0, LEFT, 13, "regular", C.haze, { Name = "Empty", LayoutOrder = 1000, Size = UDim2.fromOffset(LEFT, 120), TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None })
+	end
+	function ui.highlight()
+		for _, list in ipairs({ playerRows, libRows, { ownRow } }) do
+			for _, row in ipairs(list) do
+				row.on = row.key ~= nil and row.key == selected
+				rowLook(row)
+			end
+		end
+	end
+
+	-- Other players' builds: one row for each player, kept up to date one row at a time (the rules are in FIX.scanBuilds and FIX.rowSync).
+	-- A row changes only when that player's build is on their plot and changes, when it comes back onto the plot, or when a different
+	-- build replaces it. While their plane is spawned the row stays as it was. Rows come and go one by one, so the list never jumps.
+	local emptyNote -- the text that stands in for an empty list
+	local empties = {} -- players whose build has nothing in it: name -> { model, sig } (an empty plot is not counted again and again)
+	-- What a player's row says, and its color.
+	local function rowText(row)
+		if row.loading then return "Loading another build", C.haze end
+		if row == ownRow then return "Your own build", C.haze end
+		local where = row.where == "plot" and "On their plot" or "Flying"
+		local okS, st = pcall(FIX.setState, row.name)
+		if not (okS and st) or st.total == 0 then return where, C.haze end
+		if st.ready then return where .. ". Settings ready", C.done end
+		return ("%s. %d of %d settings read"):format(where, st.done, st.total), C.haze
+	end
+	local function rowSay(row)
+		row.sub.Text, row.sub.TextColor3 = rowText(row)
+		row.number.Text = FIX.commas(row.count)
+	end
+	-- What was read off a player's plane changed, or their plane landed.
+	function ui.setsLook(owner)
+		keepIdentity()
+		for _, row in ipairs(playerRows) do
+			if row.name == owner then rowSay(row) end
+		end
+		if not running and selected ~= nil and type(selected) ~= "table" and FIX.ownerOf(selected) == owner then ui.restudy() end
+	end
+	local function addRow(data, own)
+		local row
+		row = makeRow(listP, own and "My plot" or data.name, function()
+			if not FIX.alive(row.model) then
+				out.Text = row.loading and (row.name .. " is loading another build onto their plot. Try again in a few seconds.")
+					or "That build is not in the game any more."
+				return
+			end
+			FIX.pick(row.model, row.count)
+		end)
+		for k, v in pairs(data) do row[k] = v end
+		row.key = row.model
+		local okP, person = pcall(function() return Players:FindFirstChild(row.name) end)
+		if okP and person and person.UserId then
+			local head = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+				Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48"):format(person.UserId) }, row.picture)
+			corner(head, 3)
+		end
+		return row
+	end
+	-- Looks at everybody once and changes only the rows that need it. Called every couple of seconds while the window is open.
+	function ui.counts()
+		keepIdentity()
+		local ok, scan, loading, here = pcall(FIX.scanBuilds)
+		if not ok then return end
+		local changed, touched, picked = false, false, false -- (a row came or went / a row was changed / the picked one was)
+		-- The build of somebody who is still in the game that cannot be found for one look is not gone yet (the game moves it around
+		-- when a plane is spawned): it gets one more look. Somebody who left the game takes the row with them at once.
+		local function leaves(row, info)
+			if info or not here[row.name] or (row.missed or 0) >= 1 then return true end
+			row.missed = (row.missed or 0) + 1
+			return false
+		end
+		-- true when the row stays
+		local function sync(row, info)
+			local what = FIX.rowSync(row, info, loading[row.name])
+			if what == "gone" and leaves(row, info) then
+				row.card:Destroy()
+				touched = true
+				return false
+			end
+			if what ~= "gone" then
+				row.missed = nil
+				if what then
+					if row.key == selected and what == "new" then selected = row.model end -- (the same player, another build: the pick follows)
+					row.key = row.model
+					rowSay(row)
+					touched = true
+					if row.key == selected and what ~= "tag" then picked = true end
+				end
+			end
+			return true
+		end
+		local i = 1
+		while i <= #playerRows do
+			local row = playerRows[i]
+			if sync(row, scan[row.name]) then
+				i = i + 1
+			else
+				table.remove(playerRows, i)
+				changed = true
+			end
+		end
+		if ownRow and not sync(ownRow, scan[lp.Name]) then ownRow = nil end
+		local have = {}
+		for _, row in ipairs(playerRows) do have[row.name] = true end
+		if ownRow then have[lp.Name] = true end
+		for name, info in pairs(scan) do -- players with a build and no row yet
+			if not have[name] then
+				local e = empties[name]
+				if not (e and e.model == info.model and e.sig == info.sig) then
+					local data = FIX.rowNew(name, info, loading[name])
+					if data then
+						empties[name] = nil
+						local own = name == lp.Name
+						local row = addRow(data, own)
+						if own then
+							ownRow = row
+							row.card.LayoutOrder = 0
+						else
+							playerRows[#playerRows + 1] = row
+							changed = true
+						end
+						rowSay(row)
+						touched = true
+					else
+						empties[name] = { model = info.model, sig = info.sig }
+					end
+				end
+			end
+		end
+		for name in pairs(empties) do
+			if not scan[name] then empties[name] = nil end -- (that player left)
+		end
+		if changed then
+			table.sort(playerRows, function(a, b) return a.name:lower() < b.name:lower() end)
+			for n, row in ipairs(playerRows) do row.card.LayoutOrder = n end
+		end
+		if #playerRows == 0 then
+			if not emptyNote then emptyNote = empty(listP, "No other player has a build\non their plot right now.\nThis list updates by itself.") end
+		elseif emptyNote then
+			emptyNote:Destroy()
+			emptyNote = nil
+		end
+		if counted.players ~= #playerRows then
+			counted.players = #playerRows
+			tabLook()
+		end
+		if touched then ui.highlight() end
+		if picked and not running then ui.restudy() end
+	end
+	-- Starts the list again from nothing (once, when the window opens; after that ui.counts is enough).
+	function ui.refreshPlayers()
+		keepIdentity()
+		clear(listP)
+		playerRows, ownRow, emptyNote = {}, nil, nil
+		for k in pairs(empties) do empties[k] = nil end
+		ui.counts()
+		return playerRows
+	end
+	function ui.rows() return playerRows, ownRow end
+
+	-- What a saved build's row says, and its color.
+	local function libText(s)
+		local job = ui.job
+		if job and job.id == s.id then return ("Stopped at %s of %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0)), C.trace end
+		local colors, sets = FIX.colorCount(s) > 0, FIX.setCount(s) > 0
+		return colors and sets and "Colors and settings saved" or colors and "Colors saved" or sets and "Settings saved" or "Blocks saved", C.haze
+	end
+	-- (settings were added to saved builds, or one was left unfinished: their rows say so, without building the list again)
+	function ui.libLook()
+		keepIdentity()
+		for _, row in ipairs(libRows) do
+			row.title.Text = row.snap.name
+			row.sub.Text, row.sub.TextColor3 = libText(row.snap)
+		end
+	end
+	function ui.refreshLibrary()
+		keepIdentity()
+		clear(listL)
+		libRows = {}
+		local list = FIX.libList()
+		counted.library = #list
+		tabLook()
+		for i, s in ipairs(list) do
+			local row = makeRow(listL, s.name, function() FIX.pick(s) end)
+			row.card.LayoutOrder, row.key, row.snap = i, s, s
+			row.number.Text = FIX.commas(s.count)
+			row.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(165, 165, 170),
+				LightColor = Color3.fromRGB(255, 255, 255), LightDirection = Vector3.new(-1, -2, 0.6) }, row.picture)
+			libRows[i] = row
+		end
+		ui.libLook()
+		-- the pictures are drawn one after another, after the list is up (a big build takes a moment)
+		local drawing = {}
+		ui.libDrawing = drawing
+		task.spawn(function()
+			for _, row in ipairs(libRows) do
+				if ui.libDrawing ~= drawing then return end -- (the list was built again meanwhile)
+				local vf = row.pic
+				if vf.Parent and row.snap.records then
+					local okM, model = pcall(FIX.previewModel, row.snap)
+					if okM and model and vf.Parent and ui.libDrawing == drawing then
+						keepIdentity()
+						local c = Instance.new("Camera")
+						c.FieldOfView = 35
+						c.CFrame = FIX.orbitCamera(FIX.outlineOf(model, 40), c.FieldOfView, 1, YAW, PITCH)
+						c.Parent = vf
+						vf.CurrentCamera = c
+						model.Parent = vf
+					elseif okM and model then
+						model:Destroy()
+					end
+				end
+				task.wait()
+			end
+		end)
+		if #list == 0 then empty(listL, "Nothing saved yet.\nSave a player's build,\nor paste a code below.") end
+		ui.highlight()
+	end
+	function ui.refresh()
+		ui.refreshPlayers()
+		ui.refreshLibrary()
+	end
+
+	---- tabs, the unfinished build, size, dragging
+	local small = false
+	function ui.look() -- one look at everybody's build now
+		task.spawn(function()
+			keepIdentity()
+			pcall(ui.counts)
+		end)
+	end
+	function ui.tab(name)
+		keepIdentity()
+		tab = name
+		pageP.Visible, pageL.Visible = name == "players", name == "library"
+		tabLook()
+		if name == "players" and not small then ui.look() end
+	end
+	press(tabB.players, function() ui.tab("players") end)
+	press(tabB.library, function() ui.tab("library") end)
+	function ui.currentTab() return tab, small end
+
+	-- The note of an unfinished build (nil when there is none): it is picked by itself, with Resume build as the next thing to do.
+	function ui.banner(job)
+		keepIdentity()
+		ui.job = job
+		ui.libLook()
+		local snap = job and FIX.lib[job.id]
+		if snap and (selected == nil or selected == snap) then
+			ui.tab("library")
+			FIX.pick(snap)
+		elseif shown.x ~= nil then
+			ui.show(shown.x)
+		end
+	end
+
+	press(minB, function()
+		small = not small
+		body.Visible = not small
+		minCross.Visible = small
+		win.Size = UDim2.fromOffset(W, small and HEAD or H)
+		if not small and tab == "players" then ui.look() end
+	end)
+	local drag
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			drag = { mouse = UIS:GetMouseLocation(), pos = win.AbsolutePosition - gui.AbsolutePosition } -- (relative to the gui: the top bar offsets it)
+		end
+	end)
+	connect(UIS.InputChanged, function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+		local m = UIS:GetMouseLocation()
+		if drag then
+			local screen_, sc = gui.AbsoluteSize, scaleObj.Scale -- (a scaled window is wider; its position is in plain screen pixels)
+			win.Position = UDim2.fromOffset(math.clamp(drag.pos.X + m.X - drag.mouse.X, 60 - W * sc, screen_.X - 60),
+				math.clamp(drag.pos.Y + m.Y - drag.mouse.Y, 0, screen_.Y - 40))
+		elseif view3.drag then
+			local d = view3.drag
+			view3.yaw = d.yaw - (m.X - d.mouse.X) * 0.011
+			view3.pitch = math.clamp(d.pitch + (m.Y - d.mouse.Y) * 0.009, -1.35, 1.35)
+			aimPicture()
+		end
+	end)
+	connect(UIS.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then drag, view3.drag = nil, nil end
+	end)
+
+	-- Keeps the player list current while the window is open.
+	task.spawn(function()
+		while gui and gui.Parent do
+			task.wait(2)
+			if win.Visible and tab == "players" and not small and not running then
+				keepIdentity()
+				pcall(ui.counts)
+			end
+		end
+	end)
+
+	-- Looks at the picked build again: after a run, when more of its settings are known, when its owner changed it.
+	-- `say`: the message line gets the estimate again.
+	local studies = 0
+	function ui.restudy(say)
+		local x = selected
+		if x == nil or running or (type(x) ~= "table" and FIX.isMine(x)) then return end
+		studies = studies + 1
+		local mine = studies
+		task.spawn(function()
+			task.wait() -- (the row is marked first)
+			keepIdentity()
+			local ok, s, why = pcall(FIX.study, x)
+			if mine ~= studies or selected ~= x or running then return end
+			if ok and s then
+				ui.show(x, s)
+				if say then out.Text = FIX.studyText(x, s) end
+			elseif say then
+				out.Text = tostring(ok and why or s)
+				hint.Text = "This build cannot be read"
+			end
+		end)
+	end
+	function ui.count(n) shown.count = n end
+
+	ui.tab("players")
+	ui.show(nil)
+	out.Text = "Pick a player's build, or one from your library."
+end
+
+-- True when a simulated click at x, y would land on the run card's buttons.
+function FIX.overRunCard(x, y)
+	local card = FIX.ui.runCard
+	if not (card and card.Visible) then return false end
+	local p, s = card.AbsolutePosition, card.AbsoluteSize
+	local inset = GuiService:GetGuiInset().Y
+	return x >= p.X - 12 and x <= p.X + s.X + 12 and y >= p.Y - 12 - inset and y <= p.Y + s.Y + 12 + inset
+end
+
+-- What the script has to say about a picked build: the first line shows under the build, the rest under Details.
+function FIX.studyText(x, s)
+	local lines = {}
+	local left = math.max(0, s.total - s.have - s.locked)
+	local okE, note = pcall(FIX.estimateText, s.blocks, FIX.picksOf(s.snap.records), left)
+	if s.note then
+		lines[1] = s.note
+	elseif left == 0 and s.have > 0 then
+		lines[1] = "This build stands on your plot."
+	else
+		local first, rest = tostring(okE and note or "Ready to build."):match("^(.-%.)%s+(.*)$")
+		lines[1], lines[2] = first or okE and note or "Ready to build.", rest -- (one short line under the build, the rest under Details)
+	end
+	if s.have > 0 and left > 0 then lines[#lines + 1] = ("Already on your plot: %d of %d blocks. Build carries on from there."):format(s.have, s.total) end
+	if s.high > 0 and s.cap then
+		lines[#lines + 1] = ("%d block(s) are above the height limit (%.1f studs over your plot) and will be left out."):format(s.high, s.cap.over)
+	end
+	if (s.snap.unknown or 0) > 0 then lines[#lines + 1] = FIX.gapNote(s.snap):gsub("^ ", "") end
+	local okS, line = pcall(function() return type(x) == "table" and FIX.setsSavedText(x) or type(x) ~= "table" and FIX.setStateText(FIX.ownerOf(x)) or nil end)
+	if okS and line then lines[#lines + 1] = line end
+	return table.concat(lines, "\n")
+end
+
+-- Picks a build (a Model of another player, or a saved build), marks it in the list and puts it on the sheet.
+function FIX.pick(x, count)
+	selected = x
+	FIX.showPlanOff()
+	FIX.ui.highlight()
+	FIX.ui.page("build")
+	FIX.ui.count(count)
+	FIX.ui.show(x)
+	if x == nil then
+		out.Text = "Pick a player's build, or one from your library."
+	elseif type(x) ~= "table" and FIX.isMine(x) then
+		out.Text = "Your own plot. Save it to keep a copy, or copy its code."
+		task.spawn(function()
+			local ok, snap = pcall(FIX.capture, x)
+			if ok and snap and selected == x then
+				keepIdentity()
+				FIX.ui.show(x, { snap = snap, blocks = snap.count, sets = FIX.setCount(snap) })
+			end
+		end)
+	else
+		out.Text = "Looking at your plot."
+		FIX.ui.restudy(true)
+	end
+end
+
+-- Show on plot: the picked build as a see-through model where it is going to stand, for a few seconds (only on your screen).
+FIX.SHOWPLAN = { MAX = 2500, SECONDS = 12 }
+function FIX.showPlanOff()
+	local g = FIX.planModel
+	FIX.planModel = nil
+	if g then pcall(function() g:Destroy() end) end
+	if FIX.ui.plotB then FIX.ui.plotB.Text = "Show on plot" end
+end
+FIX.on.ghost = function()
+	if FIX.planModel then FIX.showPlanOff() return end
+	if running or not FIX.alive(selected) then return end
+	local x = selected
+	task.spawn(function()
+		keepIdentity()
+		local snap, why = x, nil
+		if type(x) ~= "table" then snap, why = FIX.capture(x) end
+		local anchor, text
+		if snap then anchor, text = FIX.io.prepare(snap, myBuild()) end
+		if not (snap and anchor) then
+			out.Text = tostring(why or text)
+			FIX.ui.toast("It cannot be shown on your plot", "warn")
+			return
+		end
+		local model = FIX.previewModel(snap, FIX.SHOWPLAN.MAX)
+		if selected ~= x or running or FIX.planModel then model:Destroy() return end
+		local move = anchor.to * anchor.from:Inverse()
+		for _, p in ipairs(model:GetChildren()) do
+			p.CFrame = move * p.CFrame
+			p.Transparency, p.Material = 0.55, Enum.Material.SmoothPlastic
+		end
+		model.Parent = workspace.CurrentCamera
+		FIX.planModel = model
+		FIX.ui.plotB.Text = "Hide it"
+		task.delay(FIX.SHOWPLAN.SECONDS, function() if FIX.planModel == model then keepIdentity() FIX.showPlanOff() end end)
+	end)
+end
+
+FIX.settingsLoad()
+FIX.buildUI()
+
+local function summary()
+	if not FIX.alive(selected) then out.Text = "Pick a build first: a player on the Players tab, or a saved build on the Library tab." return end
+	if typeof(selected) == "Instance" and FIX.isMine(selected) then
+		out.Text = "That is your own plot. Press Save or Copy code to back it up, or pick another build."
+		return
+	end
+	local mine = myBuild()
+	local anchor, items, unknown, floors, lineUp = prepare(selected, mine)
+	if not anchor then out.Text = items return end
+	lastUnknown = unknown
+	if #items == 0 then out.Text = "No block in that build could be identified. Copy report (under Details) says more." return end
+	local plan = supportPlan(items, anchor, mine)
+	local counts, names, painted, guessed, boxes, loose = {}, {}, 0, 0, 0, 0
+	for _, it in ipairs(items) do
+		if not counts[it.name] then names[#names + 1] = it.name end
+		counts[it.name] = (counts[it.name] or 0) + 1
+		if it.painted then painted = painted + 1 end
+		if it.others then guessed = guessed + 1 end
+		if it.anyRot then boxes = boxes + 1 end
+		if it.loose then loose = loose + 1 end
+	end
+	local parts = {}
+	for _, n in ipairs(names) do parts[#parts + 1] = n .. " x" .. counts[n] end
+	local crowd = crowded(items, mine)
+	local cannot = ""
+	do -- blocks that can never be placed: above the height limit, or off the plot / under the ground (each block counted once)
+		local zone = anchor.zone
+		local cap, top, off, high = FIX.heightCap(zone), zone and plotTop(zone) or 0, 0, 0
+		for _, it in ipairs(zone and items or {}) do
+			if cap and FIX.isHigh(it, cap) then
+				high = high + 1
+			elseif it.bottom < top - 0.3 or not insidePlot(zone, it.center, it.half) then
+				off = off + 1
+			end
+		end
+		if off + high > 0 then
+			local why = {}
+			if off > 0 then why[#why + 1] = off .. " off your plot or underground" end
+			if high > 0 then why[#why + 1] = ("%d above the height limit (%.1f studs over the plot)"):format(high, cap.over) end
+			cannot = ("\n%d of these blocks CANNOT be built here: %s."):format(off + high, table.concat(why, ", "))
+		end
+	end
+	local est = FIX.estimateText(#items, FIX.picksOf(items), #items)
+	out.Text = ("%d blocks, %d floors. Plain boxes %d, unknown %d, lookalike guesses %d, painted %d (placed plain), off-angle %d (placed at the nearest 90 degrees).\n%s%s%s\n%s"):format(
+		#items, floors, boxes, #unknown + (type(selected) == "table" and selected.unknown or 0), guessed, painted, loose, lineUp and (lineUp .. "\n") or "", planText(plan),
+		(crowd > 0 and ("\n" .. crowd .. " spot(s) already hold your own plain blocks and cannot be filled.") or "") .. cannot,
+		(est and (est .. "\n") or "") .. table.concat(parts, ", "))
+end
+
+---------------------------------------------------------------- report
+-- What happened on the last build and how the game stores parts, to paste into the chat.
+local function describe(label, container, lines)
+	lines[#lines + 1] = ("== %s: %s (%s)"):format(label, container.Name, container.ClassName)
+	local order, groups = {}, {}
+	for _, c in ipairs(container:GetChildren()) do
+		local key = c.ClassName .. " " .. c.Name
+		if groups[key] then
+			groups[key].n = groups[key].n + 1
+		else
+			local inner = {}
+			for _, d in ipairs(c:GetChildren()) do
+				local text = d.ClassName .. ":" .. d.Name
+				if d:IsA("ValueBase") then text = text .. "=" .. tostring(d.Value) end
+				if #inner < 12 then inner[#inner + 1] = text end
+			end
+			for k, v in pairs(c:GetAttributes()) do inner[#inner + 1] = "@" .. k .. "=" .. tostring(v) end
+			if c:IsA("Model") then
+				local boxCF, size = c:GetBoundingBox()
+				inner[#inner + 1] = ("size=(%s) pivotToCentre=(%s) primary=%s"):format(tostring(size),
+					tostring(c:GetPivot():ToObjectSpace(boxCF).Position), c.PrimaryPart and c.PrimaryPart.Name or "none")
+			end
+			groups[key] = { n = 1, inner = table.concat(inner, ", ") }
+			order[#order + 1] = key
+		end
+	end
+	for i = 1, math.min(#order, 40) do
+		local g = groups[order[i]]
+		lines[#lines + 1] = ("%s x%d { %s }"):format(order[i], g.n, g.inner)
+	end
+end
+
+-- Where the build menu is right now and what the game's block table covers, so a failed pick can be explained.
+local function menuLines(lines)
+	local container, tiles, box = menuParts()
+	if not container then
+		lines[#lines + 1] = "build menu: NOT FOUND at PlayerGui." .. table.concat(GAME.MENU, ".")
+		return
+	end
+	local count = 0
+	if tiles then
+		for _, d in ipairs(tiles:GetDescendants()) do
+			if d:IsA("GuiButton") and tonumber(d.Name) and d:FindFirstChildWhichIsA("ViewportFrame", true) then
+				count = count + 1
+			end
+		end
+	end
+	lines[#lines + 1] = ("build menu: %s, %s, %d tiles now, search box %s"):format(
+		container:GetFullName(), menuShown(container) and "on screen" or "off screen", count, box and "found" or "MISSING")
+	lines[#lines + 1] = "block in your hand (preview ID): " .. tostring(previewId())
+end
+
+local function copyReport()
+	local lines = { ("== Skyprint %s, place version %d (script written for %d)"):format(FIX.VERSION, game.PlaceVersion, GAME.PLACE_VERSION), "== last build" }
+	lines[#lines + 1] = ("== saved builds: %d in the library, files %s"):format(#FIX.libList(), FIX.canSave() and "available" or "NOT available")
+	local okC, setup = pcall(FIX.checkSetup)
+	lines[#lines + 1] = "== setup check"
+	for _, l in ipairs(okC and setup or { "[FAIL] the check itself failed: " .. tostring(setup) }) do lines[#lines + 1] = l end
+	for i = 1, math.min(#lastReport, 25) do lines[#lines + 1] = lastReport[i] end
+	for i = 1, math.min(#lastUnknown, 15) do lines[#lines + 1] = "unknown block: " .. lastUnknown[i] end
+	for _, n in ipairs(rotationNotes) do lines[#lines + 1] = "rotation: " .. n end
+	lines[#lines + 1] = "== picking"
+	for _, l in ipairs(pickLog) do lines[#lines + 1] = l end
+	local okDefs, errDefs = pcall(function()
+		loadDefs()
+		local c = loadCatalog()
+		local total, missing = 0, {}
+		for name in pairs(c.byName) do
+			total = total + 1
+			if not routes[name] then missing[#missing + 1] = name end
+		end
+		table.sort(missing)
+		lines[#lines + 1] = ("block table: %d block types in the templates, %d have no build menu route: %s"):format(
+			total, #missing, table.concat(missing, " ", 1, math.min(#missing, 80)))
+	end)
+	if not okDefs then lines[#lines + 1] = "block table: " .. tostring(errDefs) end
+	pcall(menuLines, lines)
+	if typeof(selected) == "Instance" and selected.Parent then describe("their build", selected, lines) end
+	local mine = current()
+	if mine then describe("my build", mine, lines) end
+	local previews = workspace.CurrentCamera:FindFirstChild(GAME.PREVIEW)
+	if previews then describe("preview", previews, lines) end
+	local text = table.concat(lines, "\n")
+	print(text)
+	if setclipboard then
+		setclipboard(text)
+		out.Text = "Report copied. Paste it in the chat."
+	else
+		out.Text = "Report printed. Open the F9 console and copy it."
+	end
+end
+
+-- "Check setup": looks at what a build needs and says, line by line, whether it is there. Every line starts with OK, WARN or FAIL.
+-- Returns the lines, the number of FAIL lines and the number of WARN lines. It changes nothing in the game.
+function FIX.checkSetup()
+	local lines, bad, warn = {}, 0, 0
+	local function add(level, text)
+		lines[#lines + 1] = ("[%s] %s"):format(level, text)
+		if level == "FAIL" then bad = bad + 1 elseif level == "WARN" then warn = warn + 1 end
+	end
+	-- (one look that goes wrong is a line of its own, never an error that hides the rest)
+	local function look(label, fn)
+		local ok, err = pcall(fn)
+		if not ok then add("FAIL", ("%s: could not be checked (%s)."):format(label, tostring(err):match("[^\n]*"))) end
+	end
+	look("Files", function()
+		if FIX.canSave() then
+			add("OK", ("Files: saving works (%d saved builds in the library)."):format(#FIX.libList()))
+		else
+			add("FAIL", "Files: your executor cannot read and write files, so nothing is saved and a build cannot be resumed.")
+		end
+	end)
+	look("Mouse and keys", function()
+		if okVim and VIM then
+			add("OK", "Mouse and keys: the executor can press them for the script.")
+		else
+			add("FAIL", "Mouse and keys: VirtualInputManager is missing, so the script cannot place a block.")
+		end
+	end)
+	look("Clipboard", function()
+		if setclipboard or toclipboard then
+			add("OK", "Clipboard: Copy code and Copy report can copy.")
+		else
+			add("WARN", "Clipboard: your executor cannot copy text, so Copy code and Copy report print in the console (F9) instead.")
+		end
+	end)
+	look("Game version", function()
+		if game.PlaceVersion == GAME.PLACE_VERSION then
+			add("OK", ("Game version: %d, the one this script was written for."):format(game.PlaceVersion))
+		else
+			add("WARN", ("Game version: %d, the script was written for %d. The game has been updated; if a build fails, press Copy report under Details."):format(
+				game.PlaceVersion, GAME.PLACE_VERSION))
+		end
+	end)
+	look("Plot", function()
+		local zone = findZone(lp.Name)
+		if zone then
+			add("OK", "Plot: your building plot is found.")
+			local cap = FIX.heightCap(zone)
+			if cap then
+				add("OK", ("Height limit: %g studs over your plot (%s)."):format(cap.over, cap.why or "the game"))
+			else
+				add("WARN", "Height limit: the game did not say how high you may build, so no block is left out for being too high.")
+			end
+		else
+			add("FAIL", "Plot: you have no building plot. Walk to a free plot and claim it first.")
+		end
+	end)
+	look("Build menu", function()
+		local container, tiles, box = menuParts()
+		if not container then
+			add("FAIL", "Build menu: not found where the script looks (PlayerGui." .. table.concat(GAME.MENU, ".") .. "). The game may have moved it; press Copy report under Details.")
+		elseif not (tiles and box) then
+			add("WARN", ("Build menu: found, but its %s is missing, so picking a block can fail."):format(tiles and "search box" or "block list"))
+		else
+			add("OK", "Build menu: found, with its block list and search box.")
+		end
+	end)
+	look("Block table", function()
+		local cat = loadCatalog()
+		local n = 0
+		for _ in pairs(cat and cat.byName or {}) do n = n + 1 end
+		if n > 0 then
+			add("OK", ("Block table: %d block types are known."):format(n))
+		else
+			add("FAIL", "Block table: the game's block list is empty or could not be read; press Copy report under Details.")
+		end
+	end)
+	look("Paint menu", function()
+		if FIX.paintGui() then
+			add("OK", "Paint menu: found.")
+		else
+			add("WARN", "Paint menu: not found, so colors cannot be painted. Building is not affected.")
+		end
+	end)
+	if running then add("WARN", "A build is running right now.") end
+	return lines, bad, warn
+end
+
+---------------------------------------------------------------- building
+-- One block of a scaffold, or the block it is for: at the speed picked, and once more the slow way when that did not place it.
+-- (These used to go the slow way always; on a build with much scaffold that was most of the time.)
+function FIX.placeSupport(it, label, try)
+	try = try or attempt
+	it.sure = true -- (something is going to stand on it, so it is waited for)
+	local status, failure, cleared = try(it, nil, label)
+	if status == "missed" and FIX.wholeOff(failure) then return status, failure end -- (that has nothing to do with the speed)
+	if it.careful or not FIX.pace.watch or not (status == "missed" or (status == "wrong" and cleared)) then
+		it.careful = true
+		return status, failure
+	end
+	it.careful = true
+	return try(it, nil, label)
+end
+-- Scaffold tower, then the seat (or the lowest hanging block) on top of it.
+local function startSupport(plan, report)
+	local tower = plan.tower
+	for i, sc in ipairs(tower) do
+		if cancel then return false end
+		local status, failure = FIX.placeSupport(sc, ("Scaffold %d of %d: %s"):format(i, #tower, sc.name))
+		if status ~= "placed" then
+			report[#report + 1] = ("scaffold block %d of %d (%s) not placed: %s"):format(i, #tower, sc.name, tostring(failure or status))
+			return false
+		end
+		stats.scaffold = stats.scaffold + 1
+		if tower[i + 1] and not plan.path then restack(sc, tower[i + 1]) end -- (a path turns corners: its cells are fixed)
+	end
+	local t = plan.target
+	t.towered = true -- a tower stands under it now, so the faces around its box are worth trying even without an exact plan
+	local status, failure = FIX.placeSupport(t, ("Placing the %s%s"):format(t.name, #tower > 0 and " on the scaffold" or ""))
+	if status == "placed" then
+		t.state = "placed"
+		stats.placed = stats.placed + 1
+		return true
+	end
+	t.tries = t.tries + 1
+	report[#report + 1] = ("%s not placed on its scaffold: %s"):format(t.name, tostring(failure or status))
+	return false
+end
+
+-- A block longer than one cell came out whole cells over on its scaffold, and there was no surface to point at that many cells further on (see
+-- placeExact; `it.gapAt` is the cell that would need one). One more scaffold block goes there: with two under it the block mostly stays where it
+-- belongs, and if not there is now something to point at. True when the block stands.
+function FIX.widen(it, zone, solid, report)
+	local at = it.gapAt
+	it.gapAt = nil
+	local okPath, path = pcall(FIX.pathFor, it, current(), zone, solid, at)
+	if not (okPath and path and #path > 0 and #path <= 2) then return false end
+	for _, sc in ipairs(path) do table.insert(solid, sc) end
+	return startSupport({ tower = path, target = it, path = true }, report)
+end
+
+-- What the script thinks the ground is, against what a ray really hits under the lowest block.
+local function groundCheck(items, zone)
+	local top, low = plotTop(zone), nil
+	for _, it in ipairs(items) do
+		if not low or it.bottom < low.bottom then low = it end
+	end
+	local hit = workspace:Raycast(low.center, Vector3.new(0, -(low.half.Y + 20), 0), rayParams())
+	return ("ground check: CanQuery=%s size=(%s) top=%.2f, lowest %s gap=%.2f, hit %s at Y=%s"):format(
+		tostring(zone.CanQuery), tostring(zone.Size), top, low.name, low.bottom - top,
+		hit and hit.Instance:GetFullName() or "nothing", hit and ("%.2f"):format(hit.Position.Y) or "-")
+end
+
+function FIX.cellOfPlot(zone, p)
+	local g = CFG.GRID
+	local o = Vector3.new(zone.Position.X, plotTop(zone) + g / 2, zone.Position.Z)
+	return math.floor((p.X - o.X) / g + 0.5) .. "," .. math.floor((p.Y - o.Y) / g + 0.5) .. "," .. math.floor((p.Z - o.Z) / g + 0.5)
+end
+FIX.badStart = {} -- cells where a path's first scaffold block could not be placed (keyed "i,j,k"); the next path avoids them
+-- A path of scaffold blocks over the plot's grid. `goals` is a list of cells {i, j, k} (whole numbers); `isFree(i, j, k)` says
+-- whether a block may go in a cell; `canStart(i, j, k)` whether a block there would touch something standing (or the plot).
+-- Searches outward from the goals, nearest first, and returns the cells from the one that touches something to a goal
+-- (the order to build them in), or nil when there is none within `maxLen` cells (or after looking at `limit` cells).
+function FIX.cellPath(goals, isFree, canStart, maxLen, limit)
+	local queue, head, parent, depth, looked = {}, 1, {}, {}, 0
+	local function key(c) return c[1] .. "," .. c[2] .. "," .. c[3] end
+	for _, c in ipairs(goals) do
+		local k = key(c)
+		if parent[k] == nil and isFree(c[1], c[2], c[3]) then
+			parent[k], depth[k] = false, 1
+			queue[#queue + 1] = c
+		end
+	end
+	local steps = { { 0, -1, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, 1, 0 } }
+	while head <= #queue do
+		local c = queue[head]
+		head = head + 1
+		local ck = key(c)
+		if canStart(c[1], c[2], c[3]) then
+			local found, at = {}, c
+			while at do
+				found[#found + 1] = at
+				at = parent[key(at)] or nil
+			end
+			return found
+		end
+		looked = looked + 1
+		if looked > limit then return nil end
+		if depth[ck] < maxLen then
+			for _, st in ipairs(steps) do
+				local n = { c[1] + st[1], c[2] + st[2], c[3] + st[3] }
+				local nk = key(n)
+				if parent[nk] == nil and isFree(n[1], n[2], n[3]) then
+					parent[nk], depth[nk] = c, depth[ck] + 1
+					queue[#queue + 1] = n
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- A tower is a straight column down to the plot, and in a dense build nothing is free that far down. A path is shorter: scaffold
+-- blocks from something that already stands (or the plot) to a free cell next to the piece, around everything the plan fills
+-- (`solid`, every box of the plan and of earlier scaffold) and everything of yours that is physically there. Returns the
+-- scaffold items to place in order (like planTower), or nil. With `goal` (the middle of a cell) the path goes to that cell.
+function FIX.pathFor(it, mine, zone, solid, goal)
+	local g = CFG.GRID
+	local rot = rotOf(zone.CFrame)
+	local kind
+	for _, k in ipairs(scaffoldKinds(rot)) do
+		if math.abs(k.half.X * 2 - g) < 0.05 and math.abs(k.half.Y * 2 - g) < 0.05 and math.abs(k.half.Z * 2 - g) < 0.05 then
+			kind = k
+			break
+		end
+	end
+	if not kind then return nil end
+	local origin = Vector3.new(zone.Position.X, plotTop(zone) + g / 2, zone.Position.Z) -- middle of the cell on the plot's middle
+	local function centre(i, j, k) return origin + Vector3.new(i * g, j * g, k * g) end
+	local function cellAt(p)
+		return math.floor((p.X - origin.X) / g + 0.5), math.floor((p.Y - origin.Y) / g + 0.5), math.floor((p.Z - origin.Z) / g + 0.5)
+	end
+	-- the cells of everything the plan still fills (the block table knows them; worked out once for each block)
+	local taken = {}
+	for _, o in ipairs(solid) do
+		if o.center and o.half and o.target then
+			if not o.fills or o.fillsAt ~= o.target then o.fills, o.fillsAt = FIX.cellsOf(zone, o.name, o.target, o.center, o.half), o.target end
+			for _, key in ipairs(o.fills) do taken[key] = true end
+		end
+	end
+	local own = FIX.cellsOf(zone, it.name, it.target, it.center, it.half)
+	for _, key in ipairs(own) do taken[key] = true end
+
+	local S = FIX.cellMap(mine)
+	local function standing(i, j, k) return S ~= nil and S.cells[FIX.cellKey(i, j, k)] ~= nil end -- is a block of yours in that cell?
+	local cap = FIX.heightCap(zone)
+	local function isFree(i, j, k)
+		if j < 0 or taken[FIX.cellKey(i, j, k)] then return false end
+		local c = centre(i, j, k)
+		if not insidePlot(zone, c, kind.half) then return false end
+		if cap and c.Y + g / 2 > cap.y + FIX.HEIGHT_SLACK then return false end
+		return not standing(i, j, k)
+	end
+	local params = rayParams()
+	local bad = FIX.badStart or {}
+	local function canStart(i, j, k)
+		if bad[i .. "," .. j .. "," .. k] then return false end
+		if j == 0 then return true end
+		-- something is next to it, with a face to click?
+		local c = centre(i, j, k) - Vector3.new(0, 0.1, 0)
+		for _, d in ipairs(DIRS) do
+			if standing(i + d.X, j + d.Y, k + d.Z) and FIX.spotOn(c + d * (g / 2), -d, mine, params) then return true end
+		end
+		return false
+	end
+
+	-- the cells the piece can rest against: next to its first cell for a block with an exact rule, else beside any of its cells
+	local goals = {}
+	local cands = not goal and FIX.plans(it, mine, true, true)
+	if goal then
+		goals[1] = { cellAt(goal) }
+	elseif cands and #cands > 0 then
+		local def = FIX.def(it.name)
+		for _, c in ipairs(cands) do
+			local cell = c.anchor + c.dir * g
+			local usable = true
+			for _, v in ipairs(def and def.voxels or {}) do
+				if (c.anchor + c.rot:VectorToWorldSpace(v * g) - cell).Magnitude < g / 2 then usable = false break end
+			end
+			if usable then
+				local i, j, k = cellAt(cell)
+				goals[#goals + 1] = { i, j, k }
+			end
+		end
+	else
+		for _, key in ipairs(own) do
+			local i, j, k = key % 1024 - 512, math.floor(key / 1024) % 1024 - 512, math.floor(key / 1048576) - 512
+			for _, d in ipairs(DIRS) do goals[#goals + 1] = { i + d.X, j + d.Y, k + d.Z } end
+		end
+	end
+	if #goals == 0 then return nil end
+	local cells = FIX.cellPath(goals, isFree, canStart, CFG.TOWER_MAX, 20000)
+	if not cells then return nil end
+	local tower = {}
+	for n, c in ipairs(cells) do
+		local pos = centre(c[1], c[2], c[3])
+		local centerCF = CFrame.new(pos) * rot
+		tower[n] = {
+			name = kind.name, size = kind.size, half = kind.half, off = kind.off, free = true, scaffold = true,
+			dims = halfExtent(kind.off, kind.size) * 2, anyRot = anyRotation(kind.name),
+			tries = 0, floor = 0, level = 0,
+			center = pos, boxCF = centerCF, bottom = pos.Y - kind.half.Y,
+			target = centerCF * kind.off:Inverse(),
+		}
+	end
+	return tower
+end
+
+-- Nothing left touches the build: put scaffold under an unreachable block (a tower, or a path from what stands, whichever is
+-- shorter), then carry on. False when there is nothing left it can help with.
+local function bridge(items, anchor, report)
+	if not anchor.zone then return false end
+	items.towers = items.towers or 0
+	items.solid = items.solid or table.clone(items) -- everything a new tower must not run into
+	-- (one tower per 6 blocks was not enough: a 1,169 block build used all 195 with 330 blocks still waiting.
+	-- Every block is bridged at most once, plus up to 3 more tries for its path, so this cannot loop.)
+	if items.towers >= math.max(CFG.MAX_TOWERS, #items) then return false end
+	local mine = current()
+	for _, it in ipairs(items) do
+		if not it.state and not it.bridged and (it.nested or #surfaces(mine, it, true) == 0) then
+			it.bridged = true
+			-- blocks with an exact rule get a tower up to the cell they rest against, the rest one under their box
+			local tower = FIX.towerFor(it, mine, anchor.zone, items.solid)
+				or planTower(it, anchor.zone, items.solid, rotOf(anchor.zone.CFrame))
+			local isPath = false
+			local okPath, path = pcall(FIX.pathFor, it, mine, anchor.zone, items.solid)
+			if okPath and path and #path > 0 and (not (tower and #tower > 0) or #path < #tower) then
+				tower, isPath = path, true
+			elseif not okPath then
+				warn("[skyprint] scaffold path: " .. tostring(path))
+			end
+			if tower and #tower > 0 then
+				items.towers = items.towers + 1
+				for _, sc in ipairs(tower) do table.insert(items.solid, sc) end
+				if isPath then report[#report + 1] = ("%s on floor %d: a scaffold path of %d block(s) from what stands"):format(it.name, it.floor, #tower) end
+				local before = stats.scaffold
+				it.gapAt = nil
+				if not startSupport({ tower = tower, target = it, path = isPath }, report) and it.gapAt and not cancel then
+					FIX.widen(it, anchor.zone, items.solid, report)
+				end
+				if isPath and stats.scaffold == before and (it.pathTries or 0) < 3 then
+					-- not even its first block could be placed: remember that cell and look for another way in
+					local first = tower[1].center
+					local c = FIX.cellOfPlot(anchor.zone, first)
+					FIX.badStart[c] = true
+					it.pathTries = (it.pathTries or 0) + 1
+					it.bridged = nil
+				end
+				return true
+			end
+		end
+	end
+	return false
+end
+
+---------------------------------------------------------------- taking the scaffold out again
+-- The scaffold cubes that still stand: cubes of the scaffold kind that are not the right block for any spot of the build.
+-- Needs FIX.items and FIX.itemGrid (made by run()); without them the build's own cubes could not be told apart, so the
+-- second result is false and nothing is listed.
+-- keep(m) (optional) says which cubes to leave alone; quiet leaves out the cubes that could not be taken out earlier in this run
+-- (FIX.stuck). Cubes that stood on the plot before a fresh run started (FIX.theirs) are never listed.
+function FIX.scaffoldLeft(keep, quiet)
+	local list = {}
+	local mine = current()
+	if not (mine and FIX.items and FIX.itemGrid) then return list, false end
+	local kind = CFG.SCAFFOLD[1]
+	for _, m in ipairs(mine:GetChildren()) do
+		if m.Name == kind and not (FIX.theirs and FIX.theirs[m]) and not (quiet and FIX.stuck and FIX.stuck[m])
+			and FIX.safeToErase(m) and not (keep and keep(m)) then
+			list[#list + 1] = m
+		end
+	end
+	return list, true
+end
+
+-- Is the taking-out-while-building switched on? (CFG.TIDY, and the switch in the status box)
+function FIX.tidyOn() return CFG.TIDY and FIX.settings.tidy ~= false end
+
+-- Is a block that is still to be placed (or that missed and may be tried again) close to this scaffold cube? Then the cube may
+-- still be what that block is placed against, and it stays. "Close" = CFG.TIDY_REACH studs between the two boxes.
+function FIX.stillNeeded(m)
+	local grid = FIX.itemGrid
+	if not grid then return true end
+	local cf, size = m:GetBoundingBox()
+	local pos, half, reach = cf.Position, halfExtent(cf, size), CFG.TIDY_REACH
+	return FIX.gridFind(grid, pos, half, reach, function(it)
+		if it.state and it.state ~= "missed" then return false end -- placed, there, skipped, not pickable, above the limit: done
+		local c, h = it.center, it.half
+		local dx = math.max(math.abs(pos.X - c.X) - h.X - half.X, 0)
+		local dy = math.max(math.abs(pos.Y - c.Y) - h.Y - half.Y, 0)
+		local dz = math.max(math.abs(pos.Z - c.Z) - h.Z - half.Z, 0)
+		return dx * dx + dy * dy + dz * dz <= reach * reach
+	end) ~= nil
+end
+
+-- The spots of the build that was built last (the saved copy of the last job, else the saved build that is picked), read the way
+-- a run reads them, so that the cleaning can tell the build's own cubes from scaffold without starting a run. Returns true, or
+-- false and what to tell the person.
+function FIX.loadPlan()
+	local src
+	local job = FIX.pending or FIX.jobRead()
+	if job and FIX.lib[job.id] then src = FIX.lib[job.id] end
+	if not src and type(selected) == "table" then src = selected end
+	if not src then return false, "Pick a saved build on the Library tab first, so the script knows which blocks belong to it." end
+	local anchor, items = prepare(src, myBuild())
+	if not anchor then return false, tostring(items) end
+	activeZone = anchor.zone
+	FIX.items, FIX.itemGrid = items, {}
+	for _, item in ipairs(items) do FIX.gridAdd(FIX.itemGrid, item) end
+	FIX.planName = src.name
+	return true
+end
+
+-- How many of the build's blocks stand on your plot right now, and how many it has.
+function FIX.planStanding()
+	local mine = current()
+	if not (mine and FIX.items) then return 0, 0 end
+	local shot, have = snapshot(mine, true), 0
+	for _, it in ipairs(FIX.items) do
+		if exists(shot, it) then have = have + 1 end
+	end
+	return have, #FIX.items
+end
+
+-- Takes the scaffold cubes out with the Delete tool, the highest first (the view from above is free by then). The tool stays on
+-- between cubes. A cube that cannot be reached waits for a second go once its neighbours are gone. Returns how many went, how
+-- many are still there, and the reason for the last one that could not be taken out.
+-- With `keep` (a function) the cubes it says yes to stay. With `quiet` (used while the build goes on): one pass, a few cubes in a row
+-- that cannot be reached end it, the progress card is left alone, and a cube that could not be taken out is not tried again until
+-- the cleaning at the end.
+function FIX.cleanScaffold(keep, quiet)
+	local list, known = FIX.scaffoldLeft(keep, quiet)
+	if not known then return 0, 0, "no build is loaded" end
+	local total = #list
+	if total == 0 then return 0, 0, nil end
+	table.sort(list, function(a, b)
+		local pa, pb = a:GetPivot().Position, b:GetPivot().Position
+		if math.abs(pa.Y - pb.Y) > 0.5 then return pa.Y > pb.Y end
+		if math.abs(pa.X - pb.X) > 0.5 then return pa.X < pb.X end
+		return pa.Z < pb.Z
+	end)
+	local gone, why, started = 0, nil, os.clock()
+	local okLoop, errLoop = pcall(function()
+		for pass = 1, (quiet and 1 or 2) do
+			local later, streak = {}, 0
+			for _, m in ipairs(list) do
+				if cancel or FIX.eraseBroken or streak >= (quiet and 3 or CFG.CLEAN_UNREACHED)
+					or (quiet and gone >= CFG.TIDY_BATCH) then
+					if m.Parent then later[#later + 1] = m end
+				else
+					waitWhilePaused()
+					if m.Parent and not cancel and FIX.safeToErase(m) and not (keep and keep(m)) then
+						hud.Text = quiet and ("Taking out scaffold that is not needed any more: %d of %d"):format(gone, total)
+							or ("Removing the scaffold: %d of %d  (%d to try again)"):format(gone, total, #later)
+						local ok, e = FIX.erase(m, true)
+						if ok then
+							gone, streak = gone + 1, 0
+						else
+							why = e
+							streak = streak + 1
+							later[#later + 1] = m
+							if quiet and FIX.stuck then FIX.stuck[m] = true end
+						end
+						if not quiet then
+							local mins = (os.clock() - started) / math.max(gone, 1) * (total - gone) / 60
+							FIX.ui.progress("Removing the scaffold", gone, total,
+								gone >= 5 and (mins < 1 and "under a minute left" or ("about %d min left"):format(math.ceil(mins))) or nil)
+						end
+					end
+				end
+			end
+			list = later
+			if cancel or FIX.eraseBroken or #list == 0 then break end
+		end
+	end)
+	-- whatever happened (stop, error, done) the build tool is back on, so a click in the game cannot delete anything
+	pcall(FIX.leaveDelete)
+	if not okLoop then
+		warn("[skyprint] scaffold cleaning error: " .. tostring(errLoop))
+		why = "script error: " .. tostring(errLoop):match("^[^\n]*")
+	end
+	if FIX.eraseBroken and not why then why = FIX.eraseWhy or "the Delete tool did not work as expected" end
+	return gone, #list, why
+end
+
+-- While the build goes on: the scaffold cubes that nothing is placed against any more come out. Called from step(); only picks up
+-- the Delete tool when at least CFG.TIDY_MIN cubes can go. Returns how many went.
+function FIX.tidy(report)
+	if not FIX.tidyOn() or FIX.eraseBroken or not FIX.items then return 0 end
+	local list, known = FIX.scaffoldLeft(FIX.stillNeeded, true)
+	if not known or #list < CFG.TIDY_MIN then return 0 end
+	local gone, left, why = FIX.cleanScaffold(FIX.stillNeeded, true)
+	if gone > 0 then
+		stats.scaffold = math.max(0, stats.scaffold - gone)
+		for _, it in ipairs(FIX.items) do
+			if it.nestedAt then it.nestedAt = it.nestedAt - gone end -- (those stamps count the scaffold too)
+		end
+		FIX.tidied = (FIX.tidied or 0) + gone
+		local line = ("scaffold taken out while building: %d cube(s)"):format(FIX.tidied)
+		if FIX.tidyLine and tostring(report[FIX.tidyLine]):find("^scaffold taken out") then
+			report[FIX.tidyLine] = line
+		else
+			report[#report + 1] = line
+			FIX.tidyLine = #report
+		end
+	end
+	if FIX.eraseBroken then
+		report[#report + 1] = ("scaffold cleaning stopped for this run: %s"):format(tostring(FIX.eraseWhy or why))
+	end
+	return gone
+end
+
+---------------------------------------------------------------- copying colours
+-- Painting is its own step (the Copy colors button): it goes over the blocks that stand on your plot and paints every part whose colour
+-- is not the colour the saved build has. Building never paints.
+-- Measured in the live game (Plane Crazy Arena): the Paint tool is hotbar key 5. Its colour is the Hex box of the colour menu: with the
+-- box focused, the text is set and the focus released with enter, and the preview square follows at once. A click colours ONLY the part
+-- under the pointer (a block with two differently coloured parts takes two clicks, each aimed at its own part), the colour shows about
+-- 0.06 s after the click, and nothing else changes. The brush has two modes, Paint and Material; it has to be in Paint.
+FIX.PAINT = {
+	TRIES = 3, GIVEUP = 4, STUCK = 12, GUARD = 6, CALM = 10, REDO = 4,
+	SWEEPS = 4, -- rounds over the plot: what is still wrong after a round is painted again, up to this many rounds
+	RECOVER = 2, -- STUCK misses in a row switch the Paint tool off and on again; the run ends only when that happens this often without one paint in between
+	SEE = true, SEE_MAX = 10, -- a part that is covered gets the (at most SEE_MAX) blocks in front of it made unclickable for the moment of one click
+}
+FIX.paintGuard = 0 -- (how many more paints are checked for damage to other blocks)
+-- The ways the script reaches into the game (keys, mouse, camera). They hang here so that a test can replace them.
+FIX.io = { aim = aimAt, click = click, tap = tap, params = rayParams, hold = holdCamera, release = releaseCamera, pause = waitWhilePaused, prepare = prepare,
+	spawn = function(fn) task.spawn(fn) end }
+
+-- The pieces of the game's colour menu, or nil when they are not there.
+function FIX.paintGui()
+	local g = lp.PlayerGui:FindFirstChild("BuildGUI2")
+	local menu = g and g:FindFirstChild("ColorMenu")
+	local box = menu and menu:FindFirstChild("Container")
+	local field = box and box:FindFirstChild("Hex")
+	field = field and field:FindFirstChild("Field")
+	local hex = field and field:FindFirstChild("Input")
+	local preview = box and box:FindFirstChild("Preview")
+	if not (hex and hex:IsA("TextBox") and preview) then return nil end
+	return { menu = menu, hex = hex, preview = preview, brush = g:FindFirstChild("BrushMenu") }
+end
+
+-- Switches the Paint tool on or off (off = back to the build tool). True once the toolbar shows it.
+function FIX.paintMode(on)
+	for _ = 1, 3 do
+		if FIX.toolIs("Paint") == on then return true end
+		if cancel then return false end
+		keepIdentity()
+		FIX.io.tap(on and Enum.KeyCode.Five or CFG.BUILD_TOOL_KEY, 0.4)
+		local stop = os.clock() + 1
+		repeat task.wait(0.05) until FIX.toolIs("Paint") == on or os.clock() > stop or cancel
+	end
+	return FIX.toolIs("Paint") == on
+end
+
+-- Back to the build tool whatever else is going on (a stop or a pause does not hold it back), so that a click in the game afterwards
+-- cannot paint anything. True once the toolbar shows the Paint tool is off.
+function FIX.leavePaint()
+	for _ = 1, 3 do
+		if not FIX.toolIs("Paint") then return true end
+		keepIdentity()
+		FIX.io.tap(CFG.BUILD_TOOL_KEY, 0.4)
+		local stop = os.clock() + 1
+		repeat task.wait(0.05) until not FIX.toolIs("Paint") or os.clock() > stop
+	end
+	return not FIX.toolIs("Paint")
+end
+
+-- true when the brush is in its Paint mode, false in another mode (Material), nil when that cannot be told
+function FIX.brushIsPaint()
+	local gui = FIX.paintGui()
+	local box = gui and gui.brush and gui.brush:FindFirstChild("Container")
+	local inner = box and box:FindFirstChild("Inner")
+	local cur = inner and inner:FindFirstChild("CurrentMode")
+	for _, d in ipairs(cur and cur:GetDescendants() or {}) do
+		if d:IsA("TextLabel") and d.Text ~= "" then return d.Text:lower():find("paint", 1, true) ~= nil end
+	end
+	return nil
+end
+
+-- Puts the brush in Paint mode (Z is "previous mode" and Paint is the first one). False when it would not go.
+function FIX.brushPaint()
+	for _ = 1, 3 do
+		if FIX.brushIsPaint() ~= false then return true end
+		FIX.io.tap(Enum.KeyCode.Z, 0.4)
+	end
+	return FIX.brushIsPaint() ~= false
+end
+
+-- The colour the brush has now (a number), or nil.
+function FIX.brushColor()
+	local gui = FIX.paintGui()
+	return gui and FIX.col8(gui.preview.BackgroundColor3) or nil
+end
+
+-- Sets the brush colour (a number, 0xRRGGBB) and waits until the colour menu's preview shows it. Returns true, or false and why.
+function FIX.setBrush(n)
+	local gui = FIX.paintGui()
+	if not gui then return false, "the game's colour menu is not there" end
+	local want = FIX.colHex(n)
+	for _ = 1, 3 do
+		keepIdentity()
+		pcall(function()
+			gui.hex:CaptureFocus()
+			task.wait(0.1)
+			gui.hex.Text = want
+			task.wait(0.05)
+			gui.hex:ReleaseFocus(true)
+		end)
+		local stop = os.clock() + 0.8
+		repeat
+			task.wait(0.05)
+			if FIX.colNear(gui.preview.BackgroundColor3, n, 0.6) then return true end
+		until os.clock() > stop or cancel
+		if cancel then return false, "stopped" end
+	end
+	return false, "the colour box of the Paint tool did not take " .. want
+end
+
+-- What the game itself finds under the pointer: true when that is this part, false when it is something else, nil when that cannot be told.
+function FIX.pointerIsPart(part)
+	local okT, target = pcall(function() return lp:GetMouse().Target end)
+	if not okT or target == nil then return nil end
+	return target == part
+end
+
+-- A camera spot and a point on `part` that a ray from there hits FIRST, with room around the point: rays to four spots `margin` studs
+-- around it (as the camera sees them) must hit the same part too, so a click a pixel off still lands on it. The faces of the part's box
+-- are sampled from above first, then from the sides. `skip` holds the views already tried. Returns the camera, the point and the view's
+-- number, or nil when no spot can reach the part (it is hidden inside the build).
+FIX.PAINT_FACES = { { 2, 1 }, { 1, 1 }, { 1, -1 }, { 3, 1 }, { 3, -1 }, { 2, -1 } } -- (axis 1 = x, 2 = y, 3 = z; side)
+FIX.PAINT_SAMPLES = { { 0, 0 }, { 0.5, 0.5 }, { -0.5, 0.5 }, { 0.5, -0.5 }, { -0.5, -0.5 }, { 0.8, 0 }, { -0.8, 0 }, { 0, 0.8 }, { 0, -0.8 } }
+FIX.PAINT_TILTS = { Vector3.zero, Vector3.new(0, 1, 0), Vector3.new(1, 1, 0), Vector3.new(-1, 1, 0), Vector3.new(0, 1, 1), Vector3.new(0, 1, -1) }
+FIX.PAINT_DISTS = { 9, 6, 13 }
+-- (the second search, for a part that is only partly uncovered: finer spots, seen from closer in, the middle of a face first)
+FIX.PAINT_FINE = {}
+for _, a in ipairs({ 0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9 }) do
+	for _, b in ipairs({ 0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9 }) do FIX.PAINT_FINE[#FIX.PAINT_FINE + 1] = { a, b } end
+end
+table.sort(FIX.PAINT_FINE, function(p, q)
+	local dp, dq = p[1] * p[1] + p[2] * p[2], q[1] * q[1] + q[2] * q[2]
+	if dp ~= dq then return dp < dq end
+	if p[1] ~= q[1] then return p[1] < q[1] end
+	return p[2] < q[2]
+end)
+FIX.PAINT_NEAR = { 5, 9, 14 }
+function FIX.paintView(part, params, skip)
+	local cf, half = part.CFrame, part.Size / 2
+	local axes = { Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }
+	local halves = { half.X, half.Y, half.Z }
+	local nth, casts = 0, 0
+	-- Two searches. First the spots with room all around them (rays to points `margin` studs away must hit the part too, so a click a pixel
+	-- off still lands on it). Then, for a part that is only partly uncovered: finer spots from closer in, with no room asked for (the pointer
+	-- is checked again just before the click, by our own ray and by what the game itself finds under it).
+	local stages = {
+		{ margins = { 0.1, 0.03 }, samples = FIX.PAINT_SAMPLES, dists = FIX.PAINT_DISTS },
+		{ margins = { false }, samples = FIX.PAINT_FINE, dists = FIX.PAINT_NEAR },
+	}
+	for _, stage in ipairs(stages) do
+		for _, margin in ipairs(stage.margins) do
+			for _, face in ipairs(FIX.PAINT_FACES) do
+				local k, sign = face[1], face[2]
+				local n, u, v = axes[k] * sign, axes[k % 3 + 1], axes[(k + 1) % 3 + 1]
+				local hn, hu, hv = halves[k], halves[k % 3 + 1], halves[(k + 1) % 3 + 1]
+				local wn = cf:VectorToWorldSpace(n)
+				for _, s in ipairs(stage.samples) do
+					local point = cf:PointToWorldSpace(n * hn + u * (s[1] * hu) + v * (s[2] * hv))
+					for _, tilt in ipairs(FIX.PAINT_TILTS) do
+						local dir = (wn + tilt * 0.8).Unit
+						for _, dist in ipairs(stage.dists) do
+							local eye = point + dir * dist
+							casts = casts + 1
+							if casts % 1500 == 0 then task.wait() end -- (a part nobody can reach takes thousands of rays: let frames pass)
+							local hit = workspace:Raycast(eye, (point - eye).Unit * (dist + 2), params)
+							if hit and hit.Instance == part and hit.Normal:Dot(-(hit.Position - eye).Unit) > 0.3 then
+								local roomy = true
+								if margin then
+									local look = (hit.Position - eye).Unit
+									local right = look:Cross(Vector3.yAxis)
+									if right.Magnitude < 0.2 then right = look:Cross(Vector3.xAxis) end
+									right = right.Unit
+									local up = right:Cross(look).Unit
+									for _, o in ipairs(FIX.RING) do
+										local q = hit.Position + (right * o[1] + up * o[2]) * margin
+										local seen = workspace:Raycast(eye, (q - eye).Unit * (dist + 3), params)
+										if not (seen and seen.Instance == part) then roomy = false break end
+									end
+								end
+								if roomy and FIX.eyeFree(eye) then
+									nth = nth + 1
+									if not (skip and skip[nth]) then return CFrame.lookAt(eye, hit.Position), hit.Position, nth end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- The colours of the parts near `part` (to see afterwards that nothing else was painted).
+function FIX.paintNear(part)
+	local mine = current()
+	local ok, found = pcall(function()
+		local op = OverlapParams.new()
+		op.FilterType = Enum.RaycastFilterType.Include
+		op.FilterDescendantsInstances = { mine }
+		return workspace:GetPartBoundsInRadius(part.Position, 7, op)
+	end)
+	local snap = {}
+	for _, p in ipairs(ok and found or {}) do
+		if p ~= part then snap[p] = FIX.col8(p.Color) end
+	end
+	return snap
+end
+
+-- One click at a part from one camera spot: the camera and the pointer go there, the pointer must be on this part by our own ray and by what
+-- the game itself finds under it, then one click and a wait (`wait` seconds at most) for the colour. Returns true, or false and why.
+function FIX.paintClick(job, want, look, point, params, wait)
+	local part = job.part
+	local p = FIX.io.aim(look, point)
+	local ray = workspace.CurrentCamera:ViewportPointToRay(p.X, p.Y)
+	local over = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
+	local mineOk = over ~= nil and over.Instance == part
+	local sees = FIX.pointerIsPart(part) -- what the game itself puts under the pointer
+	if mineOk and sees == false then
+		task.wait(0.12) -- (it may only be a frame behind the camera)
+		sees = FIX.pointerIsPart(part)
+	end
+	if not (mineOk and sees ~= false) then
+		return false, mineOk and "the game puts another part under the pointer" or "the pointer was not over that part"
+	end
+	-- never click with anything but the Paint tool in Paint mode (another tool would place or delete a block instead)
+	if not FIX.toolIs("Paint") then return false, "toolOff" end
+	if FIX.brushIsPaint() == false then return false, "modeOff" end
+	local guard = FIX.paintGuard > 0 and FIX.paintNear(part) or nil
+	local _, barred = FIX.io.click(p.X, p.Y, FIX.pace, true)
+	if barred then return false, barred end -- (nothing was clicked)
+	local stop = os.clock() + wait
+	repeat task.wait(FIX.pace.poll) until FIX.col8(part.Color) == want or os.clock() > stop or cancel
+	if FIX.col8(part.Color) ~= want then return false, "the colour did not change after the click" end
+	if guard then
+		FIX.paintGuard = FIX.paintGuard - 1
+		for q, c in pairs(guard) do
+			if q.Parent and not q:IsDescendantOf(job.m) and FIX.col8(q.Color) ~= c then
+				FIX.paintBroken = "painting changed a part of a different block"
+				FIX.trace("  paint: a part of a different block changed colour, painting stopped")
+				break
+			end
+		end
+	end
+	return true
+end
+
+-- A part is passed over by every ray and by the game's pointer only when BOTH its CanQuery and its CanCollide are off (checked in the live game:
+-- with CanQuery off alone a ray still stops at it; CanTouch makes no difference). Both are switched on your screen only (nothing is sent to the
+-- server) and put back afterwards.
+-- Blocks of yours that are unclickable for a moment (part -> what its CanQuery and CanCollide were). They are put back after each try, at the end of
+-- a run and when the window closes. The list lives in getgenv(), so a copy of the script that is loaded later can still put them back.
+env.__PC_BLOCKERS = env.__PC_BLOCKERS or setmetatable({}, { __mode = "k" })
+FIX.queryOff = env.__PC_BLOCKERS
+-- While blocks of yours are click-through (CanCollide off too) the avatar would fall through the one it stands on, so it is held still (anchored,
+-- on your screen) until they are put back. An avatar that is seated rides on its seat and is left alone; one that was anchored already is not touched.
+-- The root part is kept in getgenv(), so a copy of the script that is loaded later can let it go again.
+function FIX.freeze()
+	if env.__PC_FROZEN then return end
+	local char = lp.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (root and hum) or hum.SeatPart then return end
+	local ok, was = pcall(function() return root.Anchored end)
+	if ok and was == false then
+		env.__PC_FROZEN = { root = root, was = was }
+		pcall(function() root.Anchored = true end)
+	end
+end
+function FIX.thaw()
+	local held = env.__PC_FROZEN
+	if held then
+		env.__PC_FROZEN = nil
+		pcall(function() held.root.Anchored = held.was end)
+	end
+end
+function FIX.hideBlockers(list)
+	if #list > 0 then FIX.freeze() end
+	for _, b in ipairs(list) do
+		if FIX.queryOff[b] == nil then
+			local ok, q, c = pcall(function() return b.CanQuery, b.CanCollide end)
+			if ok and type(q) == "boolean" and type(c) == "boolean" then
+				FIX.queryOff[b] = { q = q, c = c }
+				pcall(function() b.CanQuery = false; b.CanCollide = false end)
+			end
+		end
+	end
+end
+function FIX.showBlockers()
+	for b, was in pairs(FIX.queryOff) do
+		pcall(function() b.CanQuery = was.q; b.CanCollide = was.c end)
+		FIX.queryOff[b] = nil
+	end
+	if not next(FIX.ghostOff or {}) then FIX.thaw() end -- (still held while invisible parts that collide are click-through)
+end
+pcall(FIX.showBlockers) -- (anything an earlier copy of the script left unclickable)
+
+-- The invisible parts of your build are made unclickable for a whole colour run (CanQuery and CanCollide off, on your screen only), so that no ray
+-- of ours and no click of the game's pointer stops at one of them. They are put back after the run, when it is stopped and when the window is
+-- closed. The list lives in getgenv(), so a copy of the script that is loaded later can still put them back.
+env.__PC_GHOSTS = env.__PC_GHOSTS or setmetatable({}, { __mode = "k" })
+FIX.ghostOff = env.__PC_GHOSTS
+function FIX.hideGhosts()
+	local mine = current()
+	if not mine then return 0 end
+	local n = 0
+	local okM, blocks = pcall(partsOf, mine)
+	for _, m in ipairs(okM and blocks or {}) do
+		for _, d in ipairs(FIX.partsList(m)) do
+			if FIX.ghostOff[d] == nil and FIX.ghost(d) then
+				local okQ, q, c = pcall(function() return d.CanQuery, d.CanCollide end)
+				if okQ and (q == true or c == true) then -- (one that has both off already is passed over by every ray as it is)
+					if c == true then FIX.freeze() end -- (an invisible part that collides may be what holds the avatar up)
+					FIX.ghostOff[d] = { q = q == true, c = c == true }
+					pcall(function() d.CanQuery = false; d.CanCollide = false end)
+					n = n + 1
+				end
+			end
+		end
+	end
+	return n
+end
+function FIX.showGhosts()
+	for d, was in pairs(FIX.ghostOff) do
+		pcall(function()
+			if type(was) == "table" then d.CanQuery, d.CanCollide = was.q, was.c else d.CanQuery = true end -- (a list made by 2.18 holds `true`)
+		end)
+		FIX.ghostOff[d] = nil
+	end
+	if not next(FIX.queryOff) then FIX.thaw() end
+end
+pcall(FIX.showGhosts) -- (anything an earlier copy of the script left unclickable)
+
+-- Where could the camera be to click a covered part if the blocks of yours in front of it were not in the way? Camera spots (free of your
+-- build) whose line to the part meets nothing but blocks of your build (at most FIX.PAINT.SEE_MAX of them) before it reaches the part. The line
+-- aims a little off the middle of the part (blocks on the game's grid leave hair-thin cracks between them, which only look like a way in when
+-- the line runs exactly along them). Returns a list of { eye, aim, len, blockers }, the spots with the fewest blockers first.
+FIX.SEE_DISTS = { 9, 14, 22, 32 }
+function FIX.throughViews(part)
+	local mine = current()
+	if not mine then return {} end
+	local P = FIX.PAINT
+	local size = part.Size
+	local aim = part.Position + part.CFrame:VectorToWorldSpace(Vector3.new(0.13 * size.X, 0.09 * size.Y, 0.07 * size.Z))
+	local found, n = {}, 0
+	for _, dist in ipairs(FIX.SEE_DISTS) do
+		for _, d in ipairs(FIX.ERASE_DIRS) do
+			local eye = aim + d.Unit * dist
+			if FIX.eyeFree(eye) then
+				local ray = aim - eye
+				local len = ray.Magnitude + 1
+				local pr = FIX.io.params()
+				local passed = {}
+				pcall(function() for _, v in ipairs(pr.FilterDescendantsInstances) do passed[#passed + 1] = v end end)
+				local blockers, reached = {}, false
+				for _ = 1, P.SEE_MAX + 1 do
+					local hit = workspace:Raycast(eye, ray.Unit * len, pr)
+					if not hit then break end
+					local inst = hit.Instance
+					if inst == part then reached = true break end
+					local okMine, isMine = pcall(function() return inst:IsDescendantOf(mine) end)
+					if not (okMine and isMine) then break end
+					blockers[#blockers + 1] = inst
+					passed[#passed + 1] = inst
+					pr.FilterDescendantsInstances = passed
+				end
+				if reached then
+					n = n + 1
+					found[#found + 1] = { eye = eye, aim = aim, len = len, blockers = blockers, n = n }
+				end
+			end
+		end
+	end
+	table.sort(found, function(a, b)
+		if #a.blockers ~= #b.blockers then return #a.blockers < #b.blockers end
+		return a.n < b.n
+	end)
+	return found
+end
+
+-- A part no plain view reaches (other blocks of yours cover it): the blocks in front of it are made unclickable for the moment of one click, so
+-- the click goes through to the part (the best three camera spots are tried). When the game never lets a click through (twice in a row, never
+-- once the other way) the idea is dropped for the rest of the run. Returns true, or false and why ("hidden" when it cannot be done).
+function FIX.paintThrough(job, want, params)
+	if not FIX.PAINT.SEE or FIX.settings.see == false or FIX.seeBroken then return false, "hidden" end
+	local part = job.part
+	local views = FIX.throughViews(part)
+	FIX.seeWhy = FIX.seeWhy or {}
+	if #views == 0 then
+		FIX.seeWhy["no clear line to it"] = (FIX.seeWhy["no clear line to it"] or 0) + 1
+		return false, "hidden"
+	end
+	for i = 1, math.min(#views, FIX.PAINT.TRIES) do
+		local view = views[i]
+		FIX.seeTried = (FIX.seeTried or 0) + 1
+		FIX.hideBlockers(view.blockers)
+		local ok, good, why = pcall(function()
+			local hit = workspace:Raycast(view.eye, (view.aim - view.eye).Unit * view.len, params)
+			if not (hit and hit.Instance == part) then
+				local okN, what = pcall(function() return hit.Instance.Parent.Name end)
+				return false, "a ray still stops at " .. tostring(okN and what or "nothing")
+			end
+			return FIX.paintClick(job, want, CFrame.lookAt(view.eye, hit.Position), hit.Position, params, 2.5)
+		end)
+		FIX.showBlockers()
+		if not ok then error(good, 0) end
+		if cancel or paused then return false, "stopped" end
+		if good then
+			FIX.seeOk, FIX.seeFails = (FIX.seeOk or 0) + 1, 0
+			return true
+		end
+		local w = tostring(why or "?")
+		FIX.seeWhy[w] = (FIX.seeWhy[w] or 0) + 1
+		if why == "toolOff" or why == "modeOff" then return false, why end
+		if why == "the game puts another part under the pointer" then
+			FIX.seeFails = (FIX.seeFails or 0) + 1
+			if FIX.seeFails >= 2 and (FIX.seeOk or 0) == 0 then
+				FIX.seeBroken = true
+				break
+			end
+		end
+	end
+	return false, "hidden"
+end
+
+-- Paints one part: the camera looks at a spot where the first thing under the pointer is this part, one click, then the part must have
+-- the colour (the Paint tool is on and its colour is `want`). Up to three views, one after the other. Returns true, or false and a reason;
+-- "hidden" means that no click can reach the part from anywhere (even through the blocks in front of it).
+function FIX.paintPart(job, want)
+	local part = job.part
+	local params = FIX.io.params()
+	local skip, why = {}, "the colour did not change after the click"
+	for attempt = 1, FIX.PAINT.TRIES do
+		if cancel or paused then return false, "stopped" end
+		if not part.Parent then return false, "gone" end
+		if not job.force and FIX.col8(part.Color) == want then return true end -- (an earlier click arrived late)
+		local look, point, idx = FIX.paintView(part, params, skip)
+		if not look then
+			if attempt == 1 then return FIX.paintThrough(job, want, params) end
+			break
+		end
+		skip[idx] = true
+		local ok, reason = FIX.paintClick(job, want, look, point, params, attempt == 1 and 1.5 or 2.5)
+		if ok then return true end
+		if reason == "toolOff" or reason == "modeOff" then return false, reason end
+		why = reason
+	end
+	return false, why
+end
+
+-- The standing blocks of your build, filed by type and by spot (the same way exists() files them), with the model of each.
+function FIX.paintIndex(mine)
+	local index = {}
+	for _, m in ipairs(mine and partsOf(mine) or {}) do
+		local name = identify(m) or m.Name
+		local g = index[name]
+		if not g then
+			g = { cf = {}, center = {} }
+			index[name] = g
+		end
+		local boxCF = m:GetBoundingBox()
+		local ent = { m = m, cf = m:GetPivot(), center = boxCF.Position }
+		filePut(g.cf, ent.cf.Position, ent)
+		filePut(g.center, ent.center, ent)
+	end
+	return index
+end
+
+-- The standing block that is this item (the same rule as exists(): its spot and turn, or for blocks that look the same turned any way,
+-- its box), the closest one that has not been given to another item. Returns its entry, or nil.
+function FIX.paintFind(index, it, used)
+	local g = index[it.name]
+	if not g then return nil end
+	local tol = it.loose and CFG.APPROX_RADIUS or CFG.POS_TOL
+	local reach = math.max(1, math.ceil(tol / FILE_CELL))
+	local target, best, bestD = it.target, nil, math.huge
+	local at = target.Position
+	fileFind(g.cf, at, reach, function(p)
+		if not used[p.m] and sameRot(p.cf, target) then
+			local d = (p.cf.Position - at).Magnitude
+			if d < tol and d < bestD then best, bestD = p, d end
+		end
+		return false
+	end)
+	if best then return best end
+	if it.anyRot then
+		local centre = it.center
+		fileFind(g.center, centre, reach, function(p)
+			if not used[p.m] and not sameRot(p.cf, target) and rotOk(it, p.cf) then
+				local d = (p.center - centre).Magnitude
+				if d < tol and d < bestD then best, bestD = p, d end
+			end
+			return false
+		end)
+	end
+	return best
+end
+
+-- Which parts of your build have to be painted. `items` are the blocks of the saved build as prepare() made them (with their spots on
+-- your plot and, for painted ones, the colour of each part). Returns the list of parts to paint (each { m = block, part, idx = part number,
+-- want = colour, name, at }) and the counts: items = blocks that have colours, right = blocks that already have them, absent = not on your
+-- plot, odd = a block with another number of parts than the saved one (cannot be compared).
+function FIX.paintJobs(items, mine, force)
+	local index, used = FIX.paintIndex(mine), {}
+	local jobs, tally = {}, { items = 0, right = 0, absent = 0, odd = 0 }
+	for _, it in ipairs(items) do
+		if it.cols then
+			tally.items = tally.items + 1
+			local ent = FIX.paintFind(index, it, used)
+			if not ent then
+				tally.absent = tally.absent + 1
+			else
+				used[ent.m] = true
+				local parts = FIX.partsList(ent.m)
+				if #parts ~= #it.cols then
+					-- (the colours are of the visible parts: the invisible hitboxes the game adds are not counted. A save made from an older model
+					-- of the block has its other invisible parts, but not the hitboxes added since: then the hitboxes alone are left out)
+					local seen = FIX.visibleParts(ent.m)
+					if #seen == #it.cols then
+						parts = seen
+					else
+						local bare = FIX.withoutBoxes(ent.m)
+						if #bare == #it.cols then parts = bare end
+					end
+				end
+				if #parts ~= #it.cols then
+					tally.odd = tally.odd + 1
+				else
+					local wrong = false
+					for i, p in ipairs(parts) do
+						-- (a part the mouse goes through, like the inside of a jet engine, cannot be painted by anybody: it is never asked for)
+						local solid = not (p.CanQuery == false and p.CanCollide == false)
+						if solid and not FIX.ghost(p) and (force or FIX.col8(p.Color) ~= it.cols[i]) then
+							jobs[#jobs + 1] = { m = ent.m, part = p, idx = i, want = it.cols[i], name = it.name, at = p.Position, force = force or nil }
+							wrong = true
+						end
+					end
+					if not wrong then tally.right = tally.right + 1 end
+				end
+			end
+		end
+	end
+	return jobs, tally
+end
+
+-- The order of a list of parts: columns 12 studs wide along x, each walked the other way from the one before, so the camera travels little.
+function FIX.paintOrder(list)
+	table.sort(list, function(a, b)
+		local ca, cb = math.floor(a.at.X / 12), math.floor(b.at.X / 12)
+		if ca ~= cb then return ca < cb end
+		if a.at.Z ~= b.at.Z then
+			if ca % 2 == 0 then return a.at.Z < b.at.Z end
+			return a.at.Z > b.at.Z
+		end
+		return a.at.Y < b.at.Y
+	end)
+end
+
+-- The parts to paint, grouped by colour (the brush is set once per colour), the colour with most parts first.
+function FIX.paintGroups(jobs)
+	local by, groups = {}, {}
+	for _, j in ipairs(jobs) do
+		local g = by[j.want]
+		if not g then
+			g = { color = j.want, list = {} }
+			by[j.want] = g
+			groups[#groups + 1] = g
+		end
+		g.list[#g.list + 1] = j
+	end
+	table.sort(groups, function(a, b)
+		if #a.list ~= #b.list then return #a.list > #b.list end
+		return a.color < b.color
+	end)
+	for _, g in ipairs(groups) do FIX.paintOrder(g.list) end
+	return groups
+end
+
+-- The live build of a player that is still here (by the name a saved build has as its source), or nil.
+function FIX.sourceBuild(name)
+	name = tostring(name):gsub(" Aircraft$", "")
+	if name == lp.Name then return nil end
+	local ok, model = pcall(FIX.plotOf, name)
+	return ok and model or nil
+end
+
+-- The saved build whose colours are copied: the selected build (a player's live build is read now and kept in the library, which also
+-- adds the colours to an earlier copy of the same blocks), or else the build of the last run. Returns it, or nil and a reason.
+function FIX.paintSource()
+	local src = selected
+	if src == nil then
+		local job = FIX.pending or FIX.jobRead()
+		src = job and FIX.lib[job.id]
+		if not src then
+			return nil, "Pick the build whose colors you want first."
+		end
+	end
+	if typeof(src) == "Instance" then
+		if not FIX.alive(src) then return nil, "That build is not in the game any more." end
+		if FIX.isMine(src) then return nil, "That is your own plot. Pick the build whose colors you want to copy." end
+		local read, why = FIX.capture(src)
+		if not read then return nil, why end
+		src = FIX.libSave(read) -- (kept in the library; the same blocks saved before get the colors added)
+		pcall(FIX.ui.refreshLibrary)
+	end
+	if FIX.colorCount(src) == 0 then
+		-- a build saved before colors were kept: the player may still be here with the very same blocks
+		local live = src.source and FIX.sourceBuild(src.source)
+		local read = live and FIX.capture(live)
+		if read then
+			local _, id = FIX.encode(read)
+			if id == src.id and FIX.colorCount(read) > 0 then
+				src = FIX.libSave(read)
+				pcall(FIX.ui.refreshLibrary)
+			elseif FIX.colorCount(read) > 0 then
+				return nil, ("%s has built something else since \"%s\" was saved, so their colors do not line up with it any more. Pick their build under Players to copy what they have now."):format(src.source, src.name)
+			end
+		end
+		if FIX.colorCount(src) == 0 then
+			return nil, ("\"%s\" has no colors saved (it was saved before colors were kept, or its blocks are not painted). If %s is still in the game, pick them under Players and paint again."):format(
+				src.name, (src.source and src.source ~= "") and src.source or "the player")
+		end
+	end
+	return src
+end
+
+local function run()
+	if not FIX.alive(selected) then out.Text = "Pick a build first." return end
+	if typeof(selected) == "Instance" and FIX.isMine(selected) then
+		out.Text = "That is your own plot, so there is nothing to copy onto it. Press Save or Copy code to back it up, then pick another build."
+		return
+	end
+	if not VIM or not pcall(function() VIM:SendMouseMoveEvent(0, 0, game) end) then
+		out.Text = "Your executor cannot use VirtualInputManager."
+		return
+	end
+	mark(nil)
+	stats = { placed = 0, scaffold = 0, fixed = 0 }
+	FIX.typeFails, FIX.typeOk, FIX.deferred = {}, {}, 0
+	FIX.badStart = {}
+	cancel, skip = false, false
+	mineRef = myBuild() -- may still be nil: it appears when the first block is placed
+	-- A live build is read once into a saved build first (and kept in the library). The run then works from that copy, so it
+	-- does not matter if the player leaves, and a crashed run can be resumed from the file.
+	local src, saveNote = selected, nil
+	if typeof(src) == "Instance" and not FIX.only then
+		local snap = FIX.capture(src)
+		if snap then
+			local entry, _, err = FIX.libSave(snap)
+			src = entry
+			saveNote = err and ("Could not write the library file (" .. err .. "), so this build cannot be resumed after a crash.") or nil
+		end
+	end
+	local anchor, items, unknown, floors, lineUp = prepare(src, mineRef)
+	if not anchor then out.Text = items return end
+	lastUnknown = unknown
+	if #items == 0 then out.Text = "No block in that build could be identified. Copy report (under Details) says more." return end
+	local capturedUnknown = type(src) == "table" and src.unknown or 0
+	local title = type(src) == "table" and src.name or src.Name
+
+	local plan = supportPlan(items, anchor, mineRef)
+	activeZone = anchor.zone
+	local premarked = true
+	do -- blocks that already stand on your plot (a resumed build) count as done from the start
+		local shot = snapshot(mineRef, true)
+		local limit = os.clock() + 2.5 -- (the build loop finds any that this leaves out, one by one)
+		for i, it in ipairs(items) do
+			-- (a block that stands is proof that its type can be placed: the give-up rule for a type leaves it alone)
+			if not it.state and exists(shot, it) then it.state = "there" FIX.typeOk[it.name] = true end
+			if i % 50 == 0 then
+				if os.clock() > limit then premarked = false break end
+				task.wait()
+			end
+		end
+	end
+	-- Other blocks on your plot? Resuming a build is fine (its own blocks are "there"); anything else asks first.
+	if not (FIX.pending and type(src) == "table" and FIX.pending.id == src.id) then
+		local warning = FIX.plotWarning(type(src) == "table" and src.id or tostring(src), items, premarked)
+		if warning then
+			out.Text = warning
+			FIX.ui.toast("Plot is not empty", "warn")
+			return
+		end
+	end
+
+	local tooHigh, heightCap = FIX.markHigh(items, anchor.zone)
+	local total = #items - tooHigh -- what can be built: the progress and the time left count only these
+	local report = { ("unknown blocks left out: %d"):format(#unknown + capturedUnknown), planText(plan) }
+	if saveNote then report[#report + 1] = saveNote end
+	if lineUp then report[#report + 1] = lineUp end
+	if FIX.snapped and FIX.snapped.n > 0 then
+		local list = {}
+		for name, n in pairs(FIX.snapped.names) do list[#list + 1] = ("%s x%d"):format(name, n) end
+		table.sort(list)
+		report[#report + 1] = ("%d block(s) (%s) sit half a cell off the game's grid in this build, so no click can put them exactly there. They are placed %.1f studs over, the nearest spot the game allows."):format(
+			FIX.snapped.n, table.concat(list, ", "), FIX.snapped.move)
+	end
+	if tooHigh > 0 then
+		report[#report + 1] = ("%d block(s) are above the height limit (%.1f studs over the plot, from %s) and are left out."):format(
+			tooHigh, heightCap.over, heightCap.why)
+	elseif heightCap then
+		report[#report + 1] = ("Height limit: %.1f studs over the plot (from %s). No block is above it."):format(heightCap.over, heightCap.why)
+	end
+	local crowd = crowded(items, mineRef)
+	if crowd > 0 then
+		report[#report + 1] = ("%d spot(s) already hold your own plain blocks, so they cannot be filled."):format(crowd)
+	end
+	FIX.showPlanOff()
+	FIX.ui.mode(true)
+	FIX.ui.floors(FIX.floorShares(items))
+	running, paused = true, false
+	pcall(FIX.guardStart)
+	FIX.ui.pauseLook()
+	skipB.Visible, stopB.Visible, pauseB.Visible = true, true, true
+	rotationNotes = {}
+	-- every spot of the build in a grid, so a part that landed in the wrong spot can be asked "are you right for any spot?"
+	FIX.items, FIX.itemGrid = items, {}
+	for _, item in ipairs(items) do FIX.gridAdd(FIX.itemGrid, item) end
+	FIX.repairs, FIX.audited, FIX.finalAudits, FIX.wrong, FIX.eraseBroken, FIX.eraseFails = {}, 0, 0, nil, nil, 0
+	FIX.planName = title
+	FIX.lastResorts, FIX.lastResortAt = 0, -1
+	FIX.cleans, FIX.eraseBroken, FIX.eraseFails = 0, nil, 0
+	FIX.tidied, FIX.tidyLine, FIX.theirs, FIX.openMiss = 0, nil, nil, nil
+	FIX.tidyEvery = math.max(CFG.TIDY_EVERY, math.floor(#items / 100))
+	FIX.tidyAt = FIX.tidyEvery
+	FIX.stuck = setmetatable({}, { __mode = "k" })
+	-- Cubes of the scaffold kind that stand on your plot before a fresh run starts are yours, not scaffold: they are never taken out.
+	-- (A resumed build and the "Remove scaffold" button see what stands as the scaffold of the earlier run.)
+	if not FIX.cleanFirst and not (FIX.pending and type(src) == "table" and FIX.pending.id == src.id) then
+		local theirs = {}
+		for _, m in ipairs((FIX.scaffoldLeft())) do theirs[m] = true end
+		if next(theirs) then FIX.theirs = theirs end
+	end
+	FIX.typeWrong, FIX.typeLenient, FIX.notes = {}, {}, {}
+	FIX.trips, FIX.falls, FIX.wary, FIX.lastSpot = {}, {}, 0, nil
+	FIX.speedStart(total)
+	lastPickWhy, everPicked, pickLog = nil, false, {}
+	pickDeadline = math.huge
+	local swept, noPick, reason = false, 0, "Finished"
+	local misses, errors, lastIt, retries = 0, 0, nil, 0
+
+	-- Progress: the bar on the card, and the job file a resume reads (written at most every couple of seconds).
+	local job = type(src) == "table" and src.id and not FIX.only and {
+		id = src.id, name = src.name, total = total, done = 0, scaffold = 0, status = "running",
+		started = os.time(), updated = os.time(),
+	} or nil
+	FIX.pausedTotal = 0
+	local startClock, startDone, lastWrite, lastDone, lastTick = os.clock(), nil, -10, -1, -1
+	local function tick(force)
+		if not force and os.clock() - lastTick < 0.15 then return end -- (often enough for the eye; it goes through every block of the build)
+		lastTick = os.clock()
+		-- built = standing; to go = still to be placed (open or missed); missed = those that were tried and missed so far;
+		-- locked = could not be picked (gamepass / event tiles), which no run can place and the bar does not count
+		local done, open, locked, left = 0, 0, 0, 0
+		for _, it in ipairs(items) do
+			local state = it.state
+			if state == "placed" or state == "there" then
+				done = done + 1
+			elseif state == "nopick" then
+				locked = locked + 1
+			elseif not state or state == "missed" then
+				left = left + 1
+				if it.failed then open = open + 1 end
+			end
+		end
+		FIX.openMiss = open
+		FIX.tally = { built = done, left = left, missed = open, locked = locked }
+		startDone = startDone or done
+		local eta, made = nil, done - startDone
+		if made >= 3 and os.clock() - startClock > 20 then
+			eta = FIX.etaText(os.clock() - startClock - (FIX.pausedTotal or 0), made, math.max(total - locked - done, 0))
+		end
+		FIX.ui.progress("Building " .. title, done, total - locked, eta, nil, FIX.tally)
+		if job and (force or (done ~= lastDone and os.clock() - lastWrite > 2)) then
+			job.done, job.scaffold, job.updated = done, stats.scaffold, os.time()
+			FIX.jobWrite(job)
+			lastWrite, lastDone = os.clock(), done
+		end
+		return done
+	end
+	tick(true)
+
+	-- Writes down how one block went. Returns a reason string when the run should end.
+	local function book(it, status, failure, cleared)
+		for _, note in ipairs(FIX.notes or {}) do report[#report + 1] = note end
+		FIX.notes = {}
+		if status == "placed" then
+			it.state = "placed"
+			it.careful = nil
+			FIX.wary = math.max(0, (FIX.wary or 0) - 1)
+			FIX.typeOk[it.name] = true
+			stats.placed = stats.placed + 1
+			FIX.speedGood()
+		elseif status == "wrong" then
+			-- It landed in the wrong spot and was taken out again (see tryBlock). This block now waits to be placed
+			-- once more, slowly, and everything else carries on at the normal speed. Three wrong tries in a row, or
+			-- a wrong block that will not come out, count as a miss.
+			it.wrongs = (it.wrongs or 0) + 1
+			it.otherFail = true
+			it.careful = true
+			stats.fixed = stats.fixed + 1
+			FIX.speedBad()
+			report[#report + 1] = ("wrong spot: %s on floor %d %s"):format(it.name, it.floor, tostring(failure))
+			warn("[skyprint] " .. report[#report])
+			if not cleared or it.wrongs >= 3 then
+				misses = misses + 1
+				it.tries = it.tries + 1
+				it.attempts = (it.attempts or 0) + 1
+				it.failed = true
+				it.failContacts = FIX.touches(it)
+				if it.attempts >= CFG.MAX_ATTEMPTS then it.state = "missed" end
+			end
+		elseif (status == "missed" and (FIX.noSurface(failure) or (FIX.wholeOff(failure) and (it.deferrals or 0) < CFG.DEFER_LIMIT)))
+			or status == "unattached" then
+			-- Nothing stands next to this block yet, so there was nothing to place it against (or the preview came out whole
+			-- cells from the spot, which means the same). That is not a miss and not a speed problem: it waits (tries) until a
+			-- block lands near it, or a scaffold tower is built for it (bridge).
+			it.tries = it.tries + 1
+			it.nested = true
+			it.nestedAt = stats.placed + stats.scaffold -- (nextBlock leaves it alone until one more block has been placed)
+			if FIX.wholeOff(failure) then
+				it.deferrals = (it.deferrals or 0) + 1
+				it.overNear = FIX.around(it) -- (with the same blocks around it the answer stays the same)
+			end
+			FIX.deferred = (FIX.deferred or 0) + 1
+		elseif status == "missed" or status == "unattached" then
+			if failure == FIX.REFUSED then it.refused = (it.refused or 0) + 1 else it.otherFail = true end
+			misses = misses + 1
+			it.tries = it.tries + 1
+			it.attempts = (it.attempts or 0) + 1
+			it.failed = true
+			if it.snaps and it.attempts % 2 == 0 then FIX.snapNext(it) end
+			-- retried only when a new block touches it (see nextBlock), once more in every retry sweep, and once
+			-- more, slowly, before the next floor goes on top of it (see FIX.repair)
+			it.failContacts = FIX.touches(it)
+			if it.attempts >= CFG.MAX_ATTEMPTS then it.state = "missed" end
+			if status == "missed" and not FIX.notSpeed(failure, it) then
+				FIX.speedBad()
+				if type(FIX.speed.mode) == "number" then it.careful = true end -- (a fixed speed stays put; this block alone goes slowly)
+			end
+			report[#report + 1] = ("missed %s on floor %d: %s [camera: %s]"):format(it.name, it.floor, tostring(failure), tostring(FIX.lastView))
+			warn("[skyprint] " .. report[#report])
+			if not FIX.notSpeed(failure, it) then -- (a block with nothing to hang from says nothing about its type)
+				FIX.typeFails[it.name] = (FIX.typeFails[it.name] or 0) + 1
+			end
+			if not FIX.typeOk[it.name] and (FIX.typeFails[it.name] or 0) >= CFG.GIVE_UP_TYPE then
+				local n = 0
+				it.state = "skipped"
+				for _, other in ipairs(items) do
+					if other.name == it.name and (not other.state or other.state == "missed") then
+						other.state = "skipped"
+						n = n + 1
+					end
+				end
+				report[#report + 1] = ("gave up on %s: %d misses and none ever placed, so %d more were skipped"):format(
+					it.name, FIX.typeFails[it.name], n)
+			end
+		elseif status == "skipped" or status == "nopick" then
+			for _, other in ipairs(items) do
+				if not other.state and other.name == it.name then other.state = status end
+			end
+			skip = false
+			if status == "nopick" then
+				-- a locked (event / purchase) tile says nothing about whether picking works at all
+				if not tostring(failure):find("locked", 1, true) then noPick = noPick + 1 end
+				report[#report + 1] = ("could not pick %s: %s"):format(it.name, tostring(failure))
+				warn("[skyprint] " .. report[#report])
+				if not everPicked and noPick >= CFG.NOPICK_LIMIT then
+					return "Stopped, no block could be picked (" .. tostring(failure) .. ")"
+				end
+			end
+		elseif status == "cancel" then
+			report[#report + 1] = "stopped while placing " .. it.name
+		end
+	end
+
+	-- A block the run had already gone on from did not arrive, or arrived in the wrong spot. It was counted as placed, so that is taken back
+	-- and it is written down like any other miss; the next few blocks are waited for again.
+	local function fallen()
+		FIX.land(0, true) -- (nothing else may be on its way while a block is taken out)
+		local f = table.remove(FIX.falls, 1)
+		FIX.wary = 8
+		f.it.state = nil
+		stats.placed = stats.placed - 1
+		if f.why == FIX.WRONG then
+			FIX.wrong = f.wrong
+			return book(f.it, FIX.takeOut())
+		end
+		return book(f.it, "missed", f.why)
+	end
+
+	-- One round of the main loop. Returns a reason string when the run should end, nil to carry on.
+	local function step()
+		if #FIX.falls > 0 then return fallen() end
+		if paused and not FIX.land() then return fallen() end
+		waitWhilePaused()
+		if cancel then return "Stopped" end
+		tick()
+		if stats.placed + stats.scaffold > 0 and not current() then return "Your build went away" end
+		if anchor.zone and zoneOf(lp.Name) ~= anchor.zone then return "You no longer own the plot" end
+
+		-- scaffold that nothing is placed against any more comes out while the build goes on (fewer cubes than TIDY_MIN are left for the end)
+		if FIX.tidyOn() and stats.scaffold >= CFG.TIDY_MIN and stats.placed >= (FIX.tidyAt or 0) then
+			if not FIX.land() then return fallen() end
+			FIX.tidyAt = stats.placed + (FIX.tidyEvery or CFG.TIDY_EVERY)
+			local gone = FIX.tidy(report)
+			if cancel then return "Stopped" end
+			if gone > 0 then return nil end
+		end
+
+		lastIt = nil
+		local held = ghost()
+		local heldName = held and previewName(held)
+		local it, hits = nextBlock(items, current(), heldName)
+		local trip = FIX.trips[#FIX.trips]
+		if trip and not (it and it.name == heldName and it.floor == trip.it.floor and FIX.turnedFor(it, hits, held) and FIX.aimAhead(it)) then
+			-- The last block is still on its way, and what comes next is not simply another one of the same: wait for it and look again
+			-- (the best next one may hang from it). MEASURED: another kind must not be picked meanwhile. The game looks which block it places a
+			-- moment after the click, and a size key pressed 0.02 s after it had the other size placed.
+			if not FIX.land() then return fallen() end
+			it, hits = nextBlock(items, current(), heldName)
+		end
+		if not it then
+			-- nothing has an exact face any more: blocks whose exact rule found no flat face to click get the old search
+			it, hits = nextBlock(items, current(), heldName, true)
+		end
+		-- Never build the next floor on top of a hole: a floor that still has blocks that missed is gone over again first
+		-- (slowly, from fresh faces), and before going up a floor everything below it is checked to still be standing.
+		local low = FIX.lowestFailed(items)
+		if low and (not it or it.floor > low) and FIX.repair(items, low, report) then return nil end
+		if it and it.floor > FIX.audited then
+			FIX.audited = it.floor
+			local back = FIX.audit(items, it.floor - 1)
+			if back > 0 then
+				report[#report + 1] = ("%d block(s) below floor %d were not standing any more and are placed again first"):format(back, it.floor)
+				return nil
+			end
+		end
+		lastIt = it
+		if it then
+			local status, failure, cleared = attempt(it, hits, ("Floor %d of %d, %s, %s"):format(it.floor, floors, it.name, FIX.speedText()))
+			if status == "again" then return fallen() end -- (the block before this one: this one was not clicked)
+			return book(it, status, failure, cleared)
+		elseif swept ~= stats.placed then
+			-- another pass whenever the last one placed something: missed blocks may have better neighbours now
+			swept = stats.placed
+			for _, other in ipairs(items) do other.tries, other.bare, other.bareRelaxed = 0, nil, nil end
+		elseif not bridge(items, anchor, report) then
+			-- Nothing else can be done. Go back over every block that missed, starting from a different face.
+			local again = 0
+			if retries < CFG.RETRY_SWEEPS then
+				for _, other in ipairs(items) do
+					if other.failed and (not other.state or other.state == "missed")
+						and (other.attempts or 0) < CFG.MAX_ATTEMPTS then
+						other.state, other.tries, other.failContacts, other.bridged = nil, 0, nil, nil
+						again = again + 1
+					end
+				end
+			end
+			if again == 0 and CFG.AUTO_CLEAN and (FIX.cleans or 0) == 0 then
+				-- Everything else is done: the scaffold comes out now. It also frees the room around the blocks that no camera spot
+				-- could see, so the missed blocks get another go below.
+				FIX.cleans = 1
+				local gone, left, why = FIX.cleanScaffold()
+				if cancel then return "Stopped" end
+				stats.scaffold = math.max(0, stats.scaffold - gone)
+				if gone + left > 0 then
+					report[#report + 1] = ("scaffold: %d cube(s) taken out%s"):format(gone,
+						left > 0 and (", %d could not be reached (%s)"):format(left, tostring(why)) or "")
+				end
+				if gone > 0 then FIX.lastResortAt = -1 end -- there is room again
+			end
+			if again == 0 and (FIX.lastResorts or 0) < CFG.LAST_RESORTS and stats.placed > (FIX.lastResortAt or -1) then
+				-- A block that ended up missed was never given a scaffold (bridge only looks at open blocks), so put each one back
+				-- once more as "nothing to attach to": bridge builds a tower or a short path for it, and it is tried again, slowly.
+				-- (A second round only when the first one placed something.)
+				local back = 0
+				for _, other in ipairs(items) do
+					if other.state == "missed" and not other.free and not FIX.refusedOnly(other) then
+						other.state, other.tries, other.attempts, other.failContacts = nil, 0, 0, nil
+						other.bridged, other.pathTries, other.deferrals = nil, nil, 0
+						other.nested, other.nestedAt, other.careful = true, stats.placed + stats.scaffold, true
+						back = back + 1
+					end
+				end
+				if back > 0 then
+					FIX.lastResorts = (FIX.lastResorts or 0) + 1
+					FIX.lastResortAt = stats.placed
+					report[#report + 1] = ("last resort %d of %d: %d missed block(s) put back with fresh support, for one more go"):format(
+						FIX.lastResorts, CFG.LAST_RESORTS, back)
+					swept = false
+					return nil
+				end
+			end
+			if again == 0 and CFG.AUTO_CLEAN and (FIX.cleans or 0) == 1 and #FIX.scaffoldLeft() > 0 then
+				-- the last resorts may have built new scaffold: that comes out too
+				FIX.cleans = 2
+				local gone, left, why = FIX.cleanScaffold()
+				if cancel then return "Stopped" end
+				stats.scaffold = math.max(0, stats.scaffold - gone)
+				report[#report + 1] = ("scaffold: %d more cube(s) taken out%s"):format(gone,
+					left > 0 and (", %d could not be reached (%s)"):format(left, tostring(why)) or "")
+			end
+			if again == 0 then
+				-- last look before finishing: whatever is marked as built must really be standing (up to three times)
+				if (FIX.finalAudits or 0) < 3 then
+					FIX.finalAudits = (FIX.finalAudits or 0) + 1
+					local back = FIX.audit(items, math.huge)
+					if back > 0 then
+						report[#report + 1] = ("final check: %d block(s) were not standing any more and are placed again"):format(back)
+						swept = false
+						return nil
+					end
+				end
+				return "Finished"
+			end
+			retries = retries + 1
+			report[#report + 1] = ("retry sweep %d of %d: %d missed block(s) tried again"):format(retries, CFG.RETRY_SWEEPS, again)
+			swept = false
+		end
+	end
+
+	local ok, err = xpcall(function()
+		for i = 3, 1, -1 do
+			keepIdentity(); hud.Text = "Starting in " .. i .. ". Keep your mouse still"
+			task.wait(1)
+		end
+		holdCamera()
+
+		if plan.target then startSupport(plan, report) end
+		if FIX.cleanFirst then
+			-- asked for by FIX.on.cleanResume: take the scaffold of earlier runs out before anything else is placed
+			FIX.cleanFirst = nil
+			local gone, left, why = FIX.cleanScaffold()
+			report[#report + 1] = ("scaffold of earlier runs: %d cube(s) taken out%s"):format(gone,
+				left > 0 and (", %d could not be reached (%s)"):format(left, tostring(why)) or "")
+		end
+
+		while true do
+			local okStep, result = xpcall(step, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+			if not okStep then
+				-- an error inside one block only costs that block, not the whole run
+				errors = errors + 1
+				report[#report + 1] = "script error (block skipped): " .. tostring(result):match("^[^\n]*")
+				warn("[skyprint] " .. tostring(result))
+				if lastIt then
+					lastIt.tries = CFG.TRIES_PER_BLOCK
+					lastIt.attempts = (lastIt.attempts or 0) + 1
+					lastIt.failed = true
+					if lastIt.attempts >= CFG.MAX_ATTEMPTS then lastIt.state = "missed" end
+				end
+				if errors >= CFG.ERROR_LIMIT then
+					reason = "Stopped, too many script errors (last: " .. tostring(result):match("^[^\n]*") .. ")"
+					break
+				end
+				task.wait(0.5)
+			elseif result then
+				reason = result
+				break
+			end
+		end
+	end, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+
+	FIX.land(0, true) -- (stopped right after a click: the count below is of what really stands)
+	for _, f in ipairs(FIX.falls) do
+		f.it.state = nil
+		stats.placed = stats.placed - 1
+	end
+	FIX.trips, FIX.falls, FIX.wrong = {}, {}, nil
+	running, paused = false, false
+	releaseCamera()
+	keepIdentity()
+	FIX.searchClear()
+	if not ok then warn("[skyprint] " .. tostring(err)) end
+	FIX.theirs = nil
+	FIX.pace = FIX.PACES[1]
+	pcall(FIX.leaveDelete)
+	pickDeadline = math.huge
+	FIX.ui.mode(false)
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false
+
+	local snap = snapshot(current(), true)
+	local count = { placed = 0, there = 0, nopick = 0, skipped = 0, missed = 0, blocked = 0, left = 0, high = 0 }
+	local problems, problemNames = {}, {}
+	local locks, lockNames = {}, {} -- blocks that cannot be picked (a gamepass or an event item you do not have)
+	for _, it in ipairs(items) do
+		local state = it.state or (exists(snap, it) and "there") or (it.failed and "missed") or "left"
+		count[state] = (count[state] or 0) + 1
+		if state == "nopick" then
+			if not locks[it.name] then lockNames[#lockNames + 1] = it.name end
+			locks[it.name] = (locks[it.name] or 0) + 1
+		elseif state ~= "placed" and state ~= "there" and state ~= "high" then
+			if not problems[it.name] then problemNames[#problemNames + 1] = it.name end
+			problems[it.name] = (problems[it.name] or 0) + 1
+		end
+	end
+	out.Text = ("%s: %d placed, %d already there, %d not pickable, %d skipped, %d missed, %d blocked, %d not reached, %d unknown. Scaffold blocks left standing: %d.%s"):format(
+		reason, count.placed, count.there, count.nopick, count.skipped, count.missed, count.blocked, count.left,
+		#unknown + capturedUnknown, stats.scaffold, ok and "" or "\n" .. tostring(err))
+	if count.high > 0 then
+		out.Text = out.Text .. ("\n%d block(s) above the build height limit were left out."):format(count.high)
+	end
+	if FIX.saveSpace then
+		out.Text = out.Text .. (FIX.saveSpace == "full"
+			and "\nThe game says this build is too big for your save space: it is not saved any more until you make room."
+			or "\nThe game says this build is close to the limit of your save space.")
+	end
+	if stats.fixed > 0 then
+		out.Text = out.Text .. ("\nFixed along the way: %d wrong block(s) taken out and placed again."):format(stats.fixed)
+	end
+	if (FIX.tidied or 0) > 0 then
+		out.Text = out.Text .. ("\nScaffold taken out while building: %d cube(s)."):format(FIX.tidied)
+	end
+	table.insert(report, 1, out.Text)
+	if stats.placed + stats.scaffold == 0 and anchor.zone then
+		local line = groundCheck(items, anchor.zone)
+		table.insert(report, 2, line)
+		out.Text = out.Text .. "\n" .. planText(plan) .. "\n" .. line
+		warn("[skyprint] " .. out.Text)
+	end
+	lastReport = report
+	print("[skyprint] " .. out.Text)
+	if #problemNames > 0 then
+		table.sort(problemNames, function(a, b)
+			if problems[a] ~= problems[b] then return problems[a] > problems[b] end
+			return a < b
+		end)
+		local top = {}
+		for i = 1, math.min(#problemNames, 4) do top[i] = ("%s x%d"):format(problemNames[i], problems[problemNames[i]]) end
+		out.Text = out.Text .. "\nNot built, by type: " .. table.concat(top, ", ") .. (#problemNames > 4 and ", ..." or "") .. "."
+	end
+	if #lockNames > 0 then
+		table.sort(lockNames, function(a, b)
+			if locks[a] ~= locks[b] then return locks[a] > locks[b] end
+			return a < b
+		end)
+		local all, top = {}, {}
+		for i, name in ipairs(lockNames) do
+			all[i] = ("%s x%d"):format(name, locks[name])
+			if i <= 4 then top[i] = all[i] end
+		end
+		out.Text = out.Text .. ("\nLocked, so no run can place them (a gamepass or an event item the game does not let you pick): %s%s."):format(
+			table.concat(top, ", "), #lockNames > 4 and ", ..." or "")
+		report[#report + 1] = "locked blocks (no tile to pick, a gamepass or an event item): " .. table.concat(all, ", ")
+	end
+	if count.missed > 0 or count.left > 0 or count.blocked > 0 or count.nopick > 0 then
+		out.Text = out.Text .. "\nCopy report (under Details) has all of it, ready to paste in the chat."
+	end
+	-- the unfinished-build note: done when nothing is left, else a Resume banner shows next time (also after a crash)
+	if job then
+		job.done, job.scaffold, job.updated = count.placed + count.there, stats.scaffold, os.time()
+		-- (blocks that cannot be picked at all, such as locked ones, are no reason for a Resume: it would only try them again)
+		job.status = (reason == "Finished" and count.left + count.missed + count.blocked + count.skipped == 0)
+			and "done" or "stopped"
+		FIX.jobWrite(job)
+	end
+	if type(src) == "table" and src.id then FIX.lastLocked = { id = src.id, n = count.nopick } end
+	if reason ~= "Stopped" then -- (a build you stopped yourself needs no alert)
+		local gaps = count.left + count.missed + count.blocked + count.nopick + count.skipped
+		local done = count.placed + count.there
+		local clean = reason == "Finished" and gaps == 0
+		FIX.alert(
+			clean and "Build finished" or reason == "Finished" and "Build finished with gaps" or "Build stopped",
+			clean and ("%s: all %d blocks are on your plot."):format(title, #items - count.high)
+				or reason == "Finished" and ("%s: %d of %d blocks built, %d missed, %d not reached, %d locked."):format(
+					title, done, #items - count.high, count.missed, count.left + count.blocked, count.nopick)
+				or ("%s: %d of %d blocks built. %s"):format(title, done, #items - count.high, reason),
+			clean)
+	end
+	pcall(FIX.checkJob)
+	pcall(FIX.ui.restudy)
+	FIX.lastBuild = { text = out.Text, report = report }
+	if reason == "Finished" then pcall(FIX.autoSettings, src) end
+end
+
+local function guarded(fn)
+	return function(...)
+		keepIdentity()
+		if busy then return end
+		busy = true
+		local ok, err = xpcall(fn, function(e)
+			local text = tostring(e) .. "\n" .. debug.traceback()
+			warn("[skyprint] " .. text) -- printing needs no identity, so the real error is never lost
+			return text
+		end, ...)
+		keepIdentity()
+		busy = false
+		if not ok then out.Text = err end
+	end
+end
+
+---- what the window's buttons do (the window calls these by name, see FIX.buildUI)
+-- " (N blocks of the original could not be identified, so they are left out)" for a build that has some, else ""
+function FIX.gapNote(snap)
+	local n = snap and snap.unknown or 0
+	if n <= 0 then return "" end
+	return (" %d block%s of the original could not be identified and %s left out."):format(n, n == 1 and "" or "s", n == 1 and "is" or "are")
+end
+
+function FIX.clip(str)
+	local put = setclipboard or toclipboard
+	return put ~= nil and (pcall(put, str))
+end
+
+-- Looks for a build that was being made when the game or the script stopped. The window picks it by itself, with Resume build as the next
+-- thing to do.
+function FIX.checkJob()
+	local job = FIX.jobRead()
+	FIX.pending = job and job.status ~= "done" and job.status ~= "dismissed" and FIX.lib[job.id] and job or nil
+	FIX.ui.banner(FIX.pending)
+end
+
+-- Where every floor of a build ends, as shares of all its blocks (the ticks on the card).
+function FIX.floorShares(items)
+	local per, last = {}, 0
+	for _, it in ipairs(items) do
+		if it.floor and it.state ~= "high" then
+			per[it.floor] = (per[it.floor] or 0) + 1
+			last = math.max(last, it.floor)
+		end
+	end
+	local n, sum, out_ = 0, 0, {}
+	for f = 1, last do n = n + (per[f] or 0) end
+	for f = 1, last - 1 do
+		sum = sum + (per[f] or 0)
+		out_[f] = sum / math.max(n, 1)
+	end
+	return out_
+end
+
+FIX.on.map = guarded(summary)
+FIX.on.build = guarded(run)
+FIX.on.report = guarded(copyReport)
+FIX.on.checkSetup = guarded(function()
+	local lines, bad, warn = FIX.checkSetup()
+	out.Text = (bad == 0 and warn == 0 and "Setup check: everything a build needs is there.\n"
+		or ("Setup check: %d problem(s), %d warning(s).\n"):format(bad, warn)) .. table.concat(lines, "\n")
+	FIX.ui.toast(bad > 0 and (bad .. " problem(s) found") or warn > 0 and (warn .. " warning(s)")
+		or "Setup looks good", bad > 0 and "bad" or warn > 0 and "warn" or nil)
+end)
+FIX.on.skipType = function() skip = true end
+FIX.on.stop = function() cancel = true end
+FIX.on.pause = togglePause
+
+FIX.on.save = guarded(function()
+	if type(selected) == "table" then out.Text = "That build is already in your library." return end
+	if not FIX.alive(selected) then out.Text = "Click a player's name in the list first." return end
+	local snap, why = FIX.capture(selected)
+	if not snap then
+		out.Text = why
+		FIX.ui.toast("Could not save", "bad")
+		return
+	end
+	local entry, isNew, err, merged = FIX.libSave(snap)
+	FIX.ui.refreshLibrary()
+	if merged then
+		out.Text = ("\"%s\" was already in your library without colors. The colors of its blocks are saved now (%d of %d blocks have one). Paint fast puts them onto your build.%s"):format(
+			entry.name, FIX.colorCount(entry), entry.count, err and (" (not written to a file: " .. err .. ")") or "")
+		FIX.ui.toast("Colors saved with the build")
+	elseif not isNew then
+		out.Text = ("\"%s\" is already in your library (the same blocks, saved %s)."):format(entry.name, FIX.ago(entry.stamp))
+		FIX.ui.toast("Already saved", "warn")
+	elseif err then
+		out.Text = ("Saved \"%s\" (%d blocks), but only until you close Roblox: %s. Use Copy code to keep it."):format(
+			entry.name, entry.count, err)
+		FIX.ui.toast("Saved (memory only)", "warn")
+	else
+		out.Text = ("Saved \"%s\": %d blocks%s. It is in your library and in the workspace folder %s/library.%s"):format(
+			entry.name, entry.count, FIX.colorNote(entry), FIX.ROOT, FIX.gapNote(entry))
+		FIX.ui.toast("Saved to your library")
+	end
+end)
+
+FIX.on.copy = guarded(function()
+	local snap = selected
+	if type(snap) ~= "table" then
+		if not FIX.alive(snap) then out.Text = "Pick a build first." return end
+		local read, why = FIX.capture(snap)
+		if not read then
+			out.Text = why
+			FIX.ui.toast("Could not read that build", "bad")
+			return
+		end
+		snap = FIX.libSave(read) -- the copy is kept in the library too
+		FIX.ui.refreshLibrary()
+	end
+	local code = FIX.libCode[snap.id] or FIX.encode(snap)
+	if FIX.clip(code) then
+		out.Text = ("Build code for \"%s\" copied (%d blocks, %d characters). Keep it anywhere. To build it later, paste it into the box under Library and press Import.%s%s"):format(
+			snap.name, snap.count, #code, FIX.gapNote(snap),
+			#code > 60000 and (" It is very long: if pasting is slow, save the code as %s/import.txt in your executor's workspace folder and press Import with the box empty."):format(FIX.ROOT) or "")
+		FIX.ui.toast("Build code copied")
+	else
+		print(code)
+		out.Text = "This executor cannot use the clipboard, so the code was printed to the F9 console."
+		FIX.ui.toast("Code printed to the console", "warn")
+	end
+end)
+
+FIX.on.import = guarded(function()
+	local box = FIX.ui.importBox
+	local text, fromFile = box.Text, false
+	if text:gsub("%s", "") == "" then
+		-- empty box: a code saved as PlaneCrazyCloner/import.txt in the executor's workspace folder is used instead
+		local path = FIX.ROOT .. "/import.txt"
+		local okFile, there = pcall(function() return FIX.canSave() and isfile(path) end)
+		if okFile and there then
+			local okRead, body = pcall(readfile, path)
+			if okRead then text, fromFile = body, true end
+		end
+		if not fromFile then
+			out.Text = ("Paste a build code into the box first (click the box, then Ctrl+V). Or save the code as %s in your executor's workspace folder and press Import."):format(path)
+			return
+		end
+	end
+	local snap, why = FIX.decode(text)
+	if not snap then
+		out.Text = why
+		FIX.ui.toast("Could not import that code", "bad")
+		return
+	end
+	local entry, isNew, err, merged = FIX.libSave(snap)
+	if not fromFile then box.Text = "" end
+	FIX.ui.refreshLibrary()
+	FIX.pick(entry)
+	if merged then isNew = true end -- (the code brought something new: the colors)
+	out.Text = (isNew and "Imported \"%s\": %d blocks%s. Press Build to build it.%s"
+		or "\"%s\" (%d blocks) was already in your library%s. Press Build to build it.%s"):format(
+		entry.name, entry.count,
+		(merged and " (its colors are saved now)" or FIX.colorNote(entry)) .. (err and (" (not written to a file: " .. err .. ")") or ""),
+		FIX.gapNote(entry))
+	FIX.ui.toast(merged and "Colors saved with the build" or isNew and "Build imported" or "Already in your library", isNew and nil or "warn")
+end)
+
+-- Delete asks twice: the first click turns the button into "Click again to delete" for three seconds.
+FIX.on.delete = guarded(function()
+	local s = selected
+	if type(s) ~= "table" then out.Text = "Pick a saved build on the Library tab first." return end
+	local ask = FIX.deleteAsk
+	if not ask or ask.id ~= s.id or os.clock() - ask.t > 3 then
+		FIX.deleteAsk = { id = s.id, t = os.clock() }
+		FIX.ui.deleteB.Text = "Click again to delete"
+		task.delay(3.2, function()
+			if FIX.deleteAsk and FIX.deleteAsk.id == s.id then FIX.ui.deleteB.Text = "Delete" end
+		end)
+		return
+	end
+	FIX.deleteAsk = nil
+	FIX.ui.deleteB.Text = "Delete"
+	FIX.libRemove(s.id)
+	selected = nil
+	FIX.ui.refreshLibrary()
+	FIX.checkJob()
+	out.Text = ("Removed \"%s\" from your library."):format(s.name)
+	FIX.ui.toast("Removed from library", "warn")
+end)
+
+FIX.on.resume = guarded(function()
+	local job = FIX.pending
+	local snap = job and FIX.lib[job.id]
+	if not snap then
+		out.Text = "The saved copy of that build is gone, so it cannot be resumed."
+		return
+	end
+	FIX.pick(snap)
+	run()
+end)
+
+-- Takes the scaffold out of a build that is loaded (after a run). Needs the build to have been started or resumed in this session.
+FIX.on.cleanup = guarded(function()
+	if running then out.Text = "A build is running. Wait until it has finished, or stop it first." return end
+	if not FIX.items then
+		local ok, why = FIX.loadPlan()
+		if not ok then out.Text = why return end
+	end
+	local list, known = FIX.scaffoldLeft()
+	if not known then
+		out.Text = "The script does not know which blocks belong to the build yet. Press Resume build once first."
+		return
+	end
+	-- Only with the right build in mind: the cubes that are part of it are the ones that must stay.
+	local have, total = FIX.planStanding()
+	if total > 0 and have < total * 0.6 then
+		out.Text = ("Only %d of the %d blocks of %s are standing on your plot, so I cannot tell scaffold from the plane. Press Resume build first."):format(
+			have, total, FIX.planName and ("\"" .. FIX.planName .. "\"") or "the last build")
+		return
+	end
+	if #list == 0 then out.Text = "No scaffold blocks are left on your plot." return end
+	FIX.eraseBroken, FIX.eraseFails = nil, 0
+	cancel, skip = false, false
+	FIX.ui.mode(true)
+	running, paused = true, false
+	FIX.ui.pauseLook()
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, true, true
+	local gone, left, why, back = 0, 0, nil, 0
+	local ok, err = xpcall(function()
+		for i = 3, 1, -1 do
+			keepIdentity(); hud.Text = "Starting in " .. i .. ". Keep your mouse still"
+			task.wait(1)
+		end
+		holdCamera()
+		gone, left, why = FIX.cleanScaffold()
+		back = FIX.audit(FIX.items, math.huge)
+		-- (a plan loaded by the button has no "placed" marks, so also count the build's blocks that stood before and do not now)
+		back = math.max(back, have - (FIX.planStanding()))
+	end, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+	running, paused = false, false
+	releaseCamera()
+	keepIdentity()
+	pcall(FIX.leaveDelete)
+	FIX.ui.mode(false)
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false
+	out.Text = ("Scaffold: %d block(s) taken out%s.%s%s"):format(gone,
+		left > 0 and (", %d could not be reached (%s)"):format(left, tostring(why)) or "",
+		back > 0 and (" %d block(s) of the build were not standing any more: press Resume build to put them back."):format(back) or "",
+		ok and "" or "\n" .. tostring(err))
+	warn("[skyprint] " .. out.Text)
+	if gone > 0 then FIX.ui.toast("Scaffold removed") end
+end)
+
+-- Runs the last build again (its blocks that stand are "already there"), taking the scaffold of earlier runs out first. Works
+-- for a finished build too, and after the script was loaded again (the plan is read from the library).
+FIX.on.cleanResume = guarded(function()
+	if running then out.Text = "A build is running. Wait until it has finished, or stop it first." return end
+	local job = FIX.pending or FIX.jobRead()
+	local snap = job and FIX.lib[job.id]
+	if not snap then
+		out.Text = "The saved copy of the last build is gone. Pick the build in the library and press Build instead."
+		return
+	end
+	FIX.pick(snap)
+	FIX.cleanFirst = true
+	-- (the plot holds scaffold that is about to come out, so the "plot is not empty" question is already answered)
+	FIX.confirm = { key = snap.id, at = os.clock() }
+	local ok, err = pcall(run)
+	FIX.cleanFirst = nil -- (also after an error: the next build must not take your own cubes for scaffold)
+	if not ok then error(err, 0) end
+end)
+
+-- The pace of the painting: the speed picked on the speed button (a number), else steady. For a while after a miss it is careful,
+-- but never faster than the speed picked.
+function FIX.paintPace(calm)
+	local mode = FIX.speed.mode
+	local base = type(mode) == "number" and FIX.NUMBERED[mode] or FIX.PACES[2]
+	if calm then return FIX.slower(base, FIX.PACES[1]) end
+	return base
+end
+
+-- Goes through the groups of parts (one brush colour each) with the Paint tool on: one round. `res` gets the counts (and, for the rounds after
+-- this one, what was learnt: parts nobody can reach, block types that never took paint). Everything that can end the run early (a stop,
+-- a tool that will not open) is written to res.stop; the caller always puts the tool, camera and window back.
+function FIX.paintRun(groups, total, res, title, round)
+	local P = FIX.PAINT
+	round = round or 1
+	res.given, res.keyOk, res.recoveries = res.given or {}, res.keyOk or {}, res.recoveries or 0
+	res.unreachable, res.failedPart, res.skippedPart = res.unreachable or {}, res.failedPart or {}, res.skippedPart or {}
+	res.paintedPart = res.paintedPart or {}
+	local gaveUp, fails = {}, {} -- block type + part number -> failures in a row / given up on (in this round)
+	local streak, calm, done, started, redo = 0, round > 1 and P.CALM or 0, 0, os.clock(), 0
+	local label = round > 1 and ("%s (round %d)"):format(title, round) or title
+	FIX.paintGuard, FIX.paintBroken = P.GUARD, nil
+	local function pace() FIX.pace = FIX.paintPace(calm > 0) end -- (careful for a while after a miss, and all through the later rounds' start)
+	pace()
+	if not FIX.paintMode(true) then
+		res.stop = "the Paint tool would not open. Go back to building (leave your plane) and paint again"
+		return
+	end
+	task.wait(0.6) -- (the colour menu slides in)
+	if not FIX.paintGui() then
+		res.stop = "the game's colour menu is not there (was the game updated?)"
+		return
+	end
+	if not FIX.brushPaint() then
+		res.stop = "the brush is in a mode other than Paint and would not switch back"
+		return
+	end
+	if round == 1 then res.oldBrush = FIX.brushColor() end
+	for gi, g in ipairs(groups) do
+		if cancel or res.stop or FIX.paintBroken then break end
+		local brushOk, i = false, 1
+		while i <= #g.list do
+			if cancel or res.stop or FIX.paintBroken then break end
+			local job = g.list[i]
+			if paused then
+				-- leave the Paint tool and the camera while paused, come back (and set the colour again) when it goes on
+				FIX.leavePaint()
+				FIX.io.pause()
+				if cancel then break end
+				if not FIX.paintMode(true) then
+					res.stop = "the Paint tool would not open again after the pause"
+					break
+				end
+				task.wait(0.6)
+				FIX.brushPaint()
+				brushOk = false
+			end
+			if not brushOk then
+				local okBrush, whyBrush = FIX.setBrush(g.color)
+				if not okBrush then
+					if not cancel then res.stop = whyBrush end
+					break
+				end
+				brushOk = true
+			end
+			local key = job.name .. " part " .. job.idx
+			local advance = true
+			keepIdentity()
+			hud.Text = ("Painting %d of %d%s: %s in %s (colour %d of %d)"):format(done + 1, total, round > 1 and (", round " .. round) or "", job.name, FIX.colHex(g.color), gi, #groups)
+			if not job.part.Parent then
+				res.gone = res.gone + 1
+			elseif not job.force and FIX.col8(job.part.Color) == g.color then
+				res.right = res.right + 1 -- (an earlier click, or the game itself, already gave it this colour)
+			elseif gaveUp[key] or (res.given[key] or 0) >= 2 then
+				res.skipped = res.skipped + 1
+				res.skippedPart[job.part] = true
+			else
+				local ok, why = FIX.paintPart(job, g.color)
+				if ok then
+					res.painted = res.painted + 1
+					res.paintedPart[job.part] = true
+					res.keyOk[key] = true
+					res.failedPart[job.part], res.skippedPart[job.part] = nil, nil
+					fails[key], streak, redo, res.recoveries = 0, 0, 0, 0
+					if calm > 0 then
+						calm = calm - 1
+						pace()
+					end
+				elseif why == "hidden" then
+					res.hidden = res.hidden + 1
+					res.hiddenBy[job.name] = (res.hiddenBy[job.name] or 0) + 1
+					res.unreachable[job.part] = true
+				elseif why == "gone" then
+					res.gone = res.gone + 1
+				elseif why == "stopped" then
+					advance = false -- (paused or stopped in the middle of it: the same part again, after the pause)
+				elseif why == "toolOff" or why == "modeOff" then
+					-- something switched the tool or the brush mode (a key pressed in the game): nothing was clicked; put it back and
+					-- try the same part again, but not for ever
+					advance = false
+					redo = redo + 1
+					if redo > P.REDO then
+						res.stop = "the Paint tool keeps being switched off (a key pressed in the game?). Keep your hands off the keyboard while it paints"
+					elseif not FIX.paintMode(true) then
+						res.stop = "the Paint tool was switched off and would not come back"
+					else
+						task.wait(0.5)
+						if not FIX.brushPaint() then
+							res.stop = "the brush is in a mode other than Paint and would not switch back"
+						end
+						brushOk = false
+					end
+				else
+					res.failed = res.failed + 1
+					res.why[why] = (res.why[why] or 0) + 1
+					res.failedBy[job.name] = (res.failedBy[job.name] or 0) + 1
+					res.failedPart[job.part] = why
+					fails[key] = (fails[key] or 0) + 1
+					streak = streak + 1
+					calm = P.CALM
+					pace()
+					-- a block type that took paint before has parts that are just hard to reach: it gets twice as many tries before the rest of
+					-- it is left alone; one that was given up on in an earlier round gets only two
+					local limit = res.keyOk[key] and P.GIVEUP * 2 or ((res.given[key] or 0) >= 1 and 2 or P.GIVEUP)
+					if fails[key] >= limit then
+						gaveUp[key] = true
+						res.given[key] = (res.given[key] or 0) + 1
+						if #res.notes < 40 then
+							res.notes[#res.notes + 1] = ("%s: %s (%d in a row), the rest of them are left alone"):format(key, why, fails[key])
+						end
+					end
+					if streak >= P.STUCK then
+						-- many misses in a row: the tool may be in a bad state. Switch it off and on again and go on; only when that does
+						-- not help (and not one paint has worked in between) the run ends
+						res.recoveries = res.recoveries + 1
+						if res.recoveries > P.RECOVER then
+							res.stop = ("%d parts in a row would not take the paint, even after the Paint tool was switched off and on again (%s)"):format(streak, why)
+						else
+							if #res.notes < 40 then res.notes[#res.notes + 1] = ("%d misses in a row: the Paint tool was switched off and on again"):format(streak) end
+							FIX.leavePaint()
+							task.wait(1.5)
+							if not FIX.paintMode(true) then
+								res.stop = "the Paint tool was switched off and would not come back"
+							else
+								task.wait(0.6)
+								FIX.brushPaint()
+								brushOk = false
+							end
+							streak = 0
+						end
+					end
+				end
+			end
+			if advance then
+				i = i + 1
+				done = done + 1
+				if done % 3 == 0 or done == total then
+					local eta
+					if done >= 6 and os.clock() - started > 15 then
+						local mins = (os.clock() - started) / done * math.max(total - done, 0) / 60
+						eta = mins < 1 and "under a minute left" or ("about %d min left"):format(math.ceil(mins))
+					end
+					keepIdentity()
+					FIX.ui.progress("Painting " .. label, done, total, eta, "parts")
+				end
+			end
+		end
+	end
+	if FIX.paintBroken then res.stop = FIX.paintBroken end
+end
+
+-- The whole painting: a first round over everything that differs, then more rounds over what is still wrong (the parts no click can reach are
+-- not tried again), a little slower, until nothing is left, a round gains nothing (the first repeat is always made) or FIX.PAINT.SWEEPS rounds are
+-- done. Then the brush gets the colour it had before (it is the game's, not ours).
+function FIX.paintSweeps(items, mine, groups, total, res, title)
+	local P = FIX.PAINT
+	local round, before = 1, res.painted
+	res.rounds = 1
+	res.paintedPart, res.roundLog = res.paintedPart or {}, res.roundLog or {}
+	local function logRound(n, count, p0, h0, f0)
+		res.roundLog[#res.roundLog + 1] = ("round %d: %d to paint, %d painted, %d hidden, %d missed"):format(
+			n, count, res.painted - p0, res.hidden - h0, res.failed - f0)
+	end
+	pcall(FIX.hideGhosts)
+	local p0, h0, f0 = res.painted, res.hidden, res.failed
+	FIX.paintRun(groups, total, res, title, 1)
+	logRound(1, total, p0, h0, f0)
+	while round < P.SWEEPS do
+		if cancel or res.stop or FIX.paintBroken then break end
+		if round >= 2 and res.painted - before == 0 then break end
+		pcall(FIX.hideGhosts) -- (the game may have added more since)
+		local okJobs, jobs = pcall(FIX.paintJobs, items, mine)
+		if not okJobs then break end
+		local again, back = {}, 0
+		for _, j in ipairs(jobs) do
+			if j.part.Parent and not res.unreachable[j.part] then
+				again[#again + 1] = j
+				if res.paintedPart[j.part] then back = back + 1 end
+			end
+		end
+		if #again == 0 then break end
+		round = round + 1
+		res.rounds, before = round, res.painted
+		res.reverted = (res.reverted or 0) + back
+		keepIdentity()
+		hud.Text = ("Round %d: %d part%s %s still wrong, painting %s again"):format(round, #again, #again == 1 and "" or "s", #again == 1 and "is" or "are", #again == 1 and "it" or "them")
+		task.wait(1) -- (the game settles)
+		p0, h0, f0 = res.painted, res.hidden, res.failed
+		FIX.paintRun(FIX.paintGroups(again), #again, res, title, round)
+		logRound(round, #again, p0, h0, f0)
+	end
+	if res.oldBrush and FIX.toolIs("Paint") then
+		local wasCancel = cancel
+		cancel = false
+		pcall(FIX.setBrush, res.oldBrush)
+		cancel = wasCancel
+	end
+end
+
+---------------------------------------------------------------- fast painting
+-- One part is painted with a click, to see which message the game sends for a paint; that message then goes out for every other part,
+-- several at a time. What does not take it is painted with the camera.
+-- (START messages are on their way at once at first, up to MOST while the answers are yes. More at once is not faster: the server takes about
+-- 17 parts a second either way. AHEAD: how far it may look for a part of a kind that is known to work while a new kind is tried)
+FIX.FAST = { START = 6, MOST = 8, AHEAD = 40, SETTLE = 0.6 }
+
+-- The catcher: while it is armed, the first call the GAME makes (not this script) of a RemoteFunction under ReplicatedStorage.Remotes
+-- with a part and a Color3 is kept as the paint message. Hooked once per game session (kept in getgenv, so a reloaded copy of the
+-- script uses the same one); it only looks while armed.
+function FIX.paintCatcher()
+	local env = (type(getgenv) == "function" and getgenv()) or nil
+	if not env then return nil, "your executor has no getgenv" end
+	local c = env.__PC_PAINT_CATCH
+	if c and c.unhook then return c end
+	if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(checkcaller) ~= "function" then
+		return nil, "your executor cannot hook (hookmetamethod)"
+	end
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	if not remotes then return nil, "the game has no Remotes folder" end
+	c = { armed = false, remote = c and c.remote or nil }
+	local function seen(me, a, b)
+		if c.armed and c.remote == nil and typeof(a) == "Instance" and a:IsA("BasePart") and typeof(b) == "Color3"
+			and typeof(me) == "Instance" and me:IsA("RemoteFunction") and me:IsDescendantOf(remotes) then
+			c.remote = me
+		end
+	end
+	local okHook, why = pcall(function()
+		local oldCall
+		oldCall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if c.armed and c.remote == nil and not checkcaller() and getnamecallmethod() == "InvokeServer" then pcall(seen, self, ...) end
+			return oldCall(self, ...)
+		end))
+		local oldIndex
+		oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, key)
+			local v = oldIndex(self, key)
+			if c.armed and c.remote == nil and key == "InvokeServer" and not checkcaller() and typeof(v) == "function" then
+				local f = v
+				return function(me, ...)
+					pcall(seen, me, ...)
+					return f(me, ...)
+				end
+			end
+			return v
+		end))
+		-- Measured: with the two hooks in, every property the game's scripts read costs ten times as much, so they only stay while a paint is learned.
+		c.unhook = function()
+			c.unhook = nil
+			pcall(hookmetamethod, game, "__index", oldIndex)
+			pcall(hookmetamethod, game, "__namecall", oldCall)
+		end
+	end)
+	if not okHook then return nil, "hooking failed: " .. tostring(why) end
+	env.__PC_PAINT_CATCH = c
+	return c
+end
+
+-- The paint message caught earlier this session, if it is still the game's.
+function FIX.paintRemoteNow()
+	local env = (type(getgenv) == "function" and getgenv()) or nil
+	local c = env and env.__PC_PAINT_CATCH
+	local r = c and c.remote
+	if r and typeof(r) == "Instance" and r.Parent and r:IsA("RemoteFunction") then return r end
+	return nil
+end
+function FIX.paintRemoteForget()
+	local env = (type(getgenv) == "function" and getgenv()) or nil
+	local c = env and env.__PC_PAINT_CATCH
+	if c then c.remote = nil end
+end
+
+-- A color next to `n`: far enough for the game to take it as another one.
+function FIX.nextColor(n)
+	local r, g, b = FIX.colRGB(n)
+	return r * 65536 + g * 256 + (b >= 128 and b - 14 or b + 14)
+end
+
+-- Paints one part the normal way (camera and click) with the catcher armed, so the game shows which message it sends. Returns the
+-- message, or nil and why.
+function FIX.paintLearn(job, res, title)
+	local c, why = FIX.paintCatcher()
+	if not c then return nil, why end
+	if FIX.col8(job.part.Color) == job.want then
+		-- (a click with the color a part already has sends nothing: this one part gets a color next to it first, and its own with the rest)
+		local copy = {}
+		for k, v in pairs(job) do copy[k] = v end
+		copy.want = FIX.nextColor(job.want)
+		job = copy
+	end
+	c.remote, c.armed = nil, true
+	local okRun, err = pcall(FIX.paintRun, { { color = job.want, list = { job } } }, 1, res, title .. " (learning)", 1)
+	c.armed = false
+	if c.unhook then c.unhook() end
+	if not okRun then return nil, tostring(err) end
+	local r = FIX.paintRemoteNow()
+	if not r then
+		if res.stop then return nil, res.stop end
+		return nil, "the game sent no paint message for that click"
+	end
+	if FIX.col8(job.part.Color) == job.want then -- (this kind does take paint)
+		local kinds = FIX.paintRefused()
+		kinds[FIX.paintKind(job)] = nil
+	end
+	return r
+end
+
+-- What the server said no to: kinds of parts (block and part name), and single parts of a kind that takes paint otherwise. Kept for the whole
+-- game session, also when the script is loaded again: none of it is asked for a second time.
+function FIX.paintRefused()
+	local env = (type(getgenv) == "function" and getgenv()) or FIX
+	if type(env.__PC_PAINT_NO) ~= "table" then env.__PC_PAINT_NO = { kinds = {}, parts = setmetatable({}, { __mode = "k" }) } end
+	return env.__PC_PAINT_NO.kinds, env.__PC_PAINT_NO.parts
+end
+function FIX.paintKind(job) return job.name .. "/" .. tostring(job.part.Name) end
+
+-- Sends the paint message for every job, several at once. Counts into res (painted, right, gone, fastNo). Returns false when the message
+-- itself is dead (the call fails), so that it has to be found again.
+-- The server says no to a part its own Paint tool could never paint, and it kicks a player who asks for such parts twice (MEASURED). So only one
+-- new kind of part is tried at a time, everything else waits for that answer or paints kinds that are known to work, and after the first
+-- no nothing more is sent: the camera, which can only click what the game lets anybody click, does the rest.
+function FIX.paintSend(remote, jobs, res, title)
+	local F, total = FIX.FAST, #jobs
+	local refused, refusedParts = FIX.paintRefused()
+	local works, trying = {}, nil -- kinds that took paint in this run; the kind whose first part is on its way
+	local open, head = {}, 1 -- the parts still to do, in their order
+	for i, job in ipairs(jobs) do open[i] = job end
+	local inFlight, done, yes, room = 0, 0, 0, F.START
+	local stopped, dead = false, false
+	local started = os.clock()
+	local function pick()
+		for i = head, math.min(head + F.AHEAD, total) do
+			local job = open[i]
+			if job then
+				local kind = FIX.paintKind(job)
+				if works[kind] or refused[kind] or not trying then
+					open[i] = false
+					while open[head] == false do head = head + 1 end
+					return job, kind
+				end
+			end
+		end
+	end
+	while head <= total and not (cancel or stopped or dead) do
+		if paused then
+			while inFlight > 0 do task.wait() end
+			FIX.io.pause()
+			if cancel then break end
+		end
+		local job, kind
+		if inFlight < math.floor(room) then job, kind = pick() end
+		if not job then
+			task.wait() -- (an answer frees a place, or tells about the new kind)
+		elseif not job.part.Parent then
+			res.gone = res.gone + 1
+			done = done + 1
+		elseif not job.force and FIX.col8(job.part.Color) == job.want then
+			res.right = res.right + 1
+			done = done + 1
+		elseif refused[kind] or refusedParts[job.part] then
+			done = done + 1 -- (left for the camera)
+		else
+			inFlight = inFlight + 1
+			if not works[kind] then trying = kind end
+			local r, g, b = FIX.colRGB(job.want)
+			FIX.io.spawn(function()
+				local okCall, answer = pcall(function() return remote:InvokeServer(job.part, Color3.fromRGB(r, g, b), nil) end)
+				if okCall and answer == true then
+					yes = yes + 1
+					works[kind] = true
+					room = math.min(F.MOST, room + 0.5)
+					res.painted = res.painted + 1
+					res.paintedPart[job.part] = true
+				elseif okCall then
+					stopped = true
+					if works[kind] then refusedParts[job.part] = true else refused[kind] = true end
+					res.fastNo = (res.fastNo or 0) + 1
+				else
+					dead = true
+				end
+				if trying == kind then trying = nil end
+				inFlight = inFlight - 1
+				done = done + 1
+			end)
+		end
+		if done % 10 == 0 and job then
+			keepIdentity()
+			hud.Text = ("%d of %d, %s"):format(done, total, job.name)
+			FIX.ui.progress("Painting " .. title, done, total, nil, "parts")
+		end
+	end
+	local stop = os.clock() + 15
+	while inFlight > 0 and os.clock() < stop do task.wait() end
+	FIX.ui.progress("Painting " .. title, math.min(done, total), total, nil, "parts")
+	res.fastTime = (res.fastTime or 0) + (os.clock() - started)
+	-- (a no to the very first part: the message may be an old one of the game, so the next run finds it again with a click)
+	if stopped and yes == 0 then FIX.paintRemoteForget() end
+	return not dead
+end
+
+-- Fast painting goes over the build from one end to the other along its longer side, so that you can see how far it is.
+function FIX.paintWave(list)
+	local x0, x1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge
+	for _, j in ipairs(list) do
+		x0, x1, z0, z1 = math.min(x0, j.at.X), math.max(x1, j.at.X), math.min(z0, j.at.Z), math.max(z1, j.at.Z)
+	end
+	local alongX = x1 - x0 > z1 - z0
+	table.sort(list, function(a, b)
+		local pa, pb = alongX and a.at.X or a.at.Z, alongX and b.at.X or b.at.Z
+		if pa ~= pb then return pa < pb end
+		return a.at.Y < b.at.Y
+	end)
+	return list
+end
+
+-- Fast painting: learn the message with one click (unless it is known from earlier this session), send it for every other part, then
+-- paint what did not take with the camera.
+function FIX.paintFast(items, mine, groups, total, res, title)
+	res.fast = true
+	local jobs = {}
+	for _, g in ipairs(groups) do for _, j in ipairs(g.list) do jobs[#jobs + 1] = j end end
+	local remote = FIX.paintRemoteNow()
+	for attempt = 1, 2 do
+		if cancel or res.stop then break end
+		if not remote then
+			keepIdentity()
+			hud.Text = "Painting one part with a click first"
+			local why
+			remote, why = FIX.paintLearn(jobs[1], res, title)
+			pcall(FIX.leavePaint)
+			if not remote then
+				res.notes[#res.notes + 1] = "fast painting could not start: " .. tostring(why) .. "; the camera painted everything"
+				res.fastFailed = tostring(why)
+				break
+			end
+			res.learned = true
+		end
+		local okJobs, left = pcall(FIX.paintJobs, items, mine, res.force and attempt == 1)
+		if not okJobs then break end
+		local good = FIX.paintSend(remote, FIX.paintWave(left), res, title)
+		if good then break end
+		res.notes[#res.notes + 1] = "the paint message was gone; it was found again with a click"
+		FIX.paintRemoteForget()
+		remote = nil
+	end
+	if cancel or res.stop then return end
+	task.wait(FIX.FAST.SETTLE)
+	-- what did not take goes to the camera
+	local okLeft, left = pcall(FIX.paintJobs, items, mine)
+	if not okLeft or #left == 0 then return end
+	res.toCamera = #left
+	keepIdentity()
+	hud.Text = ("%d left for the camera"):format(#left)
+	FIX.paintSweeps(items, mine, FIX.paintGroups(left), #left, res, title)
+end
+
+-- Paints the blocks on your plot with the colors of the selected (or last) build. Needs the blocks to be built
+-- first; the colors are kept with the saved build, so the player can be gone by then. `how` is "fast" (see FIX.paintFast) or anything
+-- else for the camera.
+FIX.on.paint = guarded(function(how, force)
+	local fast = how == "fast"
+	force = force == true
+	if running then out.Text = "A build is running. Wait until it has finished, or stop it first." return end
+	if not VIM or not pcall(function() VIM:SendMouseMoveEvent(0, 0, game) end) then
+		out.Text = "Your executor cannot use VirtualInputManager."
+		return
+	end
+	local snap, whySource = FIX.paintSource()
+	if not snap then
+		out.Text = whySource
+		FIX.ui.toast("Cannot copy colors", "warn")
+		return
+	end
+	mineRef = myBuild()
+	if not mineRef or #partsOf(mineRef) == 0 then
+		out.Text = "There are no blocks on your plot yet. Build the plane first, then paint it."
+		return
+	end
+	local anchor, items = FIX.io.prepare(snap, mineRef)
+	if not anchor then out.Text = items return end
+	local jobs, tally = FIX.paintJobs(items, mineRef, force)
+	local function notes(t)
+		local extra = {}
+		if t.absent > 0 then extra[#extra + 1] = ("%d colored block%s not on your plot yet (build %s first)"):format(t.absent, t.absent == 1 and " is" or "s are", t.absent == 1 and "it" or "them") end
+		if t.odd > 0 then extra[#extra + 1] = ("%d block%s a different number of parts than the saved one (left alone)"):format(t.odd, t.odd == 1 and " has" or "s have") end
+		return #extra > 0 and ("\n" .. table.concat(extra, ". ") .. ".") or ""
+	end
+	if #jobs == 0 then
+		if tally.items == 0 then
+			out.Text = ("\"%s\" has no colored block that I could match to your plot."):format(snap.name)
+			FIX.ui.toast("Nothing to paint", "warn")
+		elseif tally.right == 0 then
+			out.Text = ("Nothing to paint yet: none of the colored blocks of \"%s\" are on your plot. Build it first."):format(snap.name)
+				.. notes({ absent = 0, odd = tally.odd })
+			FIX.ui.toast("Nothing to paint", "warn")
+		else
+			out.Text = ("Nothing to paint: the %d colored block%s of \"%s\" on your plot already %s the saved colors."):format(
+				tally.right, tally.right == 1 and "" or "s", snap.name, tally.right == 1 and "has" or "have") .. notes(tally)
+				.. "\nPaint again paints every colored part once more anyway."
+			FIX.ui.toast("Colors already match")
+			FIX.ui.restudy()
+		end
+		return
+	end
+	local groups = FIX.paintGroups(jobs)
+	local total, title = #jobs, snap.name
+	local res = { force = force or nil, painted = 0, right = 0, hidden = 0, failed = 0, skipped = 0, gone = 0, why = {}, hiddenBy = {}, failedBy = {}, notes = {},
+		unreachable = {}, failedPart = {}, skippedPart = {}, given = {}, keyOk = {}, recoveries = 0, rounds = 1,
+		paintedPart = {}, roundLog = {}, reverted = 0 }
+	FIX.seeBroken, FIX.seeFails, FIX.seeTried, FIX.seeOk, FIX.seeWhy = false, 0, 0, 0, {}
+	FIX.showBlockers()
+	FIX.showGhosts()
+	cancel, skip = false, false
+	stats = { placed = 0, scaffold = 0 }
+	FIX.pauseWhat = function() return ("%d painted"):format(res.painted) end
+	FIX.showPlanOff()
+	FIX.ui.mode(true)
+	running, paused = true, false
+	pcall(FIX.guardStart)
+	FIX.ui.pauseLook()
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, true, true
+	FIX.ui.progress("Painting " .. title, 0, total, nil, "parts")
+	local oldPace = FIX.pace
+	local ok, err = xpcall(function()
+		for i = 3, 1, -1 do
+			keepIdentity()
+			hud.Text = "Starting in " .. i .. ". Keep your mouse still"
+			task.wait(1)
+		end
+		FIX.io.hold()
+		if fast then
+			FIX.paintFast(items, mineRef, groups, total, res, title)
+		else
+			FIX.paintSweeps(items, mineRef, groups, total, res, title)
+		end
+	end, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+	running, paused = false, false
+	FIX.pauseWhat = nil
+	pcall(FIX.showBlockers) -- (whatever was made unclickable for a click is clickable again)
+	pcall(FIX.showGhosts)
+	FIX.io.release()
+	keepIdentity()
+	pcall(FIX.leavePaint)
+	FIX.pace = oldPace
+	FIX.ui.mode(false)
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false
+	-- what is left: look at the plot again
+	local okLeft, jobsLeft, tallyLeft = pcall(FIX.paintJobs, items, mineRef)
+	local left = okLeft and #jobsLeft or nil
+	local hiddenLeft, missedLeft = 0, 0
+	for _, j in ipairs(okLeft and jobsLeft or {}) do
+		if res.unreachable[j.part] then
+			hiddenLeft = hiddenLeft + 1
+		elseif res.failedPart[j.part] or res.skippedPart[j.part] then
+			missedLeft = missedLeft + 1
+		end
+	end
+	local lines = { ("== colors from \"%s\": %d parts in %d colors to paint, %d round%s%s%s"):format(title, total, #groups, res.rounds, res.rounds == 1 and "" or "s",
+		fast and " (fast)" or "", force and " (all painted again)" or ""),
+		("painted %d, already right %d, hidden %d, missed %d, left alone after repeated misses %d, blocks gone %d"):format(
+			res.painted, res.right, res.hidden, res.failed, res.skipped, res.gone) }
+	for why, n in pairs(res.why) do lines[#lines + 1] = ("miss reason x%d: %s"):format(n, why) end
+	for name, n in pairs(res.failedBy) do lines[#lines + 1] = ("missed on %s x%d"):format(name, n) end
+	for name, n in pairs(res.hiddenBy) do lines[#lines + 1] = ("hidden on %s x%d"):format(name, n) end
+	for _, n in ipairs(res.notes) do lines[#lines + 1] = n end
+	for _, l in ipairs(res.roundLog or {}) do lines[#lines + 1] = l end
+	if (res.reverted or 0) > 0 then
+		lines[#lines + 1] = ("%d part%s painted before had the wrong colour again at the start of a later round"):format(res.reverted, res.reverted == 1 and "" or "s")
+	end
+	do
+		local whys = {}
+		for why, n in pairs(FIX.seeWhy or {}) do whys[#whys + 1] = ("%s x%d"):format(why, n) end
+		table.sort(whys)
+		if #whys > 0 then lines[#lines + 1] = "covered parts that did not work: " .. table.concat(whys, ", ") end
+	end
+	if FIX.settings.see == false then lines[#lines + 1] = "covered parts were left alone (switched off in Options)" end
+	if (FIX.seeTried or 0) > 0 then
+		lines[#lines + 1] = ("covered parts: clicked through the blocks in front %d time%s, %d painted%s"):format(
+			FIX.seeTried, FIX.seeTried == 1 and "" or "s", FIX.seeOk or 0, FIX.seeBroken and " (the game did not let clicks through, so it stopped trying)" or "")
+	end
+	if okLeft then
+		lines[#lines + 1] = ("at the end: %d part%s still differ%s (%d hidden, %d would not take the paint)"):format(
+			left, left == 1 and "" or "s", left == 1 and "s" or "", hiddenLeft, missedLeft)
+		for i, j in ipairs(jobsLeft) do
+			if i > 12 then lines[#lines + 1] = ("... and %d more"):format(#jobsLeft - 12) break end
+			local why = res.unreachable[j.part] and "hidden" or res.failedPart[j.part] or (res.skippedPart[j.part] and "left alone after repeated misses") or "not reached"
+			lines[#lines + 1] = ("left: %s part %d at %.0f,%.0f,%.0f: %s"):format(j.name, j.idx, j.at.X, j.at.Y, j.at.Z, why)
+		end
+	end
+	if fast then
+		lines[#lines + 1] = ("fast: %s, %d answered no, %.1f s sending%s"):format(res.learned and "paint message found with one click" or
+			(res.fastFailed and "did not start" or "paint message known from earlier"), res.fastNo or 0, res.fastTime or 0,
+			(res.toCamera or 0) > 0 and (", %d left for the camera"):format(res.toCamera) or "")
+	end
+	if res.stop then lines[#lines + 1] = "stopped early: " .. tostring(res.stop) end
+	if not ok then lines[#lines + 1] = tostring(err) end
+	lastReport = lines
+	local parts = { ("Colors: %d part%s painted"):format(res.painted, res.painted == 1 and "" or "s") }
+	if res.rounds > 1 then parts[1] = parts[1] .. (" in %d rounds"):format(res.rounds) end
+	if res.right > 0 then parts[#parts + 1] = ("%d already right"):format(res.right) end
+	local text = table.concat(parts, ", ") .. "."
+	if fast and res.fastFailed then
+		text = text .. (" Fast painting could not start (%s), so the camera painted them."):format(res.fastFailed)
+	elseif fast and (res.toCamera or 0) > 0 then
+		text = text .. (" %d part%s did not take the fast paint and went to the camera."):format(res.toCamera, res.toCamera == 1 and "" or "s")
+	end
+	if (FIX.seeOk or 0) > 0 then text = text .. (" %d covered part%s painted through the blocks in front."):format(FIX.seeOk, FIX.seeOk == 1 and "" or "s") end
+	if hiddenLeft > 0 and FIX.settings.see == false then
+		text = text .. (" %d covered part%s left alone, because that is switched off in Options."):format(hiddenLeft, hiddenLeft == 1 and " was" or "s were")
+	elseif hiddenLeft > 0 then
+		text = text .. (" %d part%s hidden inside the build, so no click can reach %s."):format(hiddenLeft, hiddenLeft == 1 and " is" or "s are", hiddenLeft == 1 and "it" or "them")
+	end
+	if missedLeft > 0 then text = text .. (" %d would not take the paint."):format(missedLeft) end
+	local other = (left or 0) - hiddenLeft - missedLeft
+	if other > 0 and not cancel and not res.stop then text = text .. (" %d part%s still differ%s from the saved colors."):format(other, other == 1 and "" or "s", other == 1 and "s" or "") end
+	if res.stop then text = text .. " Stopped: " .. tostring(res.stop) .. "." elseif cancel then text = text .. (force and " Stopped by you." or " Stopped by you. Paint again to carry on: only the parts that are still different are painted.") end
+	text = text .. (okLeft and notes(tallyLeft) or "")
+	if not ok then text = text .. "\n" .. tostring(err) end
+	if missedLeft > 0 or (left or 0) > 0 or not ok then text = text .. "\nCopy report (under Details) has all of it, ready to paste in the chat." end
+	out.Text = text
+	print("[skyprint] " .. text)
+	if not cancel then
+		local clean = ok and not res.stop and (left or 0) == 0
+		FIX.alert(clean and "Colors copied" or "Colors copied with gaps",
+			("%s: %d painted, %d already right%s."):format(title, res.painted, res.right,
+				(left or 0) > 0 and (", " .. left .. " still differ") or ""), clean)
+	end
+	FIX.ui.toast(res.stop and "Painting stopped" or "Colors copied", res.stop and "warn" or nil)
+	FIX.ui.restudy()
+end)
+
+---------------------------------------------------------------- copying block settings
+-- Measured live (7624): another player's settings never reach your game while their build is parked (its Configuration folders come
+-- empty), and while they fly the Configuration values are placeholders (-99, false) and every key is blank. But the game sets up the
+-- moving parts of a flying plane from the real settings, and those parts are the same in every player's game:
+--   MotorBlock:  HingeConstraint.MotorMaxTorque = MaxTorque x 1,000,000; Main.CanCollide = Collision; AngularVelocity = +-Speed while its
+--				key is held (0 otherwise)
+--   MotorBlock2 (as a servo): ServoMaxTorque = MaxTorque x 10,000,000; AngularSpeed = Speed; UpperAngle = MaxAngle once one of its keys
+--				was used (0 before)
+--   HingeBlock:  UpperAngle = MaxAngle (its friction is set later by the pilot's own game, so others never see it)
+--   PistonStd:   the enabled constraint says Legacy; the new one (Prismatic2) has Speed and ServoMaxForce = MaxForce x 1000
+-- Your own blocks show their real Configuration values, and the configure tool (hotbar key 3) edits them: a click on a block opens its
+-- menu; a number is a TextBox (focus, text, enter); an on/off is a button that reacts to the mouse going down. The game then sends the
+-- change itself (UpdateValue, with its own security code), the same as when you do it by hand.
+FIX.SET = { WAIT = 30, AGAIN = 3, MATCH = 0.35, SWEEPS = 2, KEEP = 40,
+	WATCH = 600, EVERY = 5, TICK = 0.25, SPAWN_DONE = 2 } -- (a flying plane is looked at again every EVERY s for WATCH s, and a block the moment a key changes it)
+-- (SPAWN_DONE: a compress block or an angle lock that acts within this many seconds of being first seen acted at spawn, that is Powered;
+-- measured: about 0.6 s after the plane loaded. Later it was a key press.)
+FIX.setsLive = FIX.setsLive or {} -- [player] = their plane, while it flies and is being watched
+FIX.SET_READ = {}
+FIX.book = FIX.book or {} -- [player] = { at = os.time(), list = { { name, at = Vector3 from their seat, set } } }
+
+function FIX.setNum(v) return math.floor(v * 1000 + 0.5) / 1000 end
+function FIX.setChild(b, name, class)
+	local x = b:FindFirstChild(name)
+	return (x and x:IsA(class)) and x or nil
+end
+function FIX.setCopy(set)
+	local c = {}
+	for k, v in pairs(set or {}) do c[k] = v end
+	return c
+end
+function FIX.setEqual(a, b)
+	if type(a) == "number" and type(b) == "number" then return math.abs(a - b) <= math.max(0.0015, math.abs(b) * 0.002) end
+	return a == b
+end
+function FIX.setSame(a, b)
+	if a == nil or b == nil then return a == b end
+	for k, v in pairs(a) do if not FIX.setEqual(b[k], v) then return false end end
+	for k in pairs(b) do if a[k] == nil then return false end end
+	return true
+end
+function FIX.setCount(snap)
+	local n = 0
+	for _, r in ipairs(snap and snap.records or {}) do
+		if r.set and next(r.set) ~= nil then n = n + 1 end
+	end
+	return n
+end
+-- A number as it is typed into the game's box.
+function FIX.setText(v)
+	if math.abs(v - math.floor(v + 0.5)) < 1e-9 then return tostring(math.floor(v + 0.5)) end
+	return (("%.3f"):format(v):gsub("0+$", ""):gsub("%.$", ""))
+end
+
+-- Both motors: Collision is their base's CanCollide; Invisible (new in 7629) makes both of their parts fully see-through.
+function FIX.setReadShell(b, s)
+	local main, other = FIX.setChild(b, "Main", "BasePart"), FIX.setChild(b, "Other", "BasePart")
+	local function gone(p) return (tonumber(p.Transparency) or 0) > 0.99 end
+	if main then
+		s.Collision = main.CanCollide
+		s.Invisible = gone(main) and (other == nil or gone(other))
+	end
+	return s
+end
+FIX.SET_READ.MotorBlock = function(b)
+	local s = {}
+	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
+	if h and h.ActuatorType == Enum.ActuatorType.Motor then
+		if h.MotorMaxTorque > 0 then s.MaxTorque = FIX.setNum(h.MotorMaxTorque / 1e6) end
+		local av = tonumber(h.AngularVelocity) or 0
+		if av ~= 0 then s.Speed = FIX.setNum(math.abs(av)) end
+	end
+	return FIX.setReadShell(b, s)
+end
+FIX.SET_READ.MotorBlock2 = function(b)
+	local s = {}
+	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
+	if h and h.ActuatorType == Enum.ActuatorType.Servo then
+		local smt, speed, up = tonumber(h.ServoMaxTorque) or 0, tonumber(h.AngularSpeed) or 0, tonumber(h.UpperAngle) or 0
+		if smt >= 1e7 then s.MaxTorque = FIX.setNum(smt / 1e7) end
+		if speed > 0 then s.Speed = FIX.setNum(speed) end
+		if h.LimitsEnabled and up > 0 then
+			s[".MaxAngle"] = FIX.setNum(up)
+			s.Servo = true -- (its angle only shows in servo mode, and its menu shows the angle only then)
+		end
+	end
+	return FIX.setReadShell(b, s)
+end
+FIX.SET_READ.HingeBlock = function(b)
+	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
+	if h and h.LimitsEnabled then return { MaxAngle = FIX.setNum(h.UpperAngle) } end
+	return {}
+end
+function FIX.setReadPiston(b)
+	local old = FIX.setChild(b, "Prismatic", "PrismaticConstraint")
+	local new = b:FindFirstChild("Prismatic2")
+	if new and not (new:IsA("PrismaticConstraint") or new:IsA("CylindricalConstraint")) then new = nil end
+	if new and new.Enabled then
+		return { Legacy = false, Speed = FIX.setNum(new.Speed), MaxForce = FIX.setNum(new.ServoMaxForce / 1000) }
+	elseif old and old.Enabled then
+		return { Legacy = true }
+	end
+	return {}
+end
+FIX.SET_READ.PistonStd = FIX.setReadPiston
+
+-- All of the following were measured on a flying plane against the values set in its owner's menu (another player's settings list
+-- shows -99; the parts, lights and springs carry the real values).
+-- A small part's Size X/Y/Z is its part's size / 2.5.
+function FIX.setReadSize(b)
+	local p = FIX.setChild(b, "SPart", "BasePart")
+	if not p then return {} end
+	return { ["Size X"] = FIX.setNum(p.Size.X / 2.5), ["Size Y"] = FIX.setNum(p.Size.Y / 2.5), ["Size Z"] = FIX.setNum(p.Size.Z / 2.5) }
+end
+FIX.SET_READ.SmallPart = FIX.setReadSize
+FIX.SET_READ.SmallWedge = FIX.setReadSize
+FIX.SET_READ.SmallCylinder = FIX.setReadSize
+
+-- A text block: its label shows the text, size and scaling, the font's weight and style (Bold, Italic) and the outline's thickness.
+-- An empty text shows as "Configure to edit" and is left out.
+function FIX.setReadText(b)
+	local label = b:FindFirstChildWhichIsA("TextLabel", true)
+	if not label then return {} end
+	local s = { TextSize = FIX.setNum(label.TextSize), TextScaled = label.TextScaled == true }
+	local text = label.Text
+	if type(text) == "string" and text ~= "" and text ~= "Configure to edit" then s.Text = text end
+	local okF, face = pcall(function() return label.FontFace end)
+	if okF and face then
+		s.Bold = face.Weight == Enum.FontWeight.Bold
+		s.Italic = face.Style == Enum.FontStyle.Italic
+	end
+	local stroke = label:FindFirstChildWhichIsA("UIStroke")
+	s.Outline = (stroke and stroke.Enabled) and FIX.setNum(stroke.Thickness) or 0
+	return s
+end
+for _, n in ipairs({ "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3" }) do FIX.SET_READ[n] = FIX.setReadText end
+
+-- Logic blocks (new in 7629, measured the same way). A laser gate carries its range as an attribute, and its beam is off when it is set not to
+-- be visible; the box of a zone sensor is 2.5 studs high for each step of its range, less 0.3, carries its angle and shows only when it is set to
+-- be visible; a number display has the outline and the style of a text. What is on a Logic Board, a player detector's range, a pressure plate's
+-- weight, a button's time and whom a sensor reacts to never show.
+FIX.SET_READ.LaserGate = function(b)
+	local r = tonumber(b:GetAttribute("Range"))
+	if not r then return {} end
+	local beam = b:FindFirstChildWhichIsA("Beam", true)
+	return { Range = FIX.setNum(r), Visible = beam and beam.Enabled }
+end
+FIX.SET_READ.ZoneSensor = function(b)
+	local z = b:FindFirstChildWhichIsA("BoxHandleAdornment", true)
+	if not z then return {} end
+	return { Range = FIX.setNum((z.Size.Y + 0.3) / 2.5), Angle = FIX.setNum(tonumber(z:GetAttribute("Angle")) or 0), Visible = z.Visible == true }
+end
+FIX.SET_READ.NumberDisplay = function(b)
+	local s = FIX.setReadText(b)
+	return s.Outline and { Outline = s.Outline, Bold = s.Bold, Italic = s.Italic } or {}
+end
+
+-- A light block: its light's range, brightness and shadows (and a spotlight's angle).
+function FIX.setReadLight(b)
+	local l = b:FindFirstChildWhichIsA("Light", true)
+	if not l then return {} end
+	local s = { Range = FIX.setNum(l.Range), Brightness = FIX.setNum(l.Brightness), Shadows = l.Shadows == true }
+	if l:IsA("SpotLight") then s.Angle = FIX.setNum(l.Angle) end
+	return s
+end
+for _, n in ipairs({ "Light", "HalfLight", "SpotLight", "WingLight" }) do FIX.SET_READ[n] = FIX.setReadLight end
+
+-- Suspension: its spring's stiffness (x1000), damping, coils, thickness and length limit. (Free length came out close but not exact, so
+-- it is left out.)
+FIX.SET_READ.SuspensionBlock = function(b)
+	local sp = FIX.setChild(b, "Spring", "SpringConstraint")
+	if not sp then return {} end
+	return { Stiffness = FIX.setNum(sp.Stiffness / 1000), Damping = FIX.setNum(sp.Damping), Coils = FIX.setNum(sp.Coils),
+		Thickness = FIX.setNum(sp.Thickness), ["Length Limit"] = sp.LimitsEnabled == true }
+end
+FIX.SET_READ.Rope = function(b)
+	local r = FIX.setChild(b, "Rope", "RopeConstraint")
+	if not r then return {} end
+	return { Thickness = FIX.setNum(r.Thickness), Restitution = FIX.setNum(r.Restitution) }
+end
+-- Rope 2: thickness is the width of its first section (RopeParts.Rope0), friction the square root of its ball joints' friction torque.
+FIX.SET_READ.Rope2 = function(b)
+	local s = {}
+	local parts = b:FindFirstChild("RopeParts")
+	local part = parts and FIX.setChild(parts, "Rope0", "BasePart")
+	if part then s.Thickness = FIX.setNum(part.Size.Y) end
+	local bs = b:FindFirstChildWhichIsA("BallSocketConstraint", true)
+	local t = bs and tonumber(bs.MaxFrictionTorque)
+	if t and t >= 0 then s.Friction = FIX.setNum(math.sqrt(t)) end
+	return s
+end
+function FIX.setReadFriction(partName)
+	return function(b)
+		local p = FIX.setChild(b, partName, "BasePart")
+		local okP, props = pcall(function() return p and p.CurrentPhysicalProperties end)
+		if not (okP and props) then return {} end
+		return { Friction = FIX.setNum(props.Friction) }
+	end
+end
+FIX.SET_READ.Wheel = FIX.setReadFriction("Wheel")
+FIX.SET_READ.FrictionBlock = FIX.setReadFriction("BlockStd")
+
+-- Compress blocks and angle locks act once (squeeze, lock) and are then marked Done. Powered ones act at spawn (measured: about 0.6 s
+-- after the plane loaded); the others when their key is pressed. Returns "waiting", "spawn", "key", or "done" (it had acted before it
+-- was first seen, so when is not known).
+FIX.setSeen = FIX.setSeen or setmetatable({}, { __mode = "k" })
+function FIX.setDoneHow(b)
+	local seen = FIX.setSeen[b]
+	if not seen then
+		seen = { t0 = os.clock(), was = b:GetAttribute("Done") == true }
+		FIX.setSeen[b] = seen
+		if not seen.was then
+			pcall(function()
+				local conn
+				conn = b:GetAttributeChangedSignal("Done"):Connect(function()
+					if seen.doneAt == nil then seen.doneAt = os.clock() end
+					if conn then conn:Disconnect() end
+				end)
+			end)
+		end
+	end
+	if b:GetAttribute("Done") ~= true then return "waiting" end
+	if seen.was then return "done" end
+	local at = seen.doneAt or os.clock()
+	return (at - seen.t0 <= FIX.SET.SPAWN_DONE) and "spawn" or "key"
+end
+-- A compress block: squeezed, its part is 2.5 x (1 + Distance) tall (measured: Distance 1 -> 5, 0.5 -> 3.75).
+FIX.SET_READ.CompressionBlock = function(b)
+	local how = FIX.setDoneHow(b)
+	if how == "waiting" then return { Powered = false } end
+	local s = {}
+	if how == "spawn" then s.Powered = true elseif how == "key" then s.Powered = false end
+	local c = FIX.setChild(b, "CompressedBlock", "BasePart")
+	if c then
+		local d = c.Size.Y / 2.5 - 1
+		if d >= -0.55 and d <= 1.05 then s.Distance = FIX.setNum(math.clamp(d, -0.5, 1)) end
+	end
+	return s
+end
+-- An angle lock: locked, its Other part is turned Angle - 90 degrees from its Main part (an unused one sits at -90; measured -18.42 ->
+-- -108.42).
+FIX.SET_READ.AngleLock = function(b)
+	local how = FIX.setDoneHow(b)
+	if how == "waiting" then return { Powered = false } end
+	local s = {}
+	if how == "spawn" then s.Powered = true elseif how == "key" then s.Powered = false end
+	local m, o = FIX.setChild(b, "Main", "BasePart"), FIX.setChild(b, "Other", "BasePart")
+	if m and o then
+		local _, _, z = m.CFrame:ToObjectSpace(o.CFrame):ToEulerAnglesXYZ()
+		local a = math.deg(z) + 90
+		if a >= -90.5 and a <= 90.5 then s.Angle = FIX.setNum(math.clamp(a, -90, 90)) end
+	end
+	return s
+end
+
+-- One block of a flying plane: { name, at (from its seat, `frame`), set, inst }, or nil when no settings of it show.
+function FIX.readBlock(b, frame)
+	local read = b:IsA("Model") and FIX.SET_READ[b.Name]
+	if not read then return nil end
+	local ok, set = pcall(read, b)
+	if not (ok and type(set) == "table" and next(set) ~= nil) then return nil end
+	local okAt, at = pcall(function() return frame:PointToObjectSpace(b:GetPivot().Position) end)
+	if not okAt then return nil end
+	return { name = b.Name, at = at, set = set, inst = b }
+end
+
+-- The settings that show on a flying plane: a list of { name, at (from its seat), set, inst }, or nil when it has no seat.
+function FIX.readPlane(plane)
+	local seat = plane:FindFirstChild(GAME.SEAT)
+	if not (seat and seat:IsA("Model")) then return nil end
+	local frame = seat:GetPivot()
+	local list = {}
+	for _, b in ipairs(plane:GetChildren()) do
+		local one = FIX.readBlock(b, frame)
+		if one then list[#list + 1] = one end
+	end
+	return list
+end
+
+-- Adds a later look at the same plane to an earlier one: the same blocks (by instance, wherever they are now) get the newer values.
+-- A block that was not in the first look is left out: every block is there when a plane has loaded, and by the time of a later look
+-- compression and moving parts may have put it anywhere. Returns whether anything changed.
+function FIX.setMerge(list, more)
+	local by, changed = {}, false
+	for _, e in ipairs(list) do
+		if e.inst ~= nil then by[e.inst] = e end
+	end
+	for _, b in ipairs(more) do
+		local e = b.inst ~= nil and by[b.inst]
+		if e then
+			for k, v in pairs(b.set) do
+				if not FIX.setEqual(e.set[k], v) then e.set[k] = v changed = true end
+			end
+		end
+	end
+	return changed
+end
+
+---- how far the settings of a plane or a build are
+-- What a block's settings still miss that only shows later: "speed" (a motor's speed shows only while its key is held) or "angle" (a
+-- servo motor's angle shows once its key was used). nil when everything that can show for it has shown.
+function FIX.setNeed(name, set)
+	set = set or {}
+	if name == "MotorBlock" and set.Speed == nil then return "speed" end
+	if name == "MotorBlock2" and set.Speed ~= nil and set[".MaxAngle"] == nil then return "angle" end
+	return nil
+end
+
+-- How far the settings read off a player's plane are: nil when nothing was read, else { total, done, speed, angle (blocks still waiting
+-- for those), ready, live (their plane is up and being watched), late (read while it was already flying), at }.
+function FIX.setState(owner)
+	local e = owner and FIX.book[owner]
+	if not e then return nil end
+	local st = { total = #e.list, done = 0, speed = 0, angle = 0, at = e.at, late = e.late or nil, live = FIX.setsLive[owner] ~= nil }
+	for _, b in ipairs(e.list) do
+		local need = FIX.setNeed(b.name, b.set)
+		if need then st[need] = st[need] + 1 else st.done = st.done + 1 end
+	end
+	st.complete = st.total > 0 and st.done == st.total
+	st.ready = st.complete and not st.late -- (a look taken mid-flight may be off where parts had moved: never called ready)
+	return st
+end
+
+-- "the speed of 3 motors and the angle of 1 servo motor"
+function FIX.setMissText(speed, angle)
+	local parts = {}
+	if speed > 0 then parts[#parts + 1] = ("the speed of %d motor%s"):format(speed, speed == 1 and "" or "s") end
+	if angle > 0 then parts[#parts + 1] = ("the angle of %d servo motor%s"):format(angle, angle == 1 and "" or "s") end
+	return table.concat(parts, " and ")
+end
+
+-- The Settings line of a player's build you picked.
+function FIX.setStateText(owner)
+	local st = FIX.setState(owner)
+	if not st then
+		return "Settings: not read yet. They are read when this player spawns their plane while you are here."
+	end
+	local text
+	if st.ready then
+		text = ("Settings: ready. All %d blocks with settings were read off their plane (%s)."):format(st.total, FIX.ago(st.at))
+	elseif st.complete then
+		text = ("Settings: %d blocks read (%s), but mid-flight: their plane was already flying when the script started, so blocks on parts that had moved may not line up with their build. When they spawn again while you are here, a full read replaces it."):format(st.total, FIX.ago(st.at))
+		return text .. " Copy settings sets what lines up; keys are never copied."
+	else
+		text = ("Settings: %d of %d blocks complete (%s). Still missing %s: those show only when they use those keys."):format(
+			st.done, st.total, FIX.ago(st.at), FIX.setMissText(st.speed, st.angle))
+		text = text .. (st.live and " Their plane is up and being watched."
+			or " They come in the next time this player flies and uses them while you are here.")
+	end
+	if st.late then
+		text = text .. " (Read while their plane was already flying, so blocks on moving parts may not line up. A fresh spawn gives a full read.)"
+	end
+	return text .. " Copy settings sets what is there; keys are never copied."
+end
+
+-- How many blocks of a saved build can have settings (cap), have some (with), and have all that can show (done).
+function FIX.setTally(snap)
+	local t = { cap = 0, with = 0, done = 0, speed = 0, angle = 0 }
+	for _, r in ipairs(snap and snap.records or {}) do
+		if FIX.SET_READ[r.name] then
+			t.cap = t.cap + 1
+			if r.set and next(r.set) ~= nil then
+				t.with = t.with + 1
+				local need = FIX.setNeed(r.name, r.set)
+				if need then t[need] = t[need] + 1 else t.done = t.done + 1 end
+			end
+		end
+	end
+	return t
+end
+
+-- The Settings line of a saved build you picked (nil when it has none).
+function FIX.setsSavedText(snap)
+	local t = FIX.setTally(snap)
+	if t.with == 0 then return nil end
+	if t.done == t.cap then
+		return ("Settings: ready. All %d blocks with settings have theirs; Copy settings sets them on your copy (keys are not included)."):format(t.cap)
+			.. FIX.retypeNote(snap)
+	end
+	local bits = {}
+	if t.speed + t.angle > 0 then bits[#bits + 1] = "still missing " .. FIX.setMissText(t.speed, t.angle) end
+	if t.cap > t.with then bits[#bits + 1] = ("%d block%s had nothing read"):format(t.cap - t.with, t.cap - t.with == 1 and "" or "s") end
+	local who = (snap.source and snap.source ~= "") and snap.source or "its owner"
+	return ("Settings: %d of %d blocks complete (%s). The rest come in when %s flies and uses those keys while you are here. Copy settings sets what is there (keys are not included)."):format(
+		t.done, t.cap, table.concat(bits, "; "), who) .. FIX.retypeNote(snap)
+end
+
+-- " Their plane showed that 19 blocks which look alike in a parked build are servo motors; this copy uses those." (or "")
+function FIX.retypeNote(snap)
+	local n = snap and snap.retyped or 0
+	if n <= 0 then return "" end
+	return (" Their plane showed which type %d look-alike block%s really %s (a parked servo motor looks just like a motor); this copy uses those."):format(
+		n, n == 1 and "" or "s", n == 1 and "is" or "are")
+end
+
+-- Puts `line` in place of the Settings line of a status text, or adds it.
+function FIX.setsLine(text, line)
+	local i = text:find("\nSettings: ", 1, true)
+	if not i then return text .. "\n" .. line end
+	local j = text:find("\n", i + 1, true)
+	return text:sub(1, i) .. line .. (j and text:sub(j) or "")
+end
+
+-- The player a build or plane belongs to (by its name).
+function FIX.ownerOf(x)
+	local name = x ~= nil and x.Name
+	if type(name) ~= "string" then return nil end
+	return (name:gsub(" Aircraft$", ""))
+end
+
+-- Does this player matter to you right now: their build is picked, or one of theirs is saved in your library?
+function FIX.setsRelevant(owner)
+	local s = selected
+	if s ~= nil then
+		if type(s) == "table" then
+			if s.source == owner then return true end
+		elseif FIX.ownerOf(s) == owner then
+			return true
+		end
+	end
+	for _, snap in pairs(FIX.lib) do
+		if snap.source == owner then return true end
+	end
+	return false
+end
+
+-- After what is known about a player's settings changed: their card is brought up to date, and when the build you picked (or one of
+-- theirs that you saved) has just become ready, a sound and a note say so.
+function FIX.setsNews(owner, wasReady, newFlight)
+	pcall(function() FIX.ui.setsLook(owner) end)
+	pcall(function() FIX.ui.libLook() end)
+	local st = FIX.setState(owner)
+	if not st or not FIX.setsRelevant(owner) then return end
+	if st.ready and not wasReady then
+		pcall(FIX.alert, "Settings ready", ("%s's settings are complete (%d blocks). Press Copy settings to put them on your copy."):format(owner, st.total), true)
+		pcall(FIX.ui.toast, ("%s's settings are ready"):format(owner))
+	elseif newFlight and not st.complete then
+		pcall(FIX.ui.toast, ("Reading %s's settings: %d of %d blocks complete"):format(owner, st.done, st.total))
+	end
+end
+
+-- Two block types that look exactly alike (the same parts, sizes and meshes), so a parked build cannot tell them apart.
+function FIX.sameShape(a, b)
+	if a == b then return true end
+	local ok, c = pcall(loadCatalog)
+	local ra, rb = ok and c.byName[a], ok and c.byName[b]
+	return ra ~= nil and rb ~= nil and ra.full == rb.full
+end
+
+-- Gives a saved build the settings read off its owner's plane (blocks found by kind and by where they are from the seat).
+-- With `fixTypes` (only when a build is saved: the type is part of its ID), a block whose type was a guess between look-alikes
+-- takes the type the plane shows in that spot: a parked servo motor looks just like a motor, a flying one says what it is.
+-- Returns how many blocks got settings, and how many changed type.
+function FIX.bookApply(snap, owner, fixTypes)
+	owner = owner or (snap and snap.source)
+	local entry = owner and FIX.book[owner]
+	if not (entry and snap and snap.records) then return 0, 0 end
+	local seat
+	for _, r in ipairs(snap.records) do
+		if r.name == GAME.SEAT then seat = r break end
+	end
+	if not seat then return 0, 0 end
+	local byName, read = {}, {}
+	for _, b in ipairs(entry.list) do read[b.name] = true end
+	for _, r in ipairs(snap.records) do
+		local keep = FIX.SET_READ[r.name] ~= nil
+		if not keep and fixTypes and r.guess then
+			for name in pairs(read) do
+				if FIX.sameShape(r.name, name) then keep = true break end
+			end
+		end
+		if keep then
+			local l = byName[r.name] or {}
+			byName[r.name] = l
+			l[#l + 1] = r
+		end
+	end
+	-- every pair that is close enough, the closest pairs first: a block always gets the reading taken right on it, even when another
+	-- reading (of a part that had moved, say) comes earlier in the list
+	local cands = {}
+	for i, b in ipairs(entry.list) do
+		local want = seat.rel:PointToWorldSpace(b.at)
+		for name, list in pairs(byName) do
+			local same = name == b.name
+			if same or (fixTypes and FIX.sameShape(name, b.name)) then
+				for _, r in ipairs(list) do
+					if same or r.guess then
+						local d = (r.rel.Position - want).Magnitude
+						if d <= FIX.SET.MATCH then cands[#cands + 1] = { b = b, r = r, d = d, i = i, retype = not same } end
+					end
+				end
+			end
+		end
+	end
+	table.sort(cands, function(x, y)
+		if x.d ~= y.d then return x.d < y.d end
+		if x.retype ~= y.retype then return not x.retype end
+		return x.i < y.i
+	end)
+	local n, retyped, usedR, usedB = 0, 0, {}, {}
+	for _, c in ipairs(cands) do
+		if not usedR[c.r] and not usedB[c.b] then
+			usedR[c.r], usedB[c.b] = true, true
+			if c.retype then
+				c.r.name, c.r.guess = c.b.name, nil
+				retyped = retyped + 1
+			end
+			c.r.set = FIX.setCopy(c.b.set)
+			n = n + 1
+		end
+	end
+	if retyped > 0 then snap.retyped = (snap.retyped or 0) + retyped end
+	return n, retyped
+end
+
+function FIX.bookFile() return FIX.ROOT .. "/settings_book.json" end
+function FIX.bookSave()
+	if FIX.dead or not FIX.canSave() then return end
+	local data = {}
+	for who, e in pairs(FIX.book) do
+		local rows = {}
+		for _, b in ipairs(e.list) do
+			rows[#rows + 1] = { n = b.name, p = { FIX.setNum(b.at.X), FIX.setNum(b.at.Y), FIX.setNum(b.at.Z) }, s = b.set }
+		end
+		data[who] = { at = e.at, list = rows, v = 3, late = e.late or nil }
+	end
+	pcall(function()
+		FIX.ensureFolders()
+		writefile(FIX.bookFile(), game:GetService("HttpService"):JSONEncode(data))
+	end)
+end
+function FIX.bookLoad()
+	local ok, text = pcall(readfile, FIX.bookFile())
+	if not ok or type(text) ~= "string" or text == "" then return end
+	local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
+	if not okJson or type(data) ~= "table" then return end
+	-- (only lists kept by this version: 2.23 got extra copies of blocks off moving parts, and before v3 a plane was looked at a second
+	-- after it had loaded, when its parts had often moved already. Saved builds keep what they got.)
+	for who, e in pairs(data) do
+		if type(e) == "table" and type(e.list) == "table" and e.v == 3 then
+			local list = {}
+			for _, row in ipairs(e.list) do
+				if type(row) == "table" and type(row.n) == "string" and type(row.p) == "table" and type(row.s) == "table" then
+					list[#list + 1] = { name = row.n, at = Vector3.new(tonumber(row.p[1]) or 0, tonumber(row.p[2]) or 0, tonumber(row.p[3]) or 0), set = row.s }
+				end
+			end
+			FIX.book[tostring(who)] = { at = tonumber(e.at) or 0, list = list, late = e.late == true or nil }
+		end
+	end
+end
+
+-- Keeps what was read off a player's plane, and adds it to the builds of theirs in the library. A new flight (`flight`: the plane)
+-- replaces what was kept (what only shows later, like a servo's angle, is carried over from the same spot); `during` adds what a later
+-- look at the same flight found, to the same blocks (`inst`) wherever moving parts have taken them by then. `late`: the first look was
+-- taken while the plane was already flying. Returns how many saved builds changed, or nil when nothing new was found.
+function FIX.bookPut(owner, list, during, flight, late)
+	local old = FIX.book[owner]
+	local before = FIX.setState(owner)
+	local wasReady = before ~= nil and before.ready -- (a new flight that is ready at once, like the last one, is no news)
+	local function hitIn(l, b)
+		if b.inst ~= nil then
+			for _, e in ipairs(l) do
+				if e.inst == b.inst then return e end
+			end
+			if during then return nil end -- (a block of this flight that was not seen before: no place to go by)
+		end
+		for _, e in ipairs(l) do
+			if e.name == b.name and (e.at - b.at).Magnitude <= FIX.SET.MATCH then return e end
+		end
+		return nil
+	end
+	if during and not (old and (flight == nil or old.flight == flight)) then return nil end -- (a plane that has been replaced since)
+	if during then
+		local changed = false
+		for _, b in ipairs(list) do
+			local hit = hitIn(old.list, b)
+			if hit then
+				for k, v in pairs(b.set) do
+					if not FIX.setEqual(hit.set[k], v) then hit.set[k] = v changed = true end
+				end
+			elseif b.inst == nil then -- (a block of this flight that was not in its first look is left out, see FIX.setMerge)
+				old.list[#old.list + 1] = b
+				changed = true
+			end
+		end
+		if not changed then return nil end
+		old.at = os.time()
+		list = old.list
+	else
+		if old then
+			for _, b in ipairs(list) do
+				local hit = hitIn(old.list, b)
+				for k, v in pairs(hit and hit.set or {}) do
+					if b.set[k] == nil then b.set[k] = v end
+				end
+			end
+		end
+		FIX.book[owner] = { at = os.time(), list = list, flight = flight, late = late or nil }
+	end
+	local names = {}
+	for who in pairs(FIX.book) do names[#names + 1] = who end
+	if #names > FIX.SET.KEEP then
+		table.sort(names, function(a, b) return (FIX.book[a].at or 0) < (FIX.book[b].at or 0) end)
+		for i = 1, #names - FIX.SET.KEEP do FIX.book[names[i]] = nil end
+	end
+	FIX.bookSave()
+	local added = 0
+	for id, snap in pairs(FIX.lib) do
+		if snap.source == owner then
+			local before = {}
+			for i, r in ipairs(snap.records) do before[i] = r.set end
+			if FIX.bookApply(snap, owner) > 0 then
+				local changed = false
+				for i, r in ipairs(snap.records) do
+					if not FIX.setSame(r.set, before[i]) then changed = true break end
+				end
+				if changed then
+					added = added + 1
+					local code = FIX.encode(snap)
+					FIX.libCode[id] = code
+					if FIX.canSave() then
+						pcall(function()
+							FIX.ensureFolders()
+							writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", code)
+						end)
+					end
+				end
+			end
+		end
+	end
+	local kinds = {}
+	for _, b in ipairs(list) do kinds[b.name] = (kinds[b.name] or 0) + 1 end
+	local parts = {}
+	for k, v in pairs(kinds) do parts[#parts + 1] = ("%s x%d"):format(k, v) end
+	table.sort(parts)
+	FIX.trace(("settings %s %s's plane: %d blocks (%s); saved builds updated: %d"):format(during and "added from" or "read off", owner, #list,
+		table.concat(parts, ", "), added))
+	pcall(FIX.setsNews, owner, wasReady, not during)
+	return added
+end
+
+-- The values that a block's keys drive: a motor's speed shows only while its key is held (a locked motor is a motor only then), a
+-- servo motor's angle once its key was used. Measured on other players' planes: these changes reach your game as they happen.
+FIX.SET_KEYS = { MotorBlock = { "AngularVelocity", "ActuatorType" }, MotorBlock2 = { "UpperAngle", "LimitsEnabled" } }
+FIX.SET_ACTS = { CompressionBlock = true, AngleLock = true } -- (blocks that act once and are then marked Done: looked at again then)
+
+-- Looks at a block of a flying plane again the moment one of the values its keys drive changes, and adds what it finds to `got`.
+-- The connections go into `conns`.
+function FIX.watchKeys(plane, got, conns)
+	local seat = plane:FindFirstChild(GAME.SEAT)
+	if not (seat and seat:IsA("Model")) then return end
+	local later = task.defer or task.spawn
+	for _, b in ipairs(plane:GetChildren()) do
+		local props = b:IsA("Model") and FIX.SET_KEYS[b.Name]
+		local h = props and b:FindFirstChild("HingeConstraint")
+		local acts = b:IsA("Model") and FIX.SET_ACTS[b.Name]
+		if (h and h:IsA("HingeConstraint")) or acts then
+			local queued = false
+			local function seen()
+				if queued then return end
+				queued = true
+				later(function() -- (once the change has fully come in: a key changes more than one value)
+					queued = false
+					if not (b.Parent and seat.Parent) then return end
+					local okF, frame = pcall(function() return seat:GetPivot() end)
+					local one = okF and FIX.readBlock(b, frame)
+					if one then got[#got + 1] = one end
+				end)
+			end
+			if h and h:IsA("HingeConstraint") then
+				for _, p in ipairs(props) do conns[#conns + 1] = h:GetPropertyChangedSignal(p):Connect(seen) end
+			end
+			if acts then conns[#conns + 1] = b:GetAttributeChangedSignal("Done"):Connect(seen) end
+		end
+	end
+end
+
+-- Reads one flying plane: once it has loaded (and once more a little later), then a block again whenever a key changes it, and the
+-- whole plane every EVERY s for the first WATCH s. It stops once everything that can show has shown, or when the plane is gone.
+function FIX.watchPlane(plane, owner, late)
+	local kept = FIX.book[owner]
+	if late and kept and not kept.late then return end -- (what was read at a spawn is better than a look at a plane mid-flight)
+	-- The first look is taken the moment the plane has finished loading: every block still stands where it was built then. (Measured on
+	-- a big plane with compression blocks: 2713 of its 2716 blocks in place at that moment and 0.3 s later, most of them moved 1 s later.)
+	if not plane:GetAttribute("FinishedLoading") then
+		local loaded = false
+		local okC, conn = pcall(function()
+			return plane:GetAttributeChangedSignal("FinishedLoading"):Connect(function() loaded = true end)
+		end)
+		local stop = os.clock() + FIX.SET.WAIT
+		repeat task.wait() until loaded or FIX.dead or not plane.Parent or plane:GetAttribute("FinishedLoading") or os.clock() > stop
+		if okC and conn then pcall(function() conn:Disconnect() end) end
+	end
+	if FIX.dead or not plane.Parent then return end
+	local ok, list = pcall(FIX.readPlane, plane)
+	if not (ok and list and #list > 0) then return end
+	task.wait(FIX.SET.AGAIN)
+	if FIX.dead then return end
+	if plane.Parent then -- (a second look: newer values for the same blocks; the first look's places are kept)
+		local ok2, again = pcall(FIX.readPlane, plane)
+		if ok2 and again then FIX.setMerge(list, again) end
+	end
+	FIX.setsLive[owner] = plane
+	pcall(FIX.bookPut, owner, list, false, plane, late)
+	local got, conns = {}, {}
+	pcall(FIX.watchKeys, plane, got, conns)
+	local started, last = os.clock(), os.clock()
+	while not FIX.dead and plane.Parent do
+		local e, st = FIX.book[owner], FIX.setState(owner)
+		if not (e and e.flight == plane and st) or st.complete then break end
+		task.wait(FIX.SET.TICK)
+		if FIX.dead or not plane.Parent then break end
+		if #got > 0 then
+			local batch = {}
+			for i = 1, #got do batch[i] = got[i] got[i] = nil end
+			pcall(FIX.bookPut, owner, batch, true, plane)
+		end
+		local now = os.clock()
+		if now - started < FIX.SET.WATCH and now - last >= FIX.SET.EVERY then
+			last = now
+			local ok3, more = pcall(FIX.readPlane, plane)
+			if ok3 and more and #more > 0 then pcall(FIX.bookPut, owner, more, true, plane) end
+		end
+	end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	if FIX.setsLive[owner] == plane then FIX.setsLive[owner] = nil end
+	local e = FIX.book[owner]
+	if e and e.flight == plane then -- (the plane is done with: its blocks are let go)
+		e.flight = nil
+		for _, b in ipairs(e.list) do b.inst = nil end
+	end
+	pcall(FIX.setsNews, owner, true, false)
+end
+
+-- Watches for planes being spawned (and the ones flying already when the script starts) and reads each one (FIX.watchPlane).
+function FIX.watchPlanes()
+	local function look(plane, late)
+		if not (plane:IsA("Model") and plane.Name:match(" Aircraft$")) then return end
+		local owner = plane.Name:gsub(" Aircraft$", "")
+		if owner == lp.Name and not FIX.bookSelf then return end
+		task.spawn(FIX.watchPlane, plane, owner, late)
+	end
+	connect(workspace.ChildAdded, function(c) look(c, nil) end)
+	for _, c in ipairs(workspace:GetChildren()) do look(c, true) end
+end
+
+-- After a build has finished: Copy settings starts by itself when the switch on the Settings tab is on and settings were read for that
+-- build. It waits until the build has let go of the window. Returns true when it was started.
+function FIX.autoSettings(src)
+	if FIX.settings.autoSets == false or type(src) ~= "table" or not src.records then return false end
+	pcall(FIX.bookApply, src)
+	if FIX.setCount(src) == 0 then
+		local who = (src.source and src.source ~= "") and src.source or "its owner"
+		out.Text = out.Text .. ("\nSettings: none read for this build yet, so none were copied. When %s spawns their plane while you are here, their row under Players says \"Settings ready\" once all of them have shown; then press Copy settings."):format(who)
+		return false
+	end
+	task.spawn(function()
+		local stop = os.clock() + 10
+		repeat task.wait(0.2) until (not busy and not running) or os.clock() > stop
+		if busy or running then return end
+		FIX.on.settings(src, true)
+	end)
+	return true
+end
+
+---------------------------------------------------------------- copying settings onto your blocks
+-- The game's configure tool (key 3) opens a block's menu with a click, and that menu has a Copy and a Paste button. Blocks of one kind
+-- that end up with the same settings form a group: one of them is set (or already is right), its settings are copied, and every other
+-- block of the group gets them pasted. What a paste cannot do is typed into the menu.
+-- Measured in the live game:
+--   * BuildGUI2.Bindables.ConfigBlockSelected fires with the block in the moment its menu opens (and again on a paste), so nothing has to
+--     be waited for. A click on the block whose menu is open already fires nothing.
+--   * The Copy and Paste buttons only work after a real click has opened a block. They then react to their click signal at once.
+--   * A camera 3 studs, or even 1 stud, in front of a face can click it, also from inside a neighbour: the game's ray starts inside that
+--     block and passes through it. That reaches blocks no camera further away can see.
+--   * A number or text goes in with focus, text, enter, all in one frame. A switch reacts to the mouse going down on it.
+--   * A paste overwrites everything the block has, its keys too. So blocks only share a group when all of it is the same in the end.
+FIX.CONFIG = {
+	FROM = { 3, 7, 1, 14 }, -- studs between the camera and the face it clicks, in the order they are tried
+	VIEWS = 6, -- camera spots tried on one block in one round
+	OPEN = 0.45, -- seconds a click gets to open the menu
+	SHOW = 0.35, -- seconds a value gets to show on the block
+	REST = 0.085, -- least seconds from one block to the next (one paste is up to 8 messages from the game to its server)
+	HOVER = { 3, 0.035 }, PRESS = { 2, 0.02 }, -- least frames and seconds the pointer rests on the block, and the button stays down
+	SWITCH = 0.1, -- least seconds from the click that opened a menu to the first switch that is pressed in it
+}
+
+function FIX.configGui()
+	local g = lp.PlayerGui:FindFirstChild("BuildGUI2")
+	local root = g and g:FindFirstChild("ConfigMenu")
+	local box = root and root:FindFirstChild("Container")
+	local list = box and box:FindFirstChild("ConfigList")
+	local nav = box and box:FindFirstChild("TopNavigation")
+	if not (list and nav) then return nil end
+	local signals = g:FindFirstChild("Bindables")
+	return { root = root, list = list, title = nav:FindFirstChild("Title"), copy = nav:FindFirstChild("CopyButton"), paste = nav:FindFirstChild("PasteButton"),
+		opened = signals and signals:FindFirstChild("ConfigBlockSelected") }
+end
+
+-- Listens to which block's menu is open: FIX.configAt is that block, FIX.configSeen counts the openings.
+function FIX.configWatch(on)
+	if FIX.configConn then FIX.configConn:Disconnect() end
+	FIX.configConn, FIX.configAt, FIX.configSeen = nil, nil, 0
+	local menu = on and FIX.configGui()
+	if not (menu and menu.opened) then return false end
+	FIX.configConn = menu.opened.Event:Connect(function(m)
+		FIX.configAt, FIX.configSeen = m, FIX.configSeen + 1
+	end)
+	return true
+end
+
+-- The row (a Frame with a Title) of a setting in one section of the open menu ("Sliders", "Toggles" or "Texts"), or nil.
+function FIX.configRow(menu, section, label)
+	local sec = menu.list:FindFirstChild(section)
+	local box = sec and sec:FindFirstChild("Container")
+	for _, row in ipairs(box and box:GetChildren() or {}) do
+		local t = row:IsA("Frame") and row:FindFirstChild("Title")
+		if t and t:IsA("TextLabel") and (t.Text == label or t.Text:gsub("^%.", "") == label) then return row end
+	end
+	return nil
+end
+
+-- The text box of a text setting: its row by title, or else the section's only text box.
+function FIX.configTextBox(menu, label)
+	local row = FIX.configRow(menu, "Texts", label)
+	local box = row and row:FindFirstChildWhichIsA("TextBox", true)
+	if box then return box end
+	local sec = menu.list:FindFirstChild("Texts")
+	local found = {}
+	for _, d in ipairs(sec and sec:GetDescendants() or {}) do
+		if d:IsA("TextBox") then found[#found + 1] = d end
+	end
+	return #found == 1 and found[1] or nil
+end
+
+-- Lets go of a text box of the game that still has the keyboard: the hotbar keys would type into it instead of switching tools.
+function FIX.configUnfocus()
+	local box = UIS:GetFocusedTextBox()
+	if box and not (gui and box:IsDescendantOf(gui)) then pcall(function() box:ReleaseFocus() end) end
+end
+
+-- Switches the configure tool on or off (off = back to the build tool). True once the toolbar shows it. A stop does not hold back the
+-- way out (`leaving`), so that a click in the game afterwards cannot open anything.
+function FIX.configMode(on, leaving)
+	for _ = 1, 3 do
+		if FIX.toolIs("Configure") == on then return true end
+		if cancel and not leaving then return false end
+		keepIdentity()
+		FIX.configUnfocus()
+		FIX.io.tap(on and Enum.KeyCode.Three or CFG.BUILD_TOOL_KEY, 0.1)
+		local stop = os.clock() + 1.2
+		repeat task.wait() until FIX.toolIs("Configure") == on or os.clock() > stop or (cancel and not leaving)
+	end
+	return FIX.toolIs("Configure") == on
+end
+function FIX.leaveConfig()
+	FIX.configUnfocus()
+	return FIX.configMode(false, true)
+end
+
+-- A camera spot right in front of a face of the block, and the point on it to click: (look, point, number), or nil when none is left.
+-- `tried` holds the numbers of the spots that did not work.
+function FIX.configView(m, params, tried)
+	local parts = {}
+	for _, d in ipairs(m:GetDescendants()) do
+		if d:IsA("BasePart") and d.CanQuery then parts[#parts + 1] = d end
+	end
+	table.sort(parts, function(a, b)
+		local va, vb = a.Transparency < 1, b.Transparency < 1 -- (hitboxes nobody sees are the last choice)
+		if va ~= vb then return va end
+		return a.Size.X * a.Size.Y * a.Size.Z > b.Size.X * b.Size.Y * b.Size.Z
+	end)
+	local n = 0
+	for i = 1, math.min(#parts, 4) do
+		local cf, size = parts[i].CFrame, parts[i].Size
+		local faces = { { cf.UpVector, size.Y }, { -cf.UpVector, size.Y }, { cf.RightVector, size.X }, { -cf.RightVector, size.X }, { cf.LookVector, size.Z }, { -cf.LookVector, size.Z } }
+		table.sort(faces, function(a, b) return a[1].Y > b[1].Y end) -- (from above first, from below last)
+		for _, dist in ipairs(FIX.CONFIG.FROM) do
+			for _, face in ipairs(faces) do
+				n = n + 1
+				if not tried[n] then
+					local eye = cf.Position + face[1] * (face[2] / 2 + dist)
+					local hit = workspace:Raycast(eye, -face[1] * (face[2] + dist), params)
+					if hit and inside(hit, m) then
+						return CFrame.lookAt(eye, hit.Position, math.abs(face[1].Y) > 0.9 and Vector3.zAxis or Vector3.yAxis), hit.Position, n
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Waits at least `f` frames and at least `s` seconds.
+function FIX.frames(f, s)
+	local stop = os.clock() + s
+	repeat
+		task.wait()
+		f = f - 1
+	until f <= 0 and os.clock() >= stop
+end
+
+-- One quick click on a block with the camera put right in front of it.
+FIX.io.poke = function(look, point)
+	if not FIX.mayClick(0, math.huge) then return end -- (stopped, paused, or a buy window was open)
+	FIX.upsellShut()
+	keepIdentity()
+	view = look
+	RunService.RenderStepped:Wait() -- (the held camera takes `view` over in this frame, and the picture shows it in the next)
+	RunService.RenderStepped:Wait()
+	local p = screen(point)
+	move(p.X + 2, p.Y + 2)
+	move(p.X, p.Y)
+	FIX.frames(FIX.CONFIG.HOVER[1], FIX.CONFIG.HOVER[2])
+	if FIX.shopOpen() then return end
+	VIM:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 1)
+	FIX.frames(FIX.CONFIG.PRESS[1], FIX.CONFIG.PRESS[2])
+	VIM:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 1)
+	FIX.pokedAt = os.clock()
+	keepIdentity()
+end
+
+-- Opens the menu of one of your blocks. True, or false and the reason.
+function FIX.configOpen(m)
+	local menu = FIX.configGui()
+	if not (menu and menu.opened) then return false, "the game's configure menu is not there" end
+	if not FIX.configConn then FIX.configWatch(true) end
+	if FIX.configAt == m and menu.root.Visible then return true end
+	local params, tried, why = FIX.io.params(), {}, "no camera spot can see that block"
+	for _ = 1, FIX.CONFIG.VIEWS do
+		if cancel then return false, "stopped" end
+		FIX.io.pause()
+		local look, point, n = FIX.configView(m, params, tried)
+		if not look then return false, why end
+		tried[n] = true
+		if not FIX.configMode(true) then return false, "the configure tool did not open" end
+		local seen = FIX.configSeen
+		FIX.io.poke(look, point)
+		local got = FIX.await(FIX.CONFIG.OPEN, function() return FIX.configSeen ~= seen end)
+		if FIX.configAt == m then return true end
+		why = got and "the click went to another block" or "the menu did not open for that block"
+	end
+	return false, why
+end
+
+-- Presses a button of the game: by its signal, or with the mouse in an executor that has no firesignal.
+function FIX.pressGui(button, signal)
+	if not button then return false end
+	keepIdentity()
+	if type(firesignal) == "function" and pcall(firesignal, button[signal or "MouseButton1Click"]) then return true end
+	local at = button.AbsolutePosition + button.AbsoluteSize / 2 + GuiService:GetGuiInset()
+	FIX.io.click(at.X, at.Y)
+	return true
+end
+
+-- Brings a row of the menu into view (only a real mouse click needs that).
+function FIX.configReveal(menu, row)
+	local list = menu.list
+	local y = row.AbsolutePosition.Y - list.AbsolutePosition.Y + list.CanvasPosition.Y + row.AbsoluteSize.Y / 2 - list.AbsoluteWindowSize.Y / 2
+	list.CanvasPosition = Vector2.new(0, math.clamp(y, 0, math.max(0, list.AbsoluteCanvasSize.Y - list.AbsoluteWindowSize.Y)))
+	task.wait(0.2)
+end
+
+-- Sets one setting of the block whose menu is open, and checks it on the block itself. True, or false and the reason.
+function FIX.configSet(m, key, want)
+	local cfg = m:FindFirstChild("Configuration")
+	local val = cfg and cfg:FindFirstChild(key)
+	if not (val and val:IsA("ValueBase")) then return false, ("it has no setting %s"):format(key) end
+	if FIX.setEqual(val.Value, want) then return true end
+	local label = key:gsub("^%.", "")
+	local function taken() return FIX.setEqual(val.Value, want) end
+	for try = 1, 3 do -- (the first try goes in within one frame, the others give the game time)
+		if cancel then return false, "stopped" end
+		local menu = FIX.configGui() -- (fetched every time: a paste or a switch can rebuild the rows)
+		if not menu then return false, "the game's configure menu is not there" end
+		if type(want) == "boolean" then
+			local row = FIX.configRow(menu, "Toggles", label)
+			local field = row and row:FindFirstChild("Field")
+			if not (field and field:IsA("GuiButton")) then return false, ("%s is not in its menu"):format(label) end
+			if type(firesignal) ~= "function" then FIX.configReveal(menu, row) end
+			-- MEASURED (7629): a menu opens as the mouse goes down on the block. A switch pressed before the game has seen that button come up
+			-- again shows as switched, but its server never hears of it, and the plane then does not spawn any more ("Waiting for the server
+			-- to respond", until you join again). A moment later it is fine.
+			local early = (FIX.pokedAt or 0) + FIX.CONFIG.SWITCH - os.clock()
+			if early > 0 then FIX.frames(3, early) end
+			FIX.pressGui(field, "MouseButton1Down")
+		else
+			local box
+			if type(want) == "string" then
+				box = FIX.configTextBox(menu, label)
+			else
+				local row = FIX.configRow(menu, "Sliders", label)
+				box = row and row:FindFirstChild("Field") and row.Field:FindFirstChild("Input")
+			end
+			if not (box and box:IsA("TextBox")) then return false, ("%s is not in its menu"):format(label) end
+			local text = type(want) == "string" and want or FIX.setText(want)
+			local rest = (try - 1) * 0.06
+			keepIdentity()
+			if text == "" then -- (an empty text only goes in after something else was there)
+				box:CaptureFocus()
+				box.Text = "a"
+				box:ReleaseFocus(true)
+				task.wait(rest)
+			end
+			box:CaptureFocus()
+			if rest > 0 then task.wait(rest) end
+			box.Text = text
+			if rest > 0 then task.wait(rest) end
+			box:ReleaseFocus(true)
+			FIX.configUnfocus()
+		end
+		if FIX.await(FIX.CONFIG.SHOW * try, taken) then return true end
+	end
+	return false, ("%s stayed %s"):format(label, type(val.Value) == "boolean" and (val.Value and "on" or "off") or '"' .. tostring(val.Value) .. '"')
+end
+
+-- The order settings are typed in: switches first (one can show more boxes in the menu, as Servo does for MaxAngle), then by name.
+function FIX.setOrder(a, b)
+	local ab, bb = type(a.want) == "boolean", type(b.want) == "boolean"
+	if ab ~= bb then return ab end
+	return a.key < b.key
+end
+
+-- Everything in a block's Configuration as one line of text, the way it is once `todo` is done: what a paste would put on another block.
+-- Blocks of one kind with the same line can be copied from each other.
+function FIX.configText(m, todo)
+	local cfg = m:FindFirstChild("Configuration")
+	if not cfg then return nil end
+	local want, lines = {}, {}
+	for _, t in ipairs(todo or {}) do want[t.key] = t.want end
+	local function walk(at, path)
+		for _, v in ipairs(at:GetChildren()) do
+			if v:IsA("ValueBase") then
+				local x = v.Value
+				if path == "" and want[v.Name] ~= nil then x = want[v.Name] end
+				lines[#lines + 1] = path .. v.Name .. "=" .. (type(x) == "number" and FIX.setText(FIX.setNum(x)) or tostring(x))
+			end
+			walk(v, path .. v.Name .. "/")
+		end
+	end
+	walk(cfg, "")
+	table.sort(lines)
+	return table.concat(lines, "\n")
+end
+
+-- The blocks on your plot whose settings differ from the saved ones: { m, name, todo = { key, want }, at }, and a count of the rest.
+function FIX.setJobs(items, mine)
+	local index, used = FIX.paintIndex(mine), {}
+	local jobs, tally = {}, { items = 0, right = 0, absent = 0, unknown = 0 }
+	for _, it in ipairs(items) do
+		if it.set and next(it.set) ~= nil then
+			tally.items = tally.items + 1
+			local ent = FIX.paintFind(index, it, used)
+			if not ent then
+				tally.absent = tally.absent + 1
+			else
+				used[ent.m] = true
+				local cfg = ent.m:FindFirstChild("Configuration")
+				local todo = {}
+				for k, v in pairs(it.set) do
+					local val = cfg and cfg:FindFirstChild(k)
+					if val and val:IsA("ValueBase") then
+						if not FIX.setEqual(val.Value, v) then todo[#todo + 1] = { key = k, want = v } end
+					else
+						tally.unknown = tally.unknown + 1
+					end
+				end
+				if #todo == 0 then
+					tally.right = tally.right + 1
+				else
+					table.sort(todo, FIX.setOrder)
+					jobs[#jobs + 1] = { m = ent.m, name = it.name, todo = todo, at = ent.m:GetPivot().Position }
+				end
+			end
+		end
+	end
+	FIX.paintOrder(jobs)
+	return jobs, tally
+end
+
+-- The jobs in groups of blocks that end up exactly alike, in the order of their first block: { from = a block that is right already (or
+-- nil), list = jobs }. `blocks` are all blocks on your plot.
+function FIX.setGroups(jobs, blocks)
+	local by, groups, names = {}, {}, {}
+	for _, j in ipairs(jobs) do
+		local key = j.m.Name .. "\n" .. (FIX.configText(j.m, j.todo) or tostring(j.m))
+		local g = by[key]
+		if not g then
+			g = { list = {} }
+			by[key], groups[#groups + 1] = g, g
+			names[j.m.Name] = true
+		end
+		g.list[#g.list + 1] = j
+	end
+	for _, m in ipairs(blocks) do
+		if names[m.Name] then
+			local text = FIX.configText(m)
+			local g = text and by[m.Name .. "\n" .. text]
+			if g and not g.from then g.from = m end
+		end
+	end
+	return groups
+end
+
+-- The saved build whose settings are copied (the build that is picked, or else the build of the last run), with the settings read off its
+-- owner's plane added. Returns it, or nil and a reason.
+function FIX.settingsSource(given)
+	local src = given or selected
+	if src == nil then
+		local job = FIX.pending or FIX.jobRead()
+		src = job and FIX.lib[job.id]
+		if not src then return nil, "Pick the build whose settings you want first." end
+	end
+	if typeof(src) == "Instance" then
+		if not FIX.alive(src) then return nil, "That build is not in the game any more." end
+		if FIX.isMine(src) then return nil, "That is your own plot. Pick the build whose settings you want to copy." end
+		local read, why = FIX.capture(src)
+		if not read then return nil, why end
+		src = FIX.libSave(read)
+		pcall(FIX.ui.refreshLibrary)
+	end
+	pcall(FIX.bookApply, src)
+	if FIX.setCount(src) == 0 then
+		local who = (src.source and src.source ~= "") and src.source or "its owner"
+		return nil, ("No settings for \"%s\" yet. They are read while %s flies this plane and you are in the same server."):format(src.name, who)
+	end
+	return src
+end
+
+-- Puts the settings on one block after another. `step(job, good, why, how)` is called for each: how = "pasted", "typed" or "right".
+function FIX.setRun(groups, mine, step)
+	local last = 0
+	local function pace()
+		local early = last + FIX.CONFIG.REST - os.clock()
+		if early > 0 then task.wait(early) end
+		last = os.clock()
+	end
+	local function differs(job)
+		local cfg = job.m:FindFirstChild("Configuration")
+		for _, t in ipairs(job.todo) do
+			local v = cfg and cfg:FindFirstChild(t.key)
+			if not (v and FIX.setEqual(v.Value, t.want)) then return true end
+		end
+		return false
+	end
+	local function typeIn(job)
+		local good, why = true, nil
+		for _, t in ipairs(job.todo) do
+			local ok, w = FIX.configSet(job.m, t.key, t.want)
+			if not ok then
+				good, why = false, w
+				if cancel then break end
+			end
+		end
+		return good, why
+	end
+	for _, g in ipairs(groups) do
+		local menu = FIX.configGui()
+		local canPaste = menu ~= nil and menu.copy ~= nil and menu.paste ~= nil and (#g.list > 1 or g.from ~= nil)
+		local copied = false
+		if canPaste and g.from and not cancel then -- (a block that is right already: nothing has to be typed for this group)
+			pace()
+			if FIX.configOpen(g.from) then copied = FIX.pressGui(menu.copy) end
+		end
+		for _, job in ipairs(g.list) do
+			if cancel then return end
+			FIX.io.pause()
+			if not (job.m.Parent and job.m:IsDescendantOf(mine)) then
+				step(job, nil, "gone")
+			else
+				pace()
+				local good, why = FIX.configOpen(job.m)
+				local how = "typed"
+				if good and copied then
+					FIX.pressGui(menu.paste)
+					how = "pasted"
+					good = FIX.await(FIX.CONFIG.SHOW, function() return not differs(job) end) ~= nil
+					if not good and not cancel then -- (what the paste left is typed)
+						good, why = typeIn(job)
+						how = "typed"
+					end
+				elseif good then
+					good, why = typeIn(job)
+					if good and canPaste and not cancel then copied = FIX.pressGui(menu.copy) end
+				end
+				step(job, good, why, how)
+			end
+		end
+	end
+end
+
+FIX.on.settings = guarded(function(given, auto)
+	if type(given) ~= "table" or not given.records then given, auto = nil, nil end -- (a saved build, when it starts by itself after a build)
+	if running then out.Text = "A build is running. Wait until it has finished, or stop it first." return end
+	if not VIM or not pcall(function() VIM:SendMouseMoveEvent(0, 0, game) end) then
+		out.Text = "Your executor cannot use VirtualInputManager."
+		return
+	end
+	local snap, whySource = FIX.settingsSource(given)
+	if not snap then
+		out.Text = whySource
+		FIX.ui.toast("No settings to copy", "warn")
+		return
+	end
+	mineRef = myBuild()
+	if not mineRef or #partsOf(mineRef) == 0 then
+		out.Text = "There are no blocks on your plot yet. Build the plane first, then copy its settings."
+		return
+	end
+	local anchor, items = FIX.io.prepare(snap, mineRef)
+	if not anchor then out.Text = items return end
+	local jobs, tally = FIX.setJobs(items, mineRef)
+	if #jobs == 0 then
+		if tally.items == 0 then
+			out.Text = ("\"%s\" has no block with settings that I could match to your plot."):format(snap.name)
+		elseif tally.right == 0 then
+			out.Text = ("None of the %d blocks with settings of \"%s\" are on your plot. Build it first."):format(tally.items, snap.name)
+		else
+			out.Text = ("Nothing to set: the %d block%s with settings on your plot already %s them.%s"):format(tally.right,
+				tally.right == 1 and "" or "s", tally.right == 1 and "has" or "have",
+				tally.absent > 0 and ((" %d are not on your plot yet."):format(tally.absent)) or "")
+		end
+		FIX.ui.toast("Nothing to set", tally.right > 0 and nil or "warn")
+		FIX.ui.restudy()
+		return
+	end
+	local total, title = #jobs, snap.name
+	local res = { typed = 0, pasted = 0, failed = 0, gone = 0, groups = 0, why = {}, failedBy = {}, rounds = 0 }
+	cancel, skip = false, false
+	stats = { placed = 0, scaffold = 0 }
+	FIX.pauseWhat = function() return ("%d set"):format(res.typed + res.pasted) end
+	FIX.showPlanOff()
+	FIX.ui.mode(true)
+	running, paused = true, false
+	pcall(FIX.guardStart)
+	FIX.ui.pauseLook()
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, true, true
+	FIX.ui.progress("Settings of " .. title, 0, total, nil, "blocks")
+	local began = os.clock()
+	local ok, err = xpcall(function()
+		for i = 3, 1, -1 do
+			keepIdentity()
+			hud.Text = "Starting in " .. i .. ". Keep your mouse still"
+			task.wait(1)
+			if cancel then return end
+		end
+		FIX.io.hold()
+		FIX.configWatch(true)
+		began = os.clock()
+		local list = jobs
+		for round = 1, FIX.SET.SWEEPS do
+			res.rounds = round
+			local done, count = 0, #list
+			local groups = FIX.setGroups(list, partsOf(mineRef))
+			if round == 1 then res.groups = #groups end
+			FIX.setRun(groups, mineRef, function(job, good, why, how)
+				done = done + 1
+				if good == nil then
+					res.gone = res.gone + 1
+				elseif good then
+					res[how] = res[how] + 1
+				else
+					if why then res.why[why] = (res.why[why] or 0) + 1 end
+					if round == FIX.SET.SWEEPS then
+						res.failed = res.failed + 1
+						res.failedBy[job.name] = (res.failedBy[job.name] or 0) + 1
+					end
+				end
+				keepIdentity()
+				hud.Text = ("Settings: %s, %s"):format(job.name, how or "not there")
+				FIX.ui.progress("Settings of " .. title, done, count, nil, "blocks")
+			end)
+			if cancel then break end
+			list = FIX.setJobs(items, mineRef)
+			if #list == 0 then break end
+		end
+	end, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+	local spent = os.clock() - began
+	running, paused = false, false
+	FIX.pauseWhat = nil
+	FIX.io.release()
+	keepIdentity()
+	pcall(FIX.leaveConfig)
+	pcall(FIX.configWatch, false)
+	FIX.ui.mode(false)
+	skipB.Visible, stopB.Visible, pauseB.Visible = false, false, false
+	local okLeft, jobsLeft, tallyLeft = pcall(FIX.setJobs, items, mineRef)
+	local left = okLeft and #jobsLeft or nil
+	local set = res.typed + res.pasted
+	local lines = { ("== settings from \"%s\": %d blocks to set in %d group%s, %d round%s, %.1f s"):format(title, #jobs, res.groups, res.groups == 1 and "" or "s",
+		res.rounds, res.rounds == 1 and "" or "s", spent),
+		("set %d (pasted %d, typed %d), already right %d, missed %d, blocks gone %d"):format(set, res.pasted, res.typed, tally.right, res.failed, res.gone) }
+	for why, n in pairs(res.why) do lines[#lines + 1] = ("miss reason x%d: %s"):format(n, why) end
+	for name, n in pairs(res.failedBy) do lines[#lines + 1] = ("missed on %s x%d"):format(name, n) end
+	if okLeft then
+		lines[#lines + 1] = ("at the end: %d block%s still differ%s"):format(left, left == 1 and "" or "s", left == 1 and "s" or "")
+		for i, j in ipairs(jobsLeft) do
+			if i > 12 then lines[#lines + 1] = ("... and %d more"):format(#jobsLeft - 12) break end
+			local keys = {}
+			for _, t in ipairs(j.todo) do keys[#keys + 1] = ("%s=%s"):format(t.key, tostring(t.want)) end
+			lines[#lines + 1] = ("left: %s at %.0f,%.0f,%.0f: %s"):format(j.name, j.at.X, j.at.Y, j.at.Z, table.concat(keys, ", "))
+		end
+	end
+	if not ok then lines[#lines + 1] = tostring(err) end
+	lastReport = lines
+	if auto and FIX.lastBuild and type(FIX.lastBuild.report) == "table" then -- (Copy report gives the build and then this)
+		local both = {}
+		for _, line in ipairs(FIX.lastBuild.report) do both[#both + 1] = line end
+		for _, line in ipairs(lines) do both[#both + 1] = line end
+		lastReport = both
+	end
+	local text = ("Settings: %d block%s set"):format(set, set == 1 and "" or "s")
+	if res.pasted > 0 then text = text .. (" (%d pasted)"):format(res.pasted) end
+	if tally.right > 0 then text = text .. (", %d already right"):format(tally.right) end
+	text = text .. "."
+	if (left or 0) > 0 and not cancel then text = text .. (" %d block%s still differ%s."):format(left, left == 1 and "" or "s", left == 1 and "s" or "") end
+	if okLeft and (tallyLeft.absent or 0) > 0 then text = text .. (" %d block%s with settings %s not on your plot yet."):format(tallyLeft.absent, tallyLeft.absent == 1 and "" or "s", tallyLeft.absent == 1 and "is" or "are") end
+	if cancel then text = text .. " Stopped by you. Copy settings carries on from here." end
+	text = text .. "\nKeys are never copied (other players' keys do not show). Set them with the game's configure tool."
+	if not ok then text = text .. "\n" .. tostring(err) end
+	if auto and FIX.lastBuild then -- (started by itself after a build: the build's own result stays on top)
+		local first = tostring(FIX.lastBuild.text or ""):match("^[^\n]*") or ""
+		text = "Build " .. first:gsub("^Finished", "finished") .. "\n" .. text
+	end
+	out.Text = text
+	print("[skyprint] " .. text)
+	if not cancel then
+		local clean = ok and (left or 0) == 0
+		FIX.alert(clean and "Settings copied" or "Settings copied with gaps",
+			("%s: %d set, %d already right%s."):format(title, set, tally.right, (left or 0) > 0 and (", " .. left .. " still differ") or ""), clean)
+	end
+	FIX.ui.toast(cancel and "Stopped" or "Settings copied", cancel and "warn" or nil)
+	FIX.ui.restudy()
+end)
+
+FIX.on.dismiss = function()
+	local job = FIX.pending
+	if job then
+		job.status = "dismissed"
+		FIX.jobWrite(job)
+	end
+	FIX.pending = nil
+	FIX.ui.banner(nil)
+end
+
+function FIX.onKey(input, processed)
+	local box = UIS:GetFocusedTextBox()
+	if box and gui and box:IsDescendantOf(gui) then return end -- typing in the import box
+	if not processed and (input.KeyCode == Enum.KeyCode.Insert or input.KeyCode == Enum.KeyCode.RightControl) then
+		FIX.ui.toggle()
+	end
+	if input.KeyCode == Enum.KeyCode.End then cancel = true end
+	if input.KeyCode == Enum.KeyCode.PageDown and not paused then skip = true end
+	if input.KeyCode == Enum.KeyCode.Home then togglePause() end
+end
+connect(UIS.InputBegan, FIX.onKey)
+
+-- Roblox disconnects a player after 20 minutes without input, and a long build can take longer than that. When the game
+-- reports that you are idle, it is answered the way the usual anti-idle scripts do.
+pcall(function()
+	local virtualUser = game:GetService("VirtualUser")
+	connect(lp.Idled, function()
+		pcall(function()
+			virtualUser:CaptureController()
+			virtualUser:ClickButton2(Vector2.new())
+		end)
+	end)
+end)
+
+---------------------------------------------------------------- the game's pop-up window
+-- The game shows a window in the middle of the screen, over everything (the "Autumn Event" notice, a ScreenGui called UpdateMessage in
+-- PlayerGui), and it can come back in the middle of a build. It is closed the moment it shows, by pressing its own Close button (the
+-- game's own code then removes it); when that does nothing, the window is taken out. CFG.CLOSE_POPUPS = false switches this off.
+FIX.POPUPS = { UpdateMessage = true } -- the names of the ScreenGuis (in PlayerGui) whose window is closed
+FIX.popupsClosed = 0
+
+-- Closes one window (its Frame). It waits a moment first: the window's own script is still setting itself up the instant it shows.
+-- Returns true when it closed it.
+function FIX.popupShut(frame)
+	local handled = FIX.popupHandled
+	if not handled or handled[frame] or not frame.Parent then return false end
+	handled[frame] = true
+	task.wait(0.25)
+	if not FIX.popupAlive or not frame.Parent then return false end
+	local btn = frame:FindFirstChild("TextButton")
+	if btn and getconnections then
+		local okC, list = pcall(getconnections, btn.MouseButton1Click)
+		if okC and type(list) == "table" then
+			for _, c in ipairs(list) do pcall(function() c:Fire() end) end
+		end
+		task.wait(0.3)
+	end
+	if frame.Parent then pcall(function() frame:Destroy() end) end
+	FIX.popupsClosed = FIX.popupsClosed + 1
+	FIX.trace("  closed the game's pop-up window")
+	return true
+end
+
+-- One ScreenGui of FIX.POPUPS: its window is closed as soon as it is shown (it starts hidden, and its own script shows it a moment later).
+function FIX.popupWatch(sg)
+	task.spawn(function()
+		local frame = sg:FindFirstChildWhichIsA("Frame") or sg:WaitForChild(sg.Name, 10)
+		if not (FIX.popupAlive and frame) then return end
+		FIX.popupConns[#FIX.popupConns + 1] = frame:GetPropertyChangedSignal("Visible"):Connect(function()
+			if frame.Visible then FIX.popupShut(frame) end
+		end)
+		if frame.Visible then FIX.popupShut(frame) end
+	end)
+end
+
+function FIX.popupLook(child)
+	pcall(function()
+		if child:IsA("ScreenGui") and FIX.POPUPS[child.Name] then FIX.popupWatch(child) end
+	end)
+end
+
+function FIX.popupStop()
+	FIX.popupAlive = false
+	for _, c in ipairs(FIX.popupConns or {}) do pcall(function() c:Disconnect() end) end
+	FIX.popupConns = {}
+	if env.__PC_POPUP_CLOSER and env.__PC_POPUP_CLOSER.stop == FIX.popupStop then env.__PC_POPUP_CLOSER = nil end
+end
+
+-- The game's offers (FIX.OFFERS) are closed the moment they show during a run (see FIX.upsellShut; a click asks for them again right before it goes out).
+function FIX.upsellWatch(pg)
+	task.spawn(function()
+		local screen = pg:WaitForChild("BuildGUI2", 60)
+		for _, name in ipairs(FIX.OFFERS) do
+			local frame = screen and FIX.popupAlive and screen:WaitForChild(name, 10)
+			if frame and FIX.popupAlive then
+				FIX.popupConns[#FIX.popupConns + 1] = frame:GetPropertyChangedSignal("Visible"):Connect(function()
+					if frame.Visible and running then task.delay(0.35, FIX.upsellShut) end
+				end)
+			end
+		end
+	end)
+end
+
+-- Starts watching, and closes a window that is showing right now. An older watcher (the stand-alone PC_ClosePopup.lua, or an older
+-- load of this script) is stopped first, so that only one is at work. Returns true when it is watching.
+function FIX.popupGuard()
+	if not CFG.CLOSE_POPUPS then return false end
+	if env.__PC_POPUP_CLOSER then pcall(env.__PC_POPUP_CLOSER.stop) end
+	FIX.popupStop()
+	local okG, pg = pcall(function() return lp:FindFirstChildOfClass("PlayerGui") end)
+	if not (okG and pg) then return false end
+	FIX.popupAlive, FIX.popupConns, FIX.popupHandled = true, {}, setmetatable({}, { __mode = "k" })
+	for _, child in ipairs(pg:GetChildren()) do FIX.popupLook(child) end
+	FIX.popupConns[#FIX.popupConns + 1] = pg.ChildAdded:Connect(FIX.popupLook) -- (a fresh one comes with every respawn)
+	pcall(FIX.upsellWatch, pg)
+	env.__PC_POPUP_CLOSER = { stop = FIX.popupStop, closed = function() return FIX.popupsClosed end }
+	return true
+end
+
+local function destroy()
+	cancel = true
+	FIX.dead = true -- (the plane watchers stop, and the settings file is no longer written)
+	pcall(FIX.showBlockers)
+	pcall(FIX.showGhosts)
+	pcall(FIX.showPlanOff)
+	pcall(FIX.configWatch, false)
+	pcall(function() RunService:UnbindFromRenderStep(BIND) end)
+	for _, c in ipairs(conns) do c:Disconnect() end
+	pcall(FIX.popupStop)
+	mark(nil)
+	gui:Destroy()
+end
+env.__PC_AUTO_DESTROY = destroy
+FIX.on.close = destroy
+
+-- The same things the window's buttons do, for other scripts and for tests.
+env.__PC_AUTO_API = {
+	select = function(name)
+		local b = FIX.buildNamed(name)
+		if b then selected = b.model return true end
+		return false
+	end,
+	run = function() task.spawn(guarded(run)) end,
+	stop = function() cancel = true end,
+	-- test helpers: copy only a window of the selected build (see FIX.only), and list a build's blocks as read here
+	only = function(spec) FIX.only = spec end,
+	-- settings read off planes: the list per player; bookSelf(true) also reads your own plane (for tests)
+	book = function() return FIX.book end,
+	bookSelf = function(on) FIX.bookSelf = on and true or nil end,
+	-- how far a player's settings are (FIX.setState), and the switch that starts Copy settings after a build (nil: just say it)
+	setState = function(owner) return FIX.setState(owner) end,
+	autoSets = function(on)
+		if on ~= nil then
+			FIX.settings.autoSets = on and true or false
+			FIX.settingsSave()
+			pcall(FIX.ui.autoSetsLook)
+		end
+		return FIX.settings.autoSets ~= false
+	end,
+	copySettings = function() task.spawn(FIX.on.settings) end,
+	-- test helper: takes blocks of your build out with the game's own Delete tool, one click each, the way the scaffold is taken
+	-- out. (Removing blocks in any other way leaves the game believing their spots are still taken until you rejoin, and it then
+	-- refuses new blocks there: found live.) `pick` (optional) chooses the blocks. Nothing is done while a build runs.
+	-- Returns how many went, how many were tried, and the reason the last one would not come out.
+	eraseMine = function(pick)
+		if running then return 0, 0, "a build is running" end
+		local mine = current()
+		if not mine then return 0, 0, "no plot" end
+		local list = {}
+		for _, m in ipairs(mine:GetChildren()) do
+			if m:IsA("Model") and (not pick or pick(m)) then list[#list + 1] = m end
+		end
+		if #list == 0 then return 0, 0, nil end
+		FIX.eraseBroken, FIX.eraseFails = nil, 0
+		cancel, skip, running, paused = false, false, true, false
+		local pace = FIX.pace
+		FIX.pace = FIX.PACES[4]
+		local gone, why = 0, nil
+		local ok, err = pcall(function()
+			holdCamera()
+			-- the highest first, so no block is aimed at through one that is about to go
+			table.sort(list, function(a, b) return a:GetPivot().Position.Y > b:GetPivot().Position.Y end)
+			for _, m in ipairs(list) do
+				if cancel or FIX.eraseBroken then break end
+				if m.Parent then
+					local done, e = FIX.erase(m, true)
+					if done then gone = gone + 1 else why = e end
+				end
+			end
+		end)
+		running, paused, FIX.pace = false, false, pace
+		releaseCamera()
+		pcall(FIX.leaveDelete)
+		keepIdentity()
+		return gone, #list, ok and why or tostring(err)
+	end,
+	report = function() return lastReport end,
+	-- speed: "auto" or a number from 1 (slowest) to 7 (fastest); the old words come out as numbers ("careful" is 2, "fast" is 5).
+	-- Anything else changes nothing. (Nothing = just say how it is set)
+	speed = function(mode)
+		if mode ~= nil then FIX.setSpeed(mode) end
+		local S = FIX.speed
+		local fixedNumber = type(S.mode) == "number"
+		return { mode = S.mode, level = fixedNumber and S.mode or S.level, cap = fixedNumber and S.mode or S.cap,
+			pace = (fixedNumber and FIX.NUMBERED[S.mode] or FIX.pace).name, fixed = stats.fixed }
+	end,
+	-- the build height limit, in studs over your plot; nil goes back to what the game says
+	heightLimit = function(...)
+		if select("#", ...) > 0 then -- (called with no argument it only reports the limit)
+			local studs = ...
+			if studs == nil or type(studs) == "number" then
+				FIX.settings.heightLimit = studs
+				FIX.settingsSave()
+			end
+		end
+		local zone = zoneOf(lp.Name)
+		local cap = FIX.heightCap(zone)
+		return cap and { over = cap.over, y = cap.y, why = cap.why } or nil
+	end,
+	trace = function() return env.__PC_AUTO_TRACE end,
+	status = function()
+		return { running = running, placed = stats.placed, scaffold = stats.scaffold, hud = hud.Text, result = out.Text }
+	end,
+	-- saved builds (tests)
+	save = function(name)
+		local list = builds()
+		if name == "@me" and myBuild() then list = { { name = "@me", model = myBuild() } } end
+		for _, b in ipairs(list) do
+			if b.name == name or b.player == name then
+				local snap, why = FIX.capture(b.model)
+				if not snap then return { err = why } end
+				local entry, isNew, err = FIX.libSave(snap)
+				FIX.ui.refreshLibrary()
+				return { id = entry.id, count = entry.count, new = isNew, err = err }
+			end
+		end
+		return { err = "no such build" }
+	end,
+	library = function()
+		local list = {}
+		for _, s in ipairs(FIX.libList()) do
+			list[#list + 1] = { id = s.id, name = s.name, count = s.count, source = s.source, stamp = s.stamp, mode = s.mode }
+		end
+		return list
+	end,
+	pickSaved = function(id)
+		local s = FIX.lib[id]
+		if s then FIX.pick(s) end
+		return s ~= nil
+	end,
+	removeSaved = function(id) FIX.libRemove(id) FIX.ui.refreshLibrary() FIX.checkJob() end,
+	job = function() return FIX.jobRead() end,
+	checkJob = function() FIX.checkJob() end,
+	ui = FIX.ui,
+	fix = FIX, -- (so tests can call FIX.encode / FIX.decode / FIX.libSave directly)
+	-- a saved build as it would be placed on your plot right now (targets in world space), without building anything
+	prep = function(id)
+		local s = FIX.lib[id]
+		if not s then return nil end
+		local anchor, items, unknown, floors, note = prepare(s, myBuild())
+		if not anchor then return { err = items } end
+		local list = {}
+		for i, it in ipairs(items) do
+			if i <= 400 then
+				local p = it.target.Position
+				list[#list + 1] = { name = it.name, x = p.X, y = p.Y, z = p.Z, level = it.level, floor = it.floor, loose = it.loose and true or false }
+			end
+		end
+		return { n = #items, unknown = #unknown, floors = floors, note = note, alt = anchor.alt ~= nil, items = list }
+	end,
+}
+
+FIX.libLoad()
+pcall(FIX.bookLoad)
+FIX.ui.refresh()
+FIX.checkJob()
+pcall(FIX.watchPlanes)
+pcall(FIX.popupGuard)
+if not FIX.canSave() then
+	out.Text = out.Text .. "\nYour executor cannot save files, so builds are only kept until you leave. Use Copy code to keep one."
+end
