@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { copy } from "./data";
 
 /** A button that copies something and says so. `get` may load it first. */
-export function CopyButton({ get, children, done = "Copied", className = "", label, note }: { get: () => string | Promise<string>; children: React.ReactNode; done?: string; className?: string; label?: string; note?: string }) {
+export function CopyButton({ get, children, done = "Copied", className = "", label, note }: { get: () => string | Promise<string>; children: React.ReactNode; done?: React.ReactNode; className?: string; label?: string; note?: string }) {
   const [state, set] = useState<"" | "busy" | "done" | "failed">("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);

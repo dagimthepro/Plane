@@ -10,7 +10,7 @@ import baked from "../seed/list.json" with { type: "json" };
 import { decode, encode, type Build } from "./codec.ts";
 import { describe, type Entry } from "./facts.ts";
 import { pack, unpack } from "./pack.ts";
-import { LOOK, pictures } from "./pictures.ts";
+import { LOOK, boxesOf, pictures } from "./pictures.ts";
 import { catalog } from "./server-catalog.ts";
 import { Changed, store } from "./store.ts";
 
@@ -56,6 +56,13 @@ export async function pictureOf(e: Entry, view: string): Promise<Buffer | undefi
   return (await files(e))[view];
 }
 
+/** Builds that were sent before the website kept what part of its pictures they fill: looked up once, and then remembered. */
+export async function withBox(e: Entry): Promise<Entry> {
+  if (e.box) return e;
+  const look = unstable_cache(async () => { const [a, b, s] = await Promise.all(["a", "b", "s"].map((v) => (v === "s" && !e.spawned ? undefined : pictureOf(e, v)))); return boxesOf({ a, b, s }); }, ["skyprint-box", e.id, e.rev], { revalidate: false });
+  return { ...e, box: await look().catch(() => undefined) };
+}
+
 /** Changes what is stored. When another upload was faster it reads the list again and repeats. */
 async function change(how: (s: Stored) => Stored): Promise<void> {
   for (let i = 0; ; i++) {
@@ -96,7 +103,11 @@ export async function publish(text: string, title?: string): Promise<{ entry: En
   if (old?.rev === entry.rev) return { entry: old, fresh: false };
   if (old) entry.added = old.added;
   const seed = SEEDS.get(entry.id)?.rev === entry.rev; // (one of the website's own that had been taken off)
-  if (!seed) await store.write(packPath(entry.id, entry.rev), pack({ code: Buffer.from(code), ...(await pictures(build, entry.type, entry.size)) }), "application/octet-stream");
+  if (!seed) {
+    const pics = await pictures(build, entry.type, entry.size);
+    entry.box = await boxesOf(pics);
+    await store.write(packPath(entry.id, entry.rev), pack({ code: Buffer.from(code), ...pics }), "application/octet-stream");
+  }
   await change((s) => ({ builds: [...(seed ? [] : [entry]), ...s.builds.filter((b) => b.id !== entry.id)], gone: s.gone.filter((id) => id !== entry.id) }));
   if (old && !isSeed(old)) await store.remove([packPath(old.id, old.rev)]).catch(() => {});
   return { entry, fresh: true };

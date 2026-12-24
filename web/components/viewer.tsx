@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Block, Build, Value } from "../lib/codec.ts";
 import { number } from "../lib/links.ts";
+import { SKIES, skyVars, type SkyName } from "../lib/sky.ts";
 import { calm, hasWebGL, loadBuild, loadCatalog } from "./data";
 import type { Eye, Look, Stage } from "./stage";
 
@@ -116,7 +117,7 @@ class Show {
 const value = (v: Value) => (v === true ? "on" : v === false ? "off" : typeof v === "number" ? String(v) : `“${v}”`);
 const KEYS: Record<string, string> = { ".MaxAngle": "Max angle", MaxTorque: "Torque", MaxForce: "Force", TextSize: "Text size", TextScaled: "Fit the text" };
 
-export function Viewer({ id, rev, build: given, flat = false, poster }: { id?: string; rev?: string; build?: Build; flat?: boolean; poster?: string }) {
+export function Viewer({ id, rev, build: given, flat = false, poster, sky = "rose", count }: { id?: string; rev?: string; build?: Build; flat?: boolean; poster?: string; sky?: SkyName; count?: number }) {
   const holder = useRef<HTMLDivElement>(null), svg = useRef<SVGSVGElement>(null), show = useRef<Show>(undefined);
   const [state, setState] = useState<"loading" | "ready" | string>("loading"), [look, setLook] = useState<Look>("real"), [spawned, setSpawned] = useState(false), [grow, setGrow] = useState(1), [playing, setPlaying] = useState(false), [idle, setIdle] = useState(true);
   const [info, setInfo] = useState<{ b: Block; x: number; y: number; name: string } | null>(null), [build, setBuild] = useState<Build>(), [flies, setFlies] = useState(false);
@@ -148,10 +149,12 @@ export function Viewer({ id, rev, build: given, flat = false, poster }: { id?: s
 
   const pickLook = useCallback((l: Look) => { setLook(l); setInfo(null); show.current?.look(l); }, []);
   const n = build?.blocks.length ?? 0, placed = Math.round(grow * n);
+  const text = number(count ?? n), ems = [...text].reduce((a, c) => a + (c === "," ? 0.289 : 0.55), 0);
   return (
-    <div className={`viewer ${state === "ready" ? "ready" : ""}`}>
-      <div className="stage" ref={holder}>
-        {poster && <img className="poster" src={poster} alt="" width={720} height={540} />}
+    <div className={`viewer ${look} ${state === "ready" ? "ready" : ""}`}>
+      <div className="stage" ref={holder} style={skyVars(SKIES[sky]) as React.CSSProperties}>
+        {(count ?? n) > 0 && <span className="count" aria-hidden style={{ "--fit": `${90 / ems}cqw` } as React.CSSProperties}>{text}</span>}
+        {poster && <img className="poster-still" src={poster} alt="" width={720} height={540} />}
         <svg ref={svg} className="dims" aria-hidden>{[0, 1, 2].map((i) => <g key={i}><path /><text /></g>)}</svg>
         {info && <div className="about" style={{ left: info.x, top: info.y }}><b>{info.name}</b>{info.b.set ? <dl>{Object.entries(info.b.set).map(([k, v]) => <div key={k}><dt>{KEYS[k] ?? k}</dt><dd>{value(v)}</dd></div>)}</dl> : null}<button type="button" onClick={() => setInfo(null)} aria-label="Close">×</button></div>}
         {state !== "ready" && <p className="wait">{state === "loading" ? "Loading the 3D view" : state}</p>}

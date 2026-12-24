@@ -31,6 +31,8 @@ export type Entry = {
   updated: number;
   /** changes with the code and the pictures, part of their addresses */
   rev: string;
+  /** what part of each picture the build fills: left, top, right, bottom (0..1) */
+  box?: Partial<Record<"a" | "b" | "s", [number, number, number, number]>>;
 };
 
 /** Without the game's height pass a plot is this many blocks high. */
@@ -40,11 +42,11 @@ const WORDS: [Type, RegExp][] = [
   ["mech", /\b(mech\w*|robot|walker|spider|titan|gundam|transformer)\b/i],
   ["helicopter", /\b(heli\w*|chopper|gyrocopter|quadcopter|drone)\b/i],
   ["train", /\b(train|tram|locomotive|railway|metro|station)\b/i],
-  ["tank", /\b(tank|panzer|ifv|spg)\b/i],
+  ["tank", /\b(tank|panzer|ifv|apc|spg|howitzer|armou?red vehicle|fighting vehicle)\b/i],
   ["boat", /\b(\w*boat|ship|warship|battleship|submarine|sub|yacht|carrier|destroyer|frigate|ferry)\b/i],
-  ["car", /\b(car|truck|jeep|van|\w*bus|buggy|lorry|kart|racer|off-?roader|suv|pickup|bike|motorcycle|limo|launcher|chassis|convoy)\b/i],
+  ["car", /\b(car|truck|jeep|rover|van|\w*bus|buggy|lorry|kart|racer|off-?roader|suv|pickup|bike|motorcycle|limo|launcher|chassis|convoy)\b/i],
   ["plane", /\b(\w*plane|jet|bomber|fighter|glider|airliner|wing|gunship|vtol|shuttle|spaceship|cruiser|cargo)\b/i],
-  ["building", /\b(house|building|tower|castle|base|bridge|stage|statue|city|shop|hangar|screen)\b/i],
+  ["building", /\b(house|building|tower|castle|base|bridge|stage|statue|city|shop|hangar|screen|board)\b/i],
 ];
 
 export function typeOf(cat: Catalog, build: Build, title = ""): Type {
@@ -74,7 +76,7 @@ function sizeOf(build: Build): [number, number, number] {
 }
 
 /** a colour as brightness and two tint numbers, spaced the way eyes see it */
-function oklab(c: number): number[] {
+export function oklab(c: number): number[] {
   const [r, g, b] = [c >> 16, (c >> 8) & 255, c & 255].map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
   const l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0515 * b), m = Math.cbrt(0.2119 * r + 0.6807 * g + 0.1074 * b), s = Math.cbrt(0.0883 * r + 0.2817 * g + 0.63 * b);
   return [0.2105 * l + 0.7936 * m - 0.0041 * s, 1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s];
@@ -96,13 +98,13 @@ function mainColors(cat: Catalog, build: Build): [number, number][] {
 
 function colorName(c: number): string {
   const r = (c >> 16) / 255, g = ((c >> 8) & 255) / 255, b = (c & 255) / 255, hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
-  if (d < 0.12 && !(hi < 0.45 && d / hi > 0.3)) return hi > 0.8 ? "white" : hi > 0.28 ? "grey" : "black";
+  if (d < 0.12 && !(hi < 0.45 && d / hi > 0.2)) return hi > 0.8 ? "white" : hi > 0.28 ? "grey" : "black";
   const h = (hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
   if (h < 18 || h >= 340) return hi < 0.35 ? "dark red" : "red";
   if (h < 45) return hi < 0.6 ? "brown" : "orange";
   if (h < 70) return hi < 0.55 ? "olive" : "yellow";
-  if (h < 165) return "green";
-  if (h < 260) return "blue";
+  if (h < 165) return hi < 0.3 ? "dark green" : "green";
+  if (h < 260) return hi < 0.3 ? "dark blue" : "blue";
   return h < 300 ? "purple" : "pink";
 }
 
@@ -115,6 +117,21 @@ export function titleOf(wish: string | undefined, build: Build, type: Type, colo
   const n = build.blocks.length, big = n >= 5000 ? "Giant" : n >= 1500 ? "Big" : n <= 150 ? "Small" : "", color = colors[0] && colors[0][1] >= 35 ? colorName(colors[0][0]) : "";
   const t = [big, color, ONE[type]].filter(Boolean).join(" ");
   return t[0].toUpperCase() + t.slice(1);
+}
+
+/** How much of two builds is the same blocks (0..1). */
+const alike = (a: Entry, b: Entry) => {
+  const have = new Map(b.uses), most = Math.max(a.blocks, b.blocks);
+  return a.uses.reduce((sum, [n, c]) => sum + Math.min(c, have.get(n) ?? 0), 0) / most;
+};
+/** A build that was saved again while it grew counts once: for every older version, the id of the newest one. */
+export function newerOf(all: Entry[]): Map<string, string> {
+  const out = new Map<string, string>(), heads: Entry[] = [];
+  for (const e of [...all].sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1))) {
+    const head = heads.find((h) => h.type === e.type && h.size.every((v, i) => Math.abs(v - e.size[i]) <= 2) && alike(h, e) > 0.88);
+    if (head) out.set(e.id, head.id); else heads.push(e);
+  }
+  return out;
 }
 
 export function describe(cat: Catalog, build: Build, wish?: string): Omit<Entry, "added" | "updated" | "rev"> {

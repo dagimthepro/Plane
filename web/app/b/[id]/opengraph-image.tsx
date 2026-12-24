@@ -1,13 +1,12 @@
 import sharp from "sharp";
-import { number } from "../../../lib/links";
 import { CARD, shareCard } from "../../../lib/share-card";
-import { find, pictureOf } from "../../../lib/site";
+import { find, pictureOf, withBox } from "../../../lib/site";
 
-export const size = CARD, contentType = "image/png", alt = "The build in 3D";
+export const size = CARD, contentType = "image/png", alt = "The build in front of its number of blocks";
 export const revalidate = 86400;
 
 export default async function Image({ params }: { params: Promise<{ id: string }> }) {
-  const e = await find((await params).id.toUpperCase()), pic = e && (await pictureOf(e, e.spawned ? "s" : "a"));
+  const e = await find((await params).id.toUpperCase()), view = e?.spawned ? "s" : "a", pic = e && (await pictureOf(e, view));
   if (!e || !pic) return new Response("No such build.", { status: 404 });
-  return shareCard(e.title, `${number(e.blocks)} blocks. Look at it in 3D and copy its code.`, await sharp(pic).png().toBuffer());
+  return shareCard(await withBox(e), view, await sharp(pic).png().toBuffer());
 }

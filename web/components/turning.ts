@@ -23,7 +23,8 @@ export class Turning {
   private last = 0;
   constructor(canvas: HTMLCanvasElement, cat: Catalog, shadow = 1024) { this.stage = new Stage(canvas, cat, { shadow }); }
 
-  play(build: Build, a: Angle, spawned: boolean, onFirst?: () => void) {
+  /** `zoom`: how much further away it ends (for a canvas that is wider than what one sees of it) */
+  play(build: Build, a: Angle, spawned: boolean, onFirst?: () => void, zoom = 1) {
     this.stop();
     const s = this.stage;
     s.show(build);
@@ -35,7 +36,7 @@ export class Turning {
       const c = s.canvas, w = c.clientWidth, h = c.clientHeight, ratio = Math.min(2, devicePixelRatio || 1);
       if (w && h) {
         if (c.width !== Math.round(w * ratio) || c.height !== Math.round(h * ratio)) s.size(w, h, ratio);
-        const t = (now - this.start) / 1000, k = ease(t / 1.6), end = s.turntable(this.side, a.height, w / h);
+        const t = (now - this.start) / 1000, k = ease(t / 1.6), end = s.turntable(this.side, a.height, w / h, 1.07 * zoom);
         this.side += Math.min(0.1, (now - this.last) / 1000) * 26 * ease(t / 0.9);
         s.render({ side: this.side, height: mix(this.from!.height, end.height, k), dist: mix(this.from!.dist, end.dist, k), target: [0, 1, 2].map((i) => mix(this.from!.target[i], end.target[i], k)) as [number, number, number] });
         onFirst?.();

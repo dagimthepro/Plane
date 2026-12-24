@@ -2,18 +2,21 @@
 import Link from "next/link";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { TYPES, type Entry, type Type } from "../lib/facts.ts";
-import { hex, number, picture } from "../lib/links.ts";
+import { number, picture } from "../lib/links.ts";
+import { SKIES, lay, skyVars, type SkyName } from "../lib/sky.ts";
 import { CopyButton, PASTE } from "./copy-button";
 import { calm, hasWebGL, loadBuild, loadCatalog, loadCode } from "./data";
 import type { Turning } from "./turning";
 
-export type Item = Entry & { flat: boolean };
+export type Item = Entry & { flat: boolean; sky: SkyName; olds: number };
+type View = "a" | "b" | "s";
 type Sort = "new" | "big" | "small" | "name";
 const SORTS: Record<Sort, string> = { new: "Newest first", big: "Most blocks", small: "Fewest blocks", name: "Name, A to Z" };
 const SIZES: [string, string, number, number][] = [["", "Any size", 0, 1e9], ["s", "Up to 300 blocks", 0, 300], ["m", "300 to 1,000", 301, 1000], ["l", "1,000 to 3,000", 1001, 3000], ["xl", "Over 3,000", 3001, 1e9]];
 const HAS = { paint: "Paint", settings: "Settings", spawned: "Spawned view" } as const;
 type Has = keyof typeof HAS;
 const has: Record<Has, (e: Entry) => boolean> = { paint: (e) => e.colored > 0, settings: (e) => e.settings > 0, spawned: (e) => e.spawned };
+const FLIES = new Set<Type>(["plane", "helicopter"]);
 
 /** Every word of the search has to be somewhere in the title, the kind or the names of the blocks it uses. */
 const matches = (e: Entry, words: string[], names: Record<string, string>) => {
@@ -28,6 +31,7 @@ export function Gallery({ items, pick, names }: { items: Item[]; pick?: string; 
     const p = new URLSearchParams(location.search);
     setQ(p.get("q") ?? ""); setType((p.get("type") as Type) in TYPES ? (p.get("type") as Type) : ""); setSize(p.get("size") ?? ""); setSort((p.get("sort") as Sort) in SORTS ? (p.get("sort") as Sort) : "new");
     setNeed((p.get("has") ?? "").split(",").filter((h): h is Has => h in HAS));
+    if (["q", "type", "size", "sort", "has"].some((k) => p.has(k)) && !location.hash) document.getElementById("builds")?.scrollIntoView();
     const key = (e: KeyboardEvent) => { if (e.key === "/" && !/input|textarea|select/i.test((e.target as HTMLElement).tagName)) { e.preventDefault(); search.current?.focus(); } };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
@@ -36,7 +40,7 @@ export function Gallery({ items, pick, names }: { items: Item[]; pick?: string; 
     if (!ready.current) { ready.current = true; return; }
     const p = new URLSearchParams();
     if (q) p.set("q", q); if (type) p.set("type", type); if (size) p.set("size", size); if (sort !== "new") p.set("sort", sort); if (need.length) p.set("has", need.join(","));
-    history.replaceState(null, "", p.size ? `?${p}` : location.pathname);
+    history.replaceState(null, "", (p.size ? `?${p}` : location.pathname) + location.hash);
   }, [q, type, size, sort, need]);
 
   const words = useDeferredValue(q).toLowerCase().split(/\s+/).filter(Boolean).join(" ");
@@ -55,13 +59,14 @@ export function Gallery({ items, pick, names }: { items: Item[]; pick?: string; 
   const live = useLive();
 
   return (
-    <>
-      <div className="searchbox">
-        <input ref={search} type="search" value={q} placeholder="Search builds or blocks" aria-label="Search builds or blocks" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setQ(""); e.currentTarget.blur(); } }} />
-        <kbd aria-hidden>/</kbd>
-      </div>
+    <section className="builds" id="builds" aria-label="Builds">
       <div className="find">
-        <h1>Pick a Plane Crazy build and copy its code. The Skyprint script builds it on your plot.</h1>
+        <h2>{items.length} builds to copy</h2>
+        <div className="searchbox">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" strokeWidth="2.4" /><path d="M15.5 15.5L21 21" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" /></svg>
+          <input ref={search} type="search" value={q} placeholder="Search builds or blocks" aria-label="Search builds or blocks" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setQ(""); e.currentTarget.blur(); } }} />
+          <kbd aria-hidden>/</kbd>
+        </div>
         <div className="chips" role="group" aria-label="Kind of build">
           <button type="button" aria-pressed={!type} onClick={() => setType("")}>All <b>{found.length}</b></button>
           {kinds.map((t) => <button type="button" key={t} aria-pressed={type === t} disabled={!counts.get(t) && type !== t} onClick={() => setType(type === t ? "" : t)}>{TYPES[t]} <b>{counts.get(t) ?? 0}</b></button>)}
@@ -74,25 +79,34 @@ export function Gallery({ items, pick, names }: { items: Item[]; pick?: string; 
         </div>
       </div>
       {shown.length ? (
-        <div className="sheet" ref={live.sheet}>
+        <div className="wall">
           {first && <Pick item={first} />}
           {shown.filter((e) => e !== first).map((e, i) => <Card key={e.id} item={e} eager={i < 6} live={live} />)}
         </div>
       ) : <div className="none"><p>{items.length ? "No build matches that." : "No builds here yet. They show up as soon as one is saved in the Skyprint library."}</p>{!plain && <button type="button" className="line" onClick={reset}>Show all builds</button>}</div>}
-    </>
+    </section>
   );
 }
 
 const angleOf = (e: Item, back = false) => ({ side: 38 + (back ? 180 : 0), height: e.flat ? 40 : 24 });
+const viewsOf = (e: Entry): [View, string][] => (e.spawned ? [["s", "Spawned"], ["a", "Parked"]] : [["a", "Front"], ["b", "Back"]]);
+const c = (v: number) => `${Math.round(v * 100) / 100}cqw`;
 
-function Paint({ colors }: { colors: [number, number][] }) {
-  return <div className="paint" aria-hidden>{colors.map(([c, s]) => <i key={c} style={{ flexGrow: s, background: hex(c) }} />)}</div>;
+/** The sky, the block count and the build in front of it. */
+function Scene({ e, view, l, eager, children }: { e: Item; view: [View, string]; l: ReturnType<typeof lay>; eager?: boolean; children?: React.ReactNode }) {
+  return (
+    <>
+      <span className="count" aria-hidden style={{ fontSize: c(l.size), top: c(l.number) }}>{l.text}</span>
+      <span className="shade" aria-hidden style={{ width: c(l.span * 0.94), top: c(l.foot - 2.5) }} />
+      <span className="shot" style={{ width: c(l.w), left: c(l.left), top: c(l.top) }}><img src={picture(e.id, e.rev, view[0])} alt={`${e.title}, ${view[1].toLowerCase()}`} width={720} height={540} loading={eager ? "eager" : "lazy"} decoding="async" fetchPriority={eager ? "high" : undefined} />{children}</span>
+    </>
+  );
 }
 
 type Live = ReturnType<typeof useLive>;
-/** One 3D canvas for all cards: it moves to the card the mouse is on. */
+/** One 3D canvas for all posters: it moves to the one the mouse is on. */
 function useLive() {
-  const sheet = useRef<HTMLDivElement>(null), turning = useRef<Turning>(undefined), canvas = useRef<HTMLCanvasElement>(undefined), wait = useRef<ReturnType<typeof setTimeout>>(undefined), now = useRef("");
+  const turning = useRef<Turning>(undefined), canvas = useRef<HTMLCanvasElement>(undefined), wait = useRef<ReturnType<typeof setTimeout>>(undefined), now = useRef("");
   const leave = useCallback(() => {
     clearTimeout(wait.current);
     now.current = "";
@@ -100,7 +114,7 @@ function useLive() {
     const c = canvas.current;
     if (c) { c.classList.remove("on"); c.parentElement?.classList.remove("live"); }
   }, []);
-  const enter = useCallback((e: Item, box: HTMLElement, view: "a" | "b" | "s") => {
+  const enter = useCallback((e: Item, box: HTMLElement, view: View, zoom: number) => {
     leave();
     if (calm()) return;
     now.current = e.id + view;
@@ -117,79 +131,72 @@ function useLive() {
         const c = canvas.current;
         c.classList.remove("on");
         box.append(c);
-        turning.current!.play(build, angleOf(e, view === "b"), view === "s", () => { c.classList.add("on"); box.classList.add("live"); });
+        turning.current!.play(build, angleOf(e, view === "b"), view === "s", () => { c.classList.add("on"); box.classList.add("live"); }, zoom);
       } catch { /* the picture stays */ }
     }, 160);
   }, [leave]);
   useEffect(() => () => { leave(); turning.current?.dispose(); canvas.current?.remove(); }, [leave]);
-  return { sheet, enter, leave };
+  return { enter, leave };
 }
 
+/** A few posters without the search around them. */
+export function Posters({ items }: { items: Item[] }) {
+  const live = useLive();
+  return <div className="wall">{items.map((e) => <Card key={e.id} item={e} eager={false} live={live} />)}</div>;
+}
+
+const CopyIcon = () => <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden><path d="M8 8V4h12v12h-4M4 8h12v12H4z" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" /></svg>;
+
 function Card({ item: e, eager, live }: { item: Item; eager: boolean; live: Live }) {
-  const views: ["a" | "b" | "s", string][] = e.spawned ? [["s", "Spawned"], ["a", "Parked"]] : [["a", "Front"], ["b", "Back"]];
-  const [turned, turn] = useState(false), shot = useRef<HTMLAnchorElement>(null), [main, other] = turned ? [views[1], views[0]] : views;
-  const go = () => shot.current && live.enter(e, shot.current, main[0]);
+  const views = viewsOf(e), [turned, turn] = useState(false), root = useRef<HTMLElement>(null), [main, other] = turned ? [views[1], views[0]] : views;
+  const l = lay(e.box?.[main[0]], e.blocks, { wide: 90, tall: 62, foot: FLIES.has(e.type) && main[0] === "s" ? 92 : 99, cap: 37, top: 9 });
+  const go = () => { const box = root.current?.querySelector<HTMLElement>(".shot"); if (box) live.enter(e, box, main[0], Math.max(1, l.w / 92)); };
   return (
-    <article className="cell" onPointerEnter={(p) => p.pointerType === "mouse" && go()} onPointerLeave={live.leave}>
-      <Link ref={shot} href={`/b/${e.id}`} className="shot" prefetch={false} onFocus={(f) => f.currentTarget.matches(":focus-visible") && go()} onBlur={live.leave}>
-        <img src={picture(e.id, e.rev, main[0])} alt={`${e.title}, ${main[1].toLowerCase()}`} width={720} height={540} loading={eager ? "eager" : "lazy"} decoding="async" />
-        <span className="tag">{main[1]}</span>
+    <article ref={root} className="poster" style={skyVars(SKIES[e.sky]) as React.CSSProperties} onPointerEnter={(p) => p.pointerType === "mouse" && go()} onPointerLeave={live.leave}>
+      <Link href={`/b/${e.id}`} className="scene" prefetch={false} onFocus={(f) => f.currentTarget.matches(":focus-visible") && go()} onBlur={live.leave}>
+        <Scene e={e} view={main} l={l} eager={eager} />
+        <span className="name"><b>{e.title}</b><span title="wide, high and long, in blocks">{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</span></span>
       </Link>
-      <div className="plate">
-        <div className="words">
-          <h2><Link href={`/b/${e.id}`} prefetch={false}>{e.title}</Link></h2>
-          <p>{number(e.blocks)} blocks</p>
-          <p className="dim" title="wide × high × long, in blocks">{e.size.join(" × ")}</p>
-          <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`}>Copy code</CopyButton>
-        </div>
-        <button type="button" className="mini" onClick={() => { turn(!turned); live.leave(); }} aria-label={`Show ${e.title}: ${other[1].toLowerCase()}`}>
-          <img src={picture(e.id, e.rev, other[0])} alt="" width={720} height={540} loading="lazy" decoding="async" />
-          <span>{other[1]}</span>
-        </button>
-      </div>
-      <Paint colors={e.colors} />
+      <button type="button" className="mini" onClick={() => { turn(!turned); live.leave(); }} aria-label={`Show ${e.title}: ${other[1].toLowerCase()}`}>
+        <img src={picture(e.id, e.rev, other[0])} alt="" width={720} height={540} loading="lazy" decoding="async" />
+        <span>{other[1]}</span>
+      </button>
+      <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`} done={<CopyIcon />}><CopyIcon /><span>Copy code</span></CopyButton>
     </article>
   );
 }
 
 /** The big one at the top: turns by itself, and by hand. */
 function Pick({ item: e }: { item: Item }) {
-  const box = useRef<HTMLAnchorElement>(null), [on, set] = useState(false), view = e.spawned ? "s" : "a";
+  const root = useRef<HTMLElement>(null), view: [View, string] = viewsOf(e)[0], l = lay(e.box?.[view[0]], e.blocks, { wide: 62, tall: 42, foot: 51, cap: 27, top: 6, at: 54 });
   useEffect(() => {
-    if (calm() || !box.current || !hasWebGL()) return;
-    let t: Turning | undefined, gone = false;
+    const box = root.current?.querySelector<HTMLElement>(".shot");
+    if (calm() || !box || !hasWebGL()) return;
+    let t: Turning | undefined, gone = false, resume = () => {};
     const c = document.createElement("canvas");
     c.className = "live3d";
-    const see = new IntersectionObserver(([x]) => { if (!t) return; if (x.isIntersecting && !document.hidden) t.stage.build && !gone && resume(); else t.stop(); });
-    let resume = () => {};
-    Promise.all([loadCatalog(), loadBuild(e.id, e.rev), import("./turning")]).then(([cat, build, mod]) => {
-      if (gone || !box.current) return;
-      t = new mod.Turning(c, cat, 2048);
-      box.current.append(c);
-      resume = () => t!.play(build, angleOf(e), view === "s", () => { c.classList.add("on"); set(true); });
-      resume();
-      see.observe(box.current);
-    }).catch(() => {});
-    return () => { gone = true; see.disconnect(); t?.dispose(); c.remove(); };
-  }, [e, view]);
+    const see = new IntersectionObserver(([x]) => { if (!t || gone) return; if (x.isIntersecting && !document.hidden) resume(); else t.stop(); });
+    const come = new IntersectionObserver(([x]) => {
+      if (!x.isIntersecting) return;
+      come.disconnect();
+      Promise.all([loadCatalog(), loadBuild(e.id, e.rev), import("./turning")]).then(([cat, build, mod]) => {
+        if (gone) return;
+        t = new mod.Turning(c, cat, 2048);
+        box.append(c);
+        resume = () => t!.play(build, angleOf(e), view[0] === "s", () => { c.classList.add("on"); box.classList.add("live"); }, Math.max(1, l.w / 62));
+        see.observe(box);
+      }).catch(() => {});
+    }, { rootMargin: "500px" });
+    come.observe(box);
+    return () => { gone = true; see.disconnect(); come.disconnect(); t?.dispose(); c.remove(); };
+  }, [e]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <article className="cell pick">
-      <Link ref={box} href={`/b/${e.id}`} className={`shot ${on ? "live" : ""}`}>
-        <img src={picture(e.id, e.rev, view)} alt={e.title} width={720} height={540} fetchPriority="high" />
-        <span className="tag">Today&apos;s pick</span>
+    <article ref={root} className="poster pick" style={skyVars(SKIES[e.sky]) as React.CSSProperties}>
+      <Link href={`/b/${e.id}`} className="scene">
+        <Scene e={e} view={view} l={l} eager />
+        <span className="name"><i>Today&apos;s pick</i><b>{e.title}</b><span>{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</span></span>
       </Link>
-      <div className="plate">
-        <div className="words">
-          <h2><Link href={`/b/${e.id}`}>{e.title}</Link></h2>
-          <p>{number(e.blocks)} blocks, {e.uses.length} kinds</p>
-          <p className="dim">{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</p>
-        </div>
-        <div className="acts">
-          <Link className="line" href={`/b/${e.id}`}>Look at it in 3D</Link>
-          <CopyButton className="main" get={() => loadCode(e.id, e.rev)} note={PASTE}>Copy code</CopyButton>
-        </div>
-      </div>
-      <Paint colors={e.colors} />
+      <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`}><CopyIcon /><span>Copy code</span></CopyButton>
     </article>
   );
 }

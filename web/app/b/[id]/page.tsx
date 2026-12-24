@@ -3,11 +3,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CopyCode, CopyLink, CopyScript, Download } from "../../../components/code-buttons";
 import { Viewer } from "../../../components/viewer";
-import { FREE_HEIGHT, TYPES, type Entry } from "../../../lib/facts";
+import { FREE_HEIGHT, TYPES, newerOf, type Entry } from "../../../lib/facts";
+import { Posters } from "../../../components/gallery";
 import { hex, number, picture } from "../../../lib/links";
 import { angles } from "../../../lib/pictures";
 import { catalog } from "../../../lib/server-catalog";
-import { list } from "../../../lib/site";
+import { list, withBox } from "../../../lib/site";
+import { skyOf } from "../../../lib/sky";
 
 /** Every build page is made the first time someone opens it, and again when a build is added, changed or taken off. */
 export const revalidate = 86400;
@@ -32,30 +34,31 @@ function notes(e: Entry): string[] {
   return out;
 }
 
-const same = (all: Entry[], e: Entry) => all.filter((x) => x.id !== e.id && x.type === e.type).sort((a, b) => Math.abs(Math.log(a.blocks / e.blocks)) - Math.abs(Math.log(b.blocks / e.blocks))).slice(0, 4);
+const same = (all: Entry[], e: Entry, leave: Map<string, string>) => all.filter((x) => x.id !== e.id && x.type === e.type && !leave.has(x.id) && leave.get(e.id) !== x.id).sort((a, b) => Math.abs(Math.log(a.blocks / e.blocks)) - Math.abs(Math.log(b.blocks / e.blocks))).slice(0, 4);
 
 export default async function BuildPage({ params }: Props) {
   const { all, e } = await find(params);
   if (!e) notFound();
-  const names = Object.keys(catalog.blocks), look = notes(e), more = same(all, e);
+  const names = Object.keys(catalog.blocks), look = notes(e), newer = newerOf(all), next = all.find((x) => x.id === newer.get(e.id)), olds = all.filter((x) => newer.get(x.id) === e.id);
+  const more = (await Promise.all(same(all, e, newer).map(withBox))).map((x) => ({ ...x, flat: angles(x.type, x.size).a.height > 30, sky: skyOf(x), olds: 0 }));
   return (
     <article className="build">
-      <Viewer id={e.id} rev={e.rev} flat={angles(e.type, e.size).a.height > 30} poster={picture(e.id, e.rev, e.spawned ? "s" : "a")} />
+      <Viewer id={e.id} rev={e.rev} flat={angles(e.type, e.size).a.height > 30} poster={picture(e.id, e.rev, e.spawned ? "s" : "a")} sky={skyOf(e)} count={e.blocks} />
       <div className="side">
-        <p className="back"><Link href="/">All builds</Link> <Link href={`/?type=${e.type}`}>{TYPES[e.type]}</Link></p>
+        <p className="back"><Link href="/#builds">All builds</Link> <Link href={`/?type=${e.type}`}>{TYPES[e.type]}</Link></p>
         <h1>{e.title}</h1>
-        <table className="block-facts">
-          <tbody>
-            <tr><th scope="row">Blocks</th><td>{number(e.blocks)} of {e.uses.length} kinds</td></tr>
-            <tr><th scope="row">Size</th><td>{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</td></tr>
-            <tr><th scope="row">Paint</th><td>{e.colored ? `${number(e.colored)} painted blocks` : "Not in the code"}</td></tr>
-            <tr><th scope="row">Settings</th><td>{e.settings ? `Saved for ${number(e.settings)} blocks` : "Not in the code"}</td></tr>
-          </tbody>
-        </table>
+        <dl className="facts">
+          <dt>Blocks</dt><dd>{number(e.blocks)} of {e.uses.length} kinds</dd>
+          <dt>Size</dt><dd>{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</dd>
+          <dt>Paint</dt><dd>{e.colored ? `${number(e.colored)} painted blocks` : "Not in the code"}</dd>
+          <dt>Settings</dt><dd>{e.settings ? `Saved for ${number(e.settings)} blocks` : "Not in the code"}</dd>
+        </dl>
         <div className="acts">
           <CopyCode id={e.id} rev={e.rev} />
           <div className="pair"><CopyLink id={e.id} /><Download id={e.id} rev={e.rev} title={e.title} /></div>
         </div>
+        {next && <ul className="know"><li>This is an older version. The newest one is <Link href={`/b/${next.id}`}>{next.title} with {number(next.blocks)} blocks</Link>.</li></ul>}
+        {olds.length > 0 && <div className="olds" aria-label="Older versions of this build">{olds.map((o) => <Link key={o.id} href={`/b/${o.id}`} prefetch={false}>Older version, {number(o.blocks)} blocks</Link>)}</div>}
         {look.length > 0 && <ul className="know">{look.map((t) => <li key={t}>{t}</li>)}</ul>}
         <section className="how">
           <h2>Build it</h2>
@@ -70,9 +73,9 @@ export default async function BuildPage({ params }: Props) {
       <section className="uses">
         <h2>Blocks you need</h2>
         <ul>{e.uses.map(([n, c]) => { const i = names.indexOf(n); return <li key={n}><i style={i >= 0 ? { backgroundPosition: `${((i % 16) / 15) * 100}% ${(Math.floor(i / 16) / 18) * 100}%` } : undefined} aria-hidden /><b>{number(c)}</b><span>{(catalog.blocks[n]?.[0] ?? n).trim()}</span></li>; })}</ul>
-        {e.colored > 0 && <><h2>Main colors</h2><ul className="colors">{e.colors.map(([c, s]) => <li key={c}><i style={{ background: hex(c) }} aria-hidden /><b>{s}%</b><span>{hex(c)}</span></li>)}</ul></>}
+        <div className="strip" aria-hidden>{e.colors.map(([c, s]) => <i key={c} style={{ flexGrow: s, background: hex(c) }} />)}</div>
       </section>
-      {more.length > 0 && <section className="more"><h2>More like this</h2><div>{more.map((m) => <Link key={m.id} href={`/b/${m.id}`} prefetch={false}><img src={picture(m.id, m.rev, m.spawned ? "s" : "a")} alt="" width={720} height={540} loading="lazy" /><b>{m.title}</b><span>{number(m.blocks)} blocks</span></Link>)}</div></section>}
+      {more.length > 0 && <section className="more"><h2>More like this</h2><Posters items={more} /></section>}
     </article>
   );
 }

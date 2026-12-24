@@ -2,10 +2,9 @@
 // Runs before every build of the website. To put more into seed/: node --experimental-strip-types scripts/seed.ts add <code file> "<title>" [...]
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import sharp from "sharp";
 import { decode, encode } from "../lib/codec.ts";
 import { describe, type Entry } from "../lib/facts.ts";
-import { LOOK, pictures } from "../lib/pictures.ts";
+import { BIG, LOOK, SMALL, boxesOf, forScript, pictures } from "../lib/pictures.ts";
 import { catalog } from "../lib/server-catalog.ts";
 
 if (process.argv[2] === "add") for (let i = 3; i + 1 < process.argv.length; i += 2) {
@@ -19,12 +18,13 @@ for (const f of readdirSync("seed").filter((f) => f.endsWith(".txt")).sort()) {
   const code = readFileSync(`seed/${f}`, "utf8"), build = decode(code), rev = createHash("sha256").update(`${LOOK}|${code}`).digest("hex").slice(0, 10);
   if (build.source || encode(build) !== code || build.id + ".txt" !== f) throw new Error(`seed/${f} was not written by this script`);
   const facts = describe(catalog, build, build.name), old = before.find((e) => e.id === build.id);
-  list.push({ ...facts, added: build.stamp * 1000, updated: old?.rev === rev ? old.updated : build.stamp * 1000, rev });
-  const name = (view: string) => `public/pic/${build.id}-${rev}-${view}`;
-  if (["a", "b", ...(facts.spawned ? ["s"] : [])].every((v) => existsSync(name(v) + ".webp") && existsSync(name(v) + ".png"))) continue;
-  for (const [view, data] of Object.entries(await pictures(build, facts.type, facts.size))) {
+  const name = (view: string) => `public/pic/${build.id}-${rev}-${view}`, views = ["a", "b", ...(facts.spawned ? ["s"] : [])], there = views.every((v) => [".webp", ".png", "-big.png"].every((x) => existsSync(name(v) + x)));
+  const pics = there ? Object.fromEntries(views.map((v) => [v, readFileSync(name(v) + ".webp")])) : await pictures(build, facts.type, facts.size);
+  list.push({ ...facts, added: build.stamp * 1000, updated: old?.rev === rev ? old.updated : build.stamp * 1000, rev, box: await boxesOf(pics) });
+  if (!there) for (const [view, data] of Object.entries(pics)) {
     writeFileSync(name(view) + ".webp", data);
-    writeFileSync(name(view) + ".png", await sharp(data).resize(160, 120).png({ compressionLevel: 9 }).toBuffer()); // (for the script's window: Roblox reads no webp)
+    writeFileSync(name(view) + ".png", await forScript(data, SMALL));
+    writeFileSync(name(view) + "-big.png", await forScript(data, BIG));
   }
 }
 writeFileSync("seed/list.json", JSON.stringify(list));
