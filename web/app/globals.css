@@ -33,6 +33,7 @@ ul, ol { padding: 0; list-style: none; }
 .inline.done { color: var(--done); }
 
 /* the bar at the top */
+.spot { position: absolute; top: 0; left: 0; width: 1px; height: 30px; pointer-events: none; }
 .top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 60px; padding: 0 var(--edge); background: var(--dark); transition: background .25s; }
 .top.clear { background: linear-gradient(rgb(12 9 44 / .55), rgb(12 9 44 / 0)); }
 .top:has(+ main > .hero) { margin-bottom: -60px; }
@@ -179,6 +180,10 @@ ul, ol { padding: 0; list-style: none; }
 .none { padding: 40px 0 90px; display: grid; gap: 18px; justify-items: start; font-size: 19px; }
 main > .none { padding: 60px var(--edge) 120px; }
 .none h1 { font-size: clamp(34px, 5vw, 70px); }
+
+.yours { margin: 0 var(--edge) clamp(40px, 6vw, 90px); padding: clamp(24px, 4vw, 60px); border-radius: 6px; background: linear-gradient(#4f73ee, #bd80e0 52%, #ffa99c 77.9%, #a05eb3 78%, #5a40a0); display: grid; gap: 12px; justify-items: start; }
+.yours h2 { font-size: clamp(36px, 6vw, 96px); color: var(--sun); }
+.yours p { max-width: 52ch; font-size: 19px; text-shadow: 0 1px 10px rgb(40 20 90 / .45); }
 
 /* a build */
 .build { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, 430px); }
