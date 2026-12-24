@@ -1,0 +1,105 @@
+// What people press and type in Discord arrives here.
+import { after } from "next/server";
+import { DiscordError, ask, change, settings, signed, type Settings } from "../../../lib/discord";
+import { SITE } from "../../../lib/links";
+import { buttons, codeOn, forget, lookUrl, readTag, remember, show, type Embed, type Message, type State, type Tag } from "../../../lib/review";
+import { Refused, codeOf, find, list, publish, unpublish } from "../../../lib/site";
+
+export const maxDuration = 60;
+
+type Option = { name: string; type: number; value?: string | number | boolean; focused?: boolean; options?: Option[] };
+type Field = { custom_id?: string; value?: string; component?: Field; components?: Field[] };
+type Interaction = {
+  type: number; token: string; application_id: string; guild_id?: string; channel?: { id: string; name?: string }; channel_id?: string;
+  member?: { permissions: string; user: { id: string; username: string; global_name?: string } };
+  message?: Message; data?: { name?: string; custom_id?: string; options?: Option[]; components?: Field[] };
+};
+const PING = 1, COMMAND = 2, BUTTON = 3, TYPING = 4, FORM = 5;
+const answer = (type: number, data?: object) => Response.json(data ? { type, data } : { type });
+const whisper = (text: string) => answer(4, { content: text, flags: 64, allowed_mentions: { parse: [] } });
+/** Manage Server or Administrator */
+const mayDecide = (i: Interaction) => { const p = BigInt(i.member?.permissions ?? "0"); return (p & 32n) !== 0n || (p & 8n) !== 0n; };
+const nameOf = (i: Interaction) => i.member?.user.global_name || i.member?.user.username || "someone";
+const why = (e: unknown) => (e instanceof Refused || e instanceof DiscordError ? e.message : "Something went wrong. Try again.");
+
+/** Does something that takes longer than Discord waits: the message says so at once, and shows what came out of it when it is done. */
+function later(i: Interaction, embed: Embed, saying: string, work: () => Promise<{ embed: Embed; components: object[] }>, back: object[]) {
+  after(async () => {
+    const edit = (body: object) => ask(null, "PATCH", `/webhooks/${i.application_id}/${i.token}/messages/@original`, body);
+    try { await edit({ ...(({ embed: e, components }) => ({ embeds: [e], components }))(await work()) }); }
+    catch (e) { console.error("a decision in Discord did not work", e); await edit({ embeds: [{ ...embed, image: { url: "attachment://build.png" }, footer: { text: `That did not work: ${why(e)}` } }], components: back }).catch(() => {}); }
+  });
+  return answer(7, { embeds: [{ ...embed, image: { url: "attachment://build.png" }, author: { name: saying } }], components: [] });
+}
+
+function press(i: Interaction, t: Tag, m: Message): Response {
+  const by = nameOf(i), embed = m.embeds[0] ?? {}, look = lookUrl(m.channel_id, m.id), was = (m.components ?? []) as object[], who = { id: t.id, rev: t.rev, from: t.from };
+  const set = (state: State, tag = who, e = embed) => ({ embed: show(e, state, by), components: buttons(state, tag, look) });
+  const now = (state: State) => { const n = set(state); return answer(7, { embeds: [n.embed], components: n.components }); };
+  switch (t.does) {
+    case "allow":
+      return later(i, embed, "Putting it on the website", async () => {
+        const { entry } = await publish(await codeOn(m), embed.title, true);
+        await forget(t.id, t.from);
+        return set("on", { ...who, rev: entry.rev }, { ...embed, title: entry.title });
+      }, was);
+    case "decline": after(() => remember(t).then(() => {}, (e) => console.error("not remembered", e))); return now("declined");
+    case "block": after(() => remember(t, { block: true }).then(() => {}, (e) => console.error("not remembered", e))); return now("declined");
+    case "off": return later(i, embed, "Taking it off", async () => { await unpublish(t.id); await remember(t, { off: true }); return set("off"); }, was);
+    case "name": return answer(9, { custom_id: `name|${t.id}|${t.rev}|${t.from}`, title: "Rename the build", components: [{ type: 18, label: "Its name on the website", component: { type: 4, custom_id: "name", style: 1, min_length: 2, max_length: 60, required: true, value: (embed.title ?? "").slice(0, 60) } }] });
+    default: return whisper("That button is from an older version.");
+  }
+}
+
+const typed = (f: Field[] = [], id: string): string => { for (const x of f) { if (x.custom_id === id) return x.value ?? ""; const v = typed([...(x.component ? [x.component] : []), ...(x.components ?? [])], id); if (v) return v; } return ""; };
+async function rename(id: string, name: string) { const e = await find(id); if (!e) throw new Refused(404, "That build is not on the website any more."); return (await publish((await codeOf(e)).toString("utf8"), name, true)).entry; }
+
+async function form(i: Interaction, t: Tag, m: Message | undefined): Promise<Response> {
+  const name = typed(i.data?.components, "name").trim();
+  if (!m || name.length < 2) return whisper("Type at least two letters.");
+  const embed = { ...(m.embeds[0] ?? {}), title: name.slice(0, 60) }, was = (m.components ?? []) as object[], on = was.length > 0 && JSON.stringify(was).includes("off|");
+  if (!on) return answer(7, { embeds: [{ ...embed, image: { url: "attachment://build.png" } }], components: was });
+  return later(i, m.embeds[0], "Renaming it", async () => { const e = await rename(t.id, name); return { embed: show({ ...embed, title: e.title }, "on", nameOf(i)), components: buttons("on", { id: t.id, rev: e.rev, from: t.from }) }; }, was);
+}
+
+async function command(i: Interaction): Promise<Response> {
+  const sub = i.data?.options?.[0], arg = (n: string) => sub?.options?.find((o) => o.name === n)?.value, channel = i.channel?.id ?? i.channel_id;
+  if (sub?.name === "here" && channel) {
+    await change((s) => s && { ...s, guild: i.guild_id, guildName: s.guild === i.guild_id ? s.guildName : undefined, channel, channelName: i.channel?.name });
+    return whisper("New builds come to this channel from now on. You allow or decline them with the buttons. Only you see this.");
+  }
+  if (sub?.name === "people") { const on = arg("on") === true; await change((s) => s && { ...s, people: on }); return whisper(on ? "Other people can send builds in now. Nothing goes on the website before you allow it." : "Only your own library can send builds now."); }
+  if (sub?.name === "mine") { const a = arg("ask") === true; await change((s) => s && { ...s, ask: a }); return whisper(a ? "Your own library asks you here first from now on." : "Your own library goes straight on the website."); }
+  if (sub?.name === "remove" || sub?.name === "rename") {
+    const id = String(arg("build") ?? "").toUpperCase(), e = await find(id);
+    if (!e) return whisper("Pick one of the builds that come up while you type.");
+    after(async () => {
+      const say = (content: string) => ask(null, "PATCH", `/webhooks/${i.application_id}/${i.token}/messages/@original`, { content });
+      try { if (sub.name === "remove") { await unpublish(id); await remember({ does: "off", id, rev: e.rev, from: "me" }, { off: true }); await say(`"${e.title}" is off the website.`); } else { const n = await rename(id, String(arg("name") ?? "")); await say(`It is called "${n.title}" now: ${SITE}/b/${id}`); } } catch (x) { await say(why(x)).catch(() => {}); }
+    });
+    return answer(5, { flags: 64 });
+  }
+  return whisper("I don't know that command.");
+}
+
+async function suggest(i: Interaction): Promise<Response> {
+  const q = String(i.data?.options?.[0]?.options?.find((o) => o.focused)?.value ?? "").toLowerCase(), all = await list();
+  return answer(8, { choices: all.filter((e) => `${e.title} ${e.id}`.toLowerCase().includes(q)).slice(0, 25).map((e) => ({ name: `${e.title}, ${e.blocks} blocks`.slice(0, 100), value: e.id })) });
+}
+
+let looked = 0; // (requests with a wrong signature must not make it read the settings from the file over and over)
+export async function POST(request: Request) {
+  const body = await request.text(), sig = request.headers.get("x-signature-ed25519"), time = request.headers.get("x-signature-timestamp");
+  let s: Settings | null = await settings();
+  if ((!s || !signed(s, sig, time, body)) && sig && time && Date.now() - looked > 1500) { looked = Date.now(); s = await settings(true); }
+  if (!s || !signed(s, sig, time, body)) return new Response("invalid request signature", { status: 401 });
+  const i = JSON.parse(body) as Interaction;
+  if (i.type === PING) return answer(1);
+  if (!mayDecide(i)) return i.type === TYPING ? answer(8, { choices: [] }) : whisper("You need the Manage Server permission for that.");
+  if (i.type === COMMAND) return command(i);
+  if (i.type === TYPING) return suggest(i);
+  const t = readTag(i.data?.custom_id);
+  if (i.type === BUTTON && i.message) return press(i, t, i.message);
+  if (i.type === FORM) return form(i, t, i.message);
+  return whisper("I don't know what that was.");
+}

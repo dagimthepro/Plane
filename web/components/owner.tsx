@@ -1,0 +1,77 @@
+"use client";
+// Setting up the Discord bot, step by step. Only the owner of the website gets in.
+import { useCallback, useEffect, useState } from "react";
+
+type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; blocked: number };
+type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
+
+export function Owner() {
+  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false);
+  const ask = useCallback(async (body?: object, what = "load") => {
+    setBusy(what); setWrong("");
+    try {
+      const r = await fetch("/api/owner", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined), d = (await r.json()) as State;
+      if (!d.ok) throw new Error(d.error);
+      set(d);
+      return true;
+    } catch (e) { setWrong(e instanceof Error ? e.message : "That did not work. Try again."); return false; } finally { setBusy(""); }
+  }, []);
+  useEffect(() => {
+    const key = location.hash.slice(1);
+    history.replaceState(null, "", location.pathname);
+    ask(key ? { do: "enter", token: key } : undefined);
+  }, [ask]);
+  const bot = s?.bot, where = s?.where ?? [], all = where.flatMap((g) => g.channels.map((c) => ({ ...c, guild: g.name }))), on = all.find((c) => c.id === bot?.channel);
+  useEffect(() => { // while the bot is on its way into a server, look again every few seconds
+    if (!bot || all.length || s?.trouble) return;
+    const t = setInterval(() => { if (!document.hidden) ask(undefined, "wait"); }, 5000);
+    return () => clearInterval(t);
+  }, [bot, all.length, s?.trouble, ask]);
+
+  if (!s) return <div className="page"><h1>Your website</h1><p role="status" className={wrong ? "wrong" : ""}>{wrong || "Loading"}</p></div>;
+  const connect = async (e: React.FormEvent) => { e.preventDefault(); if (await ask({ do: "connect", token }, "connect")) { setToken(""); again(false); } };
+  const step = !bot || anew || s.trouble?.includes("token") ? 1 : !all.length ? 2 : !on ? 3 : 4;
+  return (
+    <div className="page owner">
+      <h1>{step === 4 ? "Your bot is on" : "Your Discord bot"}</h1>
+      <p>{step === 4 ? <>New builds arrive in <b>#{on!.name}</b> on <b>{on!.guild}</b> with the buttons Allow and Decline. Only what you allow goes on the website.</> : "New builds come to your Discord first, with a picture and two buttons: Allow and Decline. Only what you allow goes on the website."}</p>
+      {wrong && <p className="wrong" role="alert">{wrong}</p>}
+      {s.trouble && step !== 1 && <p className="wrong" role="alert">{s.trouble}</p>}
+      {step < 4 && <ol className="todo">
+        <li className={step === 1 ? "now" : "ok"}>
+          <h2>Make the bot</h2>
+          {step === 1 && <>
+            <ol>
+              <li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord&apos;s page for bots</a> and sign in.</li>
+              <li>Press <b>New Application</b>, call it Skyprint and press <b>Create</b>.</li>
+              <li>Open <b>Bot</b> on the left, press <b>Reset Token</b> and copy what it shows.</li>
+              <li>Paste it here. It is stored locked and never shown again.</li>
+            </ol>
+            <form className="row" onSubmit={connect}><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Bot token" aria-label="Bot token" autoComplete="off" /><button type="submit" className="main" disabled={!token.trim() || !!busy}>{busy === "connect" ? "Connecting" : "Connect"}</button></form>
+          </>}
+        </li>
+        <li className={step === 2 ? "now" : step > 2 ? "ok" : ""}>
+          <h2>Add it to your server</h2>
+          {step === 2 && <><p>{bot!.name} is ready. Pick your server on Discord&apos;s page and press Authorize. This page notices it by itself.</p><p><a className="main" href={bot!.invite} target="_blank" rel="noreferrer">Add {bot!.name} to my server</a></p></>}
+        </li>
+        <li className={step === 3 ? "now" : ""}>
+          <h2>Pick the channel</h2>
+          {step === 3 && <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "channel", channel: channel || all[0].id }, "channel"); }}>
+            <select value={channel || all[0].id} onChange={(e) => setChannel(e.target.value)} aria-label="Channel for new builds">{where.map((g) => <optgroup key={g.id} label={g.name}>{g.channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}</optgroup>)}</select>
+            <button type="submit" className="main" disabled={!!busy}>{busy === "channel" ? "Trying it" : "Use this channel"}</button>
+          </form>}
+        </li>
+      </ol>}
+      {step === 4 && <>
+        <label className="tick"><input type="checkbox" checked={bot!.people} disabled={!!busy} onChange={(e) => ask({ do: "set", people: e.target.checked }, "set")} />Other people can send builds in from the script and from this website</label>
+        <label className="tick"><input type="checkbox" checked={bot!.ask} disabled={!!busy} onChange={(e) => ask({ do: "set", ask: e.target.checked }, "set")} />Ask me about my own library too, before it goes on the website</label>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "channel", channel }, "channel"); }}>
+          <select value={channel || bot!.channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel for new builds">{where.map((g) => <optgroup key={g.id} label={g.name}>{g.channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}</optgroup>)}</select>
+          <button type="submit" className="line" disabled={!!busy || !channel || channel === bot!.channel}>{busy === "channel" ? "Trying it" : "Move there"}</button>
+          <button type="button" className="line" onClick={() => again(true)}>New token</button>
+        </form>
+        <p>In Discord, type <b>/skyprint</b> to rename a build, take one off the website or change these settings.</p>
+      </>}
+    </div>
+  );
+}

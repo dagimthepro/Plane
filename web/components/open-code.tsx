@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { decode, type Build } from "../lib/codec.ts";
 import { number } from "../lib/links.ts";
+import { SendIn } from "./send-in";
 import { Viewer } from "./viewer";
 
 /** Shows a build from a pasted code. Nothing is sent anywhere. */
@@ -19,7 +20,7 @@ export function OpenCode() {
       <textarea value={text} onChange={(e) => read(e.target.value)} placeholder="PCB1:…" aria-label="Build code" spellCheck={false} rows={3} aria-invalid={!!wrong} />
       <label className="file line">Open a file<input type="file" accept=".txt,.pcb,text/plain" onChange={async (e) => { const f = e.target.files?.[0]; if (f) read(await f.text()); e.target.value = ""; }} /></label>
       {wrong && <p className="wrong" role="alert">{wrong}</p>}
-      {build && <><h2>{build.name}<span>{number(build.blocks.length)} blocks</span></h2><Viewer key={build.id + text.length} build={build} /></>}
+      {build && <><h2>{build.name}<span>{number(build.blocks.length)} blocks</span></h2><Viewer key={build.id + text.length} build={build} /><SendIn key={"s" + build.id} code={text.trim()} name={build.name} /></>}
     </div>
   );
 }

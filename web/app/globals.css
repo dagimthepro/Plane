@@ -280,6 +280,21 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .keys th, .keys td { padding: 5px 18px 5px 0; text-align: left; font-weight: 400; }
 .keys th { font-weight: 700; color: var(--sun); white-space: nowrap; }
 
+.sendin { width: 100%; padding: 22px clamp(16px, 2.4vw, 30px) 24px; border-radius: 6px; background: var(--plum); display: grid; gap: 8px; }
+.sendin h3 { font-size: 26px; font-weight: 900; line-height: 1.1; }
+.sendin .row input, .owner .row input { flex: 1 1 280px; width: auto; min-height: 48px; padding: 10px 14px; background: var(--dark); border: 2px solid var(--rule); border-radius: 4px; }
+.good { color: var(--done); font-weight: 600; }
+.main:disabled, .line:disabled { opacity: .55; }
+.owner .todo { display: grid; gap: 10px; width: 100%; max-width: 860px; counter-reset: step; }
+.owner .todo > li { counter-increment: step; position: relative; padding: 18px 24px 20px 78px; border-radius: 6px; background: rgb(34 27 99 / .5); display: grid; gap: 12px; }
+.owner .todo > li::before { content: counter(step); position: absolute; left: 24px; top: 11px; font-size: 44px; font-weight: 900; line-height: 1; color: #6f64c9; }
+.owner .todo > li.now { background: var(--plum); }
+.owner .todo > li.now::before { color: var(--sun); }
+.owner .todo > li.ok::before { color: var(--done); }
+.owner .todo h2 { font-size: 27px; }
+.owner .todo ol { counter-reset: none; list-style: decimal; padding-left: 20px; display: grid; gap: 5px; }
+.owner select { height: 48px; min-width: 240px; padding: 0 14px; background: var(--dark); border: 2px solid var(--rule); border-radius: 4px; font-weight: 600; }
+
 footer { background: linear-gradient(var(--night), #2a1f74 60%, #7a3f97); padding: clamp(30px, 6vw, 90px) var(--edge) 0; overflow: hidden; }
 footer div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px 48px; max-width: 1240px; font-size: 16px; color: #e6e0ff; }
 footer { display: flex; flex-direction: column-reverse; gap: clamp(26px, 5vw, 70px); }

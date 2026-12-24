@@ -95,11 +95,13 @@ export function prepare(build: Build, title?: string): { code: string; entry: En
   return { code, entry: { ...facts, added: build.stamp * 1000, updated: Date.now(), rev: sha(`${LOOK}|${code}`).toString("hex").slice(0, 10) } };
 }
 
-/** Puts a build on the website, or brings it up to date. One that is there just like that already costs nothing. */
-export async function publish(text: string, title?: string): Promise<{ entry: Entry; fresh: boolean }> {
+/** Puts a build on the website, or brings it up to date. One that is there just like that already costs nothing.
+ *  `named`: the owner gave it this title himself. Then it keeps it, whatever the script calls it later. */
+export async function publish(text: string, title?: string, named = false): Promise<{ entry: Entry; fresh: boolean }> {
   let build;
   try { build = decode(text); } catch (e) { throw new Refused(400, e instanceof Error ? e.message : "The code is damaged."); }
-  const { code, entry } = prepare(build, title), old = await find(entry.id);
+  const old = await find(build.id), keep = !named && old?.named, { code, entry } = prepare(build, keep ? old.title : title);
+  if (keep || (named && title)) entry.named = true;
   if (old?.rev === entry.rev) return { entry: old, fresh: false };
   if (old) entry.added = old.added;
   const seed = SEEDS.get(entry.id)?.rev === entry.rev; // (one of the website's own that had been taken off)

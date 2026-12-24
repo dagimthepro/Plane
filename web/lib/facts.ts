@@ -31,6 +31,8 @@ export type Entry = {
   updated: number;
   /** changes with the code and the pictures, part of their addresses */
   rev: string;
+  /** the owner gave it its title */
+  named?: boolean;
   /** what part of each picture the build fills: left, top, right, bottom (0..1) */
   box?: Partial<Record<"a" | "b" | "s", [number, number, number, number]>>;
 };
