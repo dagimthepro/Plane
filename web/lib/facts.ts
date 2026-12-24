@@ -1,0 +1,129 @@
+// What the gallery knows about a build: its kind, size, colours and blocks, read from the code itself.
+import { CELL, type Catalog } from "./catalog.ts";
+import type { Build } from "./codec.ts";
+import { hasPose, heading, partsOf } from "./assemble.ts";
+
+export const TYPES = {
+  plane: "Planes", helicopter: "Helicopters", car: "Cars and trucks", tank: "Tanks", mech: "Mechs", boat: "Boats", train: "Trains", building: "Buildings", other: "Other",
+} as const;
+export type Type = keyof typeof TYPES;
+const ONE: Record<Type, string> = { plane: "plane", helicopter: "helicopter", car: "car", tank: "tank", mech: "mech", boat: "boat", train: "train", building: "building", other: "build" };
+
+export type Entry = {
+  id: string;
+  title: string;
+  type: Type;
+  blocks: number;
+  /** wide, high, long in blocks, as the pilot sees it */
+  size: [number, number, number];
+  /** painted blocks, and how many of them have their colours in the code */
+  painted: number;
+  colored: number;
+  /** blocks whose settings (motors, compress blocks, texts) are in the code */
+  settings: number;
+  /** the main colours and the share of the surface they cover (0..100) */
+  colors: [number, number][];
+  /** block types and how many of each, most first */
+  uses: [string, number][];
+  /** the code also holds the shape it has while it flies */
+  spawned: boolean;
+  added: number;
+  updated: number;
+  /** changes with the code and the pictures, part of their addresses */
+  rev: string;
+};
+
+/** Without the game's height pass a plot is this many blocks high. */
+export const FREE_HEIGHT = 44;
+
+const WORDS: [Type, RegExp][] = [
+  ["mech", /\b(mech\w*|robot|walker|spider|titan|gundam|transformer)\b/i],
+  ["helicopter", /\b(heli\w*|chopper|gyrocopter|quadcopter|drone)\b/i],
+  ["train", /\b(train|tram|locomotive|railway|metro|station)\b/i],
+  ["tank", /\b(tank|panzer|ifv|spg)\b/i],
+  ["boat", /\b(\w*boat|ship|warship|battleship|submarine|sub|yacht|carrier|destroyer|frigate|ferry)\b/i],
+  ["car", /\b(car|truck|jeep|van|\w*bus|buggy|lorry|kart|racer|off-?roader|suv|pickup|bike|motorcycle|limo|launcher|chassis|convoy)\b/i],
+  ["plane", /\b(\w*plane|jet|bomber|fighter|glider|airliner|wing|gunship|vtol|shuttle|spaceship|cruiser|cargo)\b/i],
+  ["building", /\b(house|building|tower|castle|base|bridge|stage|statue|city|shop|hangar|screen)\b/i],
+];
+
+export function typeOf(cat: Catalog, build: Build, title = ""): Type {
+  for (const [t, words] of WORDS) if (words.test(title)) return t;
+  const n = (...names: string[]) => build.blocks.reduce((a, b) => a + (names.includes(b.n) ? 1 : 0), 0);
+  const cats: Record<string, number> = {};
+  let water = 0;
+  for (const b of build.blocks) { const c = cat.blocks[b.n]?.[1] ?? ""; cats[c] = (cats[c] ?? 0) + 1; if (/^(WaterPropeller|WaterWheel|Floaty|BallastTank)/.test(b.n)) water++; }
+  const [w, h, l] = sizeOf(build), wings = (cats.Wings ?? 0) - n("Trail", "PropellorBlade"), motors = n("MotorBlock", "MotorBlock2"), wheels = n("Wheel", "WinterWheel", "BallWheel"), springs = n("SuspensionBlock");
+  if (n("TrainWheel2") > 1) return "train";
+  if (water > 0) return "boat";
+  if (n("PropellorBlade") >= 4 && motors && wings < 60) return "helicopter";
+  if (n("HingeBlock") >= 40 && motors >= 2) return "tank";
+  if (h > 1.4 * Math.max(w, l) && build.blocks.length > 150) return "mech";
+  if (wings >= 12 || wings / build.blocks.length > 0.06) return "plane";
+  if (wheels >= 2 || springs >= 2 || motors >= 4) return "car";
+  if (!motors && !(cats.Propulsion ?? 0)) return "building";
+  return "other";
+}
+
+function sizeOf(build: Build): [number, number, number] {
+  if (!build.blocks.length) return [0, 0, 0];
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const b of build.blocks) { const p = [b.x, b.y, b.z]; for (let k = 0; k < 3; k++) { if (p[k] < lo[k]) lo[k] = p[k]; if (p[k] > hi[k]) hi[k] = p[k]; } }
+  const s = [0, 1, 2].map((k) => Math.round((hi[k] - lo[k]) / CELL) + 1), side = Math.abs(Math.sin(heading(build))) > 0.7;
+  return side ? [s[2], s[1], s[0]] : [s[0], s[1], s[2]];
+}
+
+/** a colour as brightness and two tint numbers, spaced the way eyes see it */
+function oklab(c: number): number[] {
+  const [r, g, b] = [c >> 16, (c >> 8) & 255, c & 255].map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+  const l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0515 * b), m = Math.cbrt(0.2119 * r + 0.6807 * g + 0.1074 * b), s = Math.cbrt(0.0883 * r + 0.2817 * g + 0.63 * b);
+  return [0.2105 * l + 0.7936 * m - 0.0041 * s, 1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s];
+}
+
+function mainColors(cat: Catalog, build: Build): [number, number][] {
+  const sum = new Map<number, number>();
+  let all = 0;
+  for (const b of build.blocks) partsOf(cat, b.n).forEach((p, i) => {
+    const c = b.cols?.[i] ?? p[7], area = p[1] * p[2] + p[2] * p[3] + p[1] * p[3];
+    sum.set(c, (sum.get(c) ?? 0) + area); all += area;
+  });
+  const groups: { c: number; a: number }[] = [];
+  const seen = new Map<number, number[]>(), look = (c: number) => seen.get(c) ?? seen.set(c, oklab(c)).get(c)!;
+  const far = (x: number, y: number) => { const a = look(x), b = look(y); return Math.hypot(a[0] - b[0], (a[1] - b[1]) * 2, (a[2] - b[2]) * 2); };
+  for (const [c, a] of [...sum].sort((x, y) => y[1] - x[1])) { const g = groups.find((q) => far(q.c, c) < 0.075); if (g) g.a += a; else groups.push({ c, a }); }
+  return groups.sort((x, y) => y.a - x.a).slice(0, 6).map((g) => [g.c, Math.round((g.a / all) * 100)] as [number, number]).filter((g) => g[1] >= 2);
+}
+
+function colorName(c: number): string {
+  const r = (c >> 16) / 255, g = ((c >> 8) & 255) / 255, b = (c & 255) / 255, hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
+  if (d < 0.12 && !(hi < 0.45 && d / hi > 0.3)) return hi > 0.8 ? "white" : hi > 0.28 ? "grey" : "black";
+  const h = (hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
+  if (h < 18 || h >= 340) return hi < 0.35 ? "dark red" : "red";
+  if (h < 45) return hi < 0.6 ? "brown" : "orange";
+  if (h < 70) return hi < 0.55 ? "olive" : "yellow";
+  if (h < 165) return "green";
+  if (h < 260) return "blue";
+  return h < 300 ? "purple" : "pink";
+}
+
+/** The name to show. A name that only says whose build it was is not used: the kind, size and colour say more. */
+export function titleOf(wish: string | undefined, build: Build, type: Type, colors: [number, number][]): string {
+  const clean = (s: string) => s.replace(/[\u0000-\u001f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const name = clean(wish ?? build.name), low = name.toLowerCase(), who = build.source.toLowerCase();
+  const plain = !name || /^(rescued build|imported build|my plot|unnamed)/i.test(name) || /['’]s (build|plane|plot)$/i.test(name) || (who.length > 2 && low.includes(who));
+  if (!plain) return name;
+  const n = build.blocks.length, big = n >= 5000 ? "Giant" : n >= 1500 ? "Big" : n <= 150 ? "Small" : "", color = colors[0] && colors[0][1] >= 35 ? colorName(colors[0][0]) : "";
+  const t = [big, color, ONE[type]].filter(Boolean).join(" ");
+  return t[0].toUpperCase() + t.slice(1);
+}
+
+export function describe(cat: Catalog, build: Build, wish?: string): Omit<Entry, "added" | "updated" | "rev"> {
+  const count = new Map<string, number>();
+  let painted = 0, colored = 0, settings = 0;
+  for (const b of build.blocks) { count.set(b.n, (count.get(b.n) ?? 0) + 1); if (b.painted) painted++; if (b.cols) colored++; if (b.set) settings++; }
+  const type = typeOf(cat, build, wish ?? build.name), colors = mainColors(cat, build);
+  return {
+    id: build.id, title: titleOf(wish, build, type, colors), type, blocks: build.blocks.length, size: sizeOf(build), painted, colored, settings, colors,
+    uses: [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)), spawned: hasPose(cat, build),
+  };
+}
