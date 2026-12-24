@@ -2465,7 +2465,7 @@ end
 -- build without colours).
 function FIX.decodeColors(r, count)
 	local nPalette = r.varint()
-	if nPalette > 5000 then error("the colours are damaged", 0) end
+	if nPalette > 5000 then error("the colors are damaged", 0) end
 	local palette = {}
 	for i = 1, nPalette do
 		local hi = r.byte()
@@ -2474,17 +2474,17 @@ function FIX.decodeColors(r, count)
 		palette[i - 1] = hi * 65536 + mid * 256 + lo
 	end
 	local colored = r.varint()
-	if colored > count then error("the colours are damaged", 0) end
+	if colored > count then error("the colors are damaged", 0) end
 	local got, at = {}, 0
 	for _ = 1, colored do
 		at = at + r.varint()
-		if at < 1 or at > count then error("the colours are damaged", 0) end
+		if at < 1 or at > count then error("the colors are damaged", 0) end
 		local n = r.varint()
-		if n < 1 or n > 64 then error("the colours are damaged", 0) end
+		if n < 1 or n > 64 then error("the colors are damaged", 0) end
 		local cols = {}
 		for k = 1, n do
 			local c = palette[r.varint()]
-			if not c then error("the colours are damaged", 0) end
+			if not c then error("the colors are damaged", 0) end
 			cols[k] = c
 		end
 		got[at] = cols
@@ -3147,6 +3147,10 @@ end
 local function move(x, y)
 	keepIdentity()
 	FIX.sent()
+	if FIX.typed then
+		local p = UIS:GetMouseLocation()
+		if math.abs(p.X - x) + math.abs(p.Y - y) > 0.5 then FIX.typed = false end -- (see FIX.keysFree)
+	end
 	VIM:SendMouseMoveEvent(x, y, game)
 end
 
@@ -3155,6 +3159,22 @@ function FIX.nudge()
 	local p = UIS:GetMouseLocation()
 	move(p.X + 2, p.Y + 2)
 	move(p.X, p.Y)
+end
+
+-- Before a key is pressed: no text box may have the keyboard. MEASURED on 7632: a text box of the game that was typed in and let go again still takes
+-- the next key, and all that come after it, until the pointer has moved. (The key back to the build tool went into the Hex box after painting.)
+-- FIX.typed is true from the moment this script lets go of a box until the pointer moves.
+function FIX.keysFree()
+	local box = UIS:GetFocusedTextBox()
+	if box and not (gui and box:IsDescendantOf(gui)) then
+		pcall(function() box:ReleaseFocus() end)
+		FIX.typed = true
+	end
+	if FIX.typed then
+		FIX.nudge()
+		FIX.typed = false
+		task.wait(0.05)
+	end
 end
 
 -- No click of this script may ever cost you Robux. Two things can come up in the middle of the screen, right where most clicks go: Roblox's buy
@@ -3288,6 +3308,7 @@ end
 
 local function tap(code, wait)
 	keepIdentity()
+	FIX.keysFree()
 	FIX.sent(true)
 	VIM:SendKeyEvent(true, code, false, game)
 	task.wait(0.05)
@@ -3335,6 +3356,7 @@ end
 -- gone wrong. A nudge FIX.WATCH.NUDGE after the last key showed the right turn in 40 of 40 tries, 0.14 s after the first key.
 function FIX.turnKeys(name, now, keys, turns)
 	local want = now
+	FIX.keysFree()
 	FIX.handGap()
 	for _, code in ipairs(keys) do
 		for _, t in ipairs(turns) do
@@ -3907,6 +3929,7 @@ local function stepTo(tile, id)
 		if not (at and want) then return false end
 		local key = at < want and CFG.NEXT_VARIANT_KEY or CFG.PREVIOUS_VARIANT_KEY
 		if FIX.watching() then
+			FIX.keysFree()
 			FIX.handGap()
 			keepIdentity()
 			FIX.sent(true)
@@ -5744,6 +5767,321 @@ local function attempt(it, hits, label)
 	return status, failure, cleared
 end
 
+---------------------------------------------------------------- the gallery
+-- The builds of the Library and of the website as cards with a big picture, over the whole window. Pick one and the window shows it.
+FIX.GALLERY = { W = 188, H = 154, GAP = 10, PIC = 108, PARTS = 600, KEEP = 48 } -- (PARTS: most blocks in one picture; KEEP: most pictures that are kept)
+
+-- What a saved build is called in the lists, and who it was copied from: the name you gave it, or the one it has on the website, or its owner's.
+function FIX.buildTitle(s)
+	local name = tostring(s.name)
+	local who = name:match("^(.+)'s build$")
+	if not who then return name, nil end
+	local title = FIX.web.names and FIX.web.names[s.id]
+	return title or who, title and who or nil
+end
+-- Are all words of `words` in `text` (lower case)?
+function FIX.hasWords(text, words)
+	for w in words:lower():gmatch("%S+") do
+		if not text:find(w, 1, true) then return false end
+	end
+	return true
+end
+-- Is this text a build code, a link to a build or its number, and not something to look for?
+function FIX.isCode(text)
+	return text:match("^%s*PCB%d:") ~= nil or FIX.webId(text) ~= nil
+end
+-- The items in the order that is wanted: "new" (as they come), "big" (most blocks first) or "name".
+function FIX.sortItems(items, how)
+	local list = {}
+	for i, it in ipairs(items) do list[i] = { it = it, i = i } end
+	table.sort(list, function(a, b)
+		if how == "big" and a.it.count ~= b.it.count then return a.it.count > b.it.count end
+		if how == "name" and a.it.title:lower() ~= b.it.title:lower() then return a.it.title:lower() < b.it.title:lower() end
+		return a.i < b.i
+	end)
+	for i, e in ipairs(list) do list[i] = e.it end
+	return list
+end
+
+-- Draws pictures one after another, the ones in sight first and only while somebody can see them. o: scroll = the list they are in,
+-- rows = function returning them (each with a card and, once it has its picture, drawn = true), seen = function, draw = function(row),
+-- many = function: how many at a time (one, when there is none).
+-- Returns the function that wakes it up (after scrolling, or when something new is in the list).
+function FIX.drawInSight(o)
+	local busy = false
+	local function nearest()
+		local top, high = o.scroll.AbsolutePosition.Y, o.scroll.AbsoluteSize.Y
+		local best, away
+		for _, row in ipairs(o.rows()) do
+			if not row.drawn and row.card.Visible then
+				local y = row.card.AbsolutePosition.Y - top
+				local d = y < 0 and -y or y > high and y - high or 0
+				if d < high * 0.7 and (not away or d < away) then best, away = row, d end
+			end
+		end
+		return best
+	end
+	return function()
+		if busy or not o.seen() then return end
+		busy = true
+		task.spawn(function()
+			local going = 0
+			while o.seen() and not FIX.dead do
+				local ok, row = pcall(nearest)
+				if not ok or not row then break end
+				row.drawn, going = true, going + 1
+				task.spawn(function()
+					pcall(o.draw, row)
+					going = going - 1
+				end)
+				repeat task.wait() until going < (o.many and o.many() or 1) or FIX.dead
+			end
+			busy = false
+		end)
+	end
+end
+
+-- The picture of a saved build in a ViewportFrame: vf gets the model and a camera. Returns { cam, points } for turning it, or nil.
+function FIX.drawBuild(vf, snap, cap, aspect, yaw, pitch)
+	local ok, model = pcall(FIX.previewModel, snap, cap, true) -- (spawned, when it was seen that way)
+	if not (ok and model and #model:GetChildren() > 0) then ok, model = pcall(FIX.previewModel, snap, cap) end
+	if not (ok and model) then return nil end
+	if not vf.Parent then model:Destroy() return nil end
+	keepIdentity()
+	local cam = Instance.new("Camera")
+	cam.FieldOfView = 32
+	local points = FIX.outlineOf(model, 40)
+	cam.CFrame = FIX.orbitCamera(points, cam.FieldOfView, aspect, yaw, pitch)
+	cam.Parent = vf
+	vf.CurrentCamera = cam
+	model.Parent = vf
+	return { cam = cam, points = points, model = model }
+end
+
+-- Makes the gallery. k: the window's sizes, colors and small makers.
+function FIX.galleryUI(k)
+	local ui, C, G = FIX.ui, k.C, FIX.GALLERY
+	local new, box, label, button, press = k.new, k.box, k.label, k.button, k.press
+	local ACROSS = 4
+	local SIDE = math.floor((k.W - ACROSS * G.W - (ACROSS - 1) * G.GAP) / 2)
+
+	---- the line at the top: search, order
+	local strip = box(k.body, k.LEFT, 0, k.PW, 46, C.ink, { Name = "GalleryTop", Visible = false, Active = true })
+	box(strip, 0, 36, k.PW, 1, C.ink2)
+	local frame = box(strip, 6, 5, 268, 27, C.ink)
+	k.corner(frame, 4)
+	k.stroke(frame, C.rule, 1)
+	local find = new("TextBox", { Name = "Search", Text = "", PlaceholderText = "Search", PlaceholderColor3 = k.rgb(0x7FA6BE), ClearTextOnFocus = false, TextSize = k.px(13.5), TextColor3 = C.paper,
+		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, TextWrapped = false,
+		Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(190, 27) }, nil)
+	k.face(find, "regular")
+	find.Parent = frame
+	local take = button(frame, "Import", 204, 2, 62, 23, 13, "next", { Visible = false })
+	local sort, sortB = "new", {}
+	for i, s in ipairs({ { "new", "Newest", 66 }, { "big", "Biggest", 66 }, { "name", "A to Z", 60 } }) do
+		sortB[s[1]] = button(strip, s[2], ({ 336, 404, 472 })[i], 6, s[3], 25, 13.5, "head")
+	end
+
+	---- the cards
+	local page = box(k.body, 0, 37, k.W, k.PH - 37, C.ink, { Name = "Gallery", Visible = false, Active = true })
+	k.corner(page, 6)
+	local scroll = k.scroller(page, 0, 8, k.W - 4, k.PH - 37 - 14)
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+	local note = label(page, "", 0, 150, k.W, 14, "regular", C.haze, { Name = "Note", TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = true, Size = UDim2.fromOffset(k.W, 60), TextTruncate = Enum.TextTruncate.None })
+	local decks, shown, tab = { library = {}, website = {} }, {}, "library" -- (every card there is, by its key; the ones that are up now, in order)
+	local over -- the card under the pointer: it turns
+
+	local function look(card)
+		local on = card.key == (type(selected) == "table" and selected.id or nil)
+		card.edge.Color = card == over and C.line or on and C.trace or C.ink2
+		card.card.BackgroundColor3 = card == over and C.faint or C.ink2
+	end
+	local function makeCard(item)
+		local o = new("TextButton", { Name = "Card", Text = "", AutoButtonColor = false, BackgroundColor3 = C.ink2, BorderSizePixel = 0, Size = UDim2.fromOffset(G.W, G.H) }, nil)
+		k.corner(o, 5)
+		local card = { card = o, key = item.key, edge = k.stroke(o, C.ink2, 1.5) }
+		card.sheet = box(o, 0, 0, G.W, G.PIC, C.paper)
+		k.corner(card.sheet, 5)
+		new("UIGradient", { Rotation = 90, Color = ColorSequence.new(k.rgb(0x1A6090), k.rgb(0x0E4368)) }, card.sheet)
+		card.title = label(o, "", 10, G.PIC + 6, G.W - 66, 14, "semi")
+		card.number = label(o, "", G.W - 60, G.PIC + 6, 50, 14, "semi", C.paper, { TextXAlignment = Enum.TextXAlignment.Right })
+		card.sub = label(o, "", 10, G.PIC + 25, G.W - 20, 12, "regular", C.haze)
+		o.MouseEnter:Connect(function()
+			local was = over
+			over = card
+			if was then look(was) end
+			look(card)
+		end)
+		o.MouseLeave:Connect(function()
+			if over == card then over = nil end
+			look(card)
+		end)
+		press(o, function() card.item.pick() end)
+		o.Parent = scroll
+		return card
+	end
+	local function drop(card)
+		if card.view then card.view.model:Destroy() end
+		if card.pic then card.pic:Destroy() end
+		card.view, card.pic, card.drawn = nil, nil, false
+	end
+	local function draw(card)
+		if card.item.snap then
+			card.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(158, 164, 174),
+				LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, card.sheet)
+			card.yaw = k.YAW
+			card.view = FIX.drawBuild(card.pic, card.item.snap, G.PARTS, G.W / G.PIC, k.YAW, k.PITCH)
+			-- (not more than KEEP of them: the ones furthest away go)
+			local have = {}
+			for i, c in ipairs(shown) do if c.view then have[#have + 1] = { c = c, i = i } end end
+			if #have > G.KEEP then
+				local at = 0
+				for i, c in ipairs(shown) do if c == card then at = i end end
+				table.sort(have, function(a, b) return math.abs(a.i - at) > math.abs(b.i - at) end)
+				for i = 1, #have - G.KEEP do drop(have[i].c) end
+			end
+		else
+			local asset = FIX.webPicture(card.item.online, true)
+			if asset and card.card.Parent then
+				keepIdentity()
+				card.pic = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, card.sheet)
+			end
+		end
+	end
+	local wake = FIX.drawInSight({ scroll = scroll, rows = function() return shown end, seen = function() return page.Visible and ui.win.Visible end, draw = draw,
+		many = function() return tab == "website" and 6 or 1 end })
+	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(wake)
+
+	-- What there is on this tab: { key, title, who, sub, count, words, pick, snap or online }
+	local function libraryItems()
+		local list = {}
+		for i, s in ipairs(FIX.libList()) do
+			local title, who = FIX.buildTitle(s)
+			local job = ui.job and ui.job.id == s.id and ui.job or nil
+			list[i] = { key = s.id, title = title, count = s.count, snap = s, code = FIX.libCode[s.id], pick = function() FIX.pick(s) ui.reveal() end, late = job ~= nil,
+				sub = job and ("Stopped at %s of %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0)) or (who and who .. ", " or "") .. os.date("%b %d", s.stamp),
+				words = (title .. " " .. s.name .. " " .. s.id):lower() }
+		end
+		return list
+	end
+	local function websiteItems()
+		local list = {}
+		for i, b in ipairs(FIX.web.list or {}) do
+			local with = {}
+			if (tonumber(b.colored) or 0) > 0 then with[#with + 1] = "colors" end
+			if (tonumber(b.settings) or 0) > 0 then with[#with + 1] = "settings" end
+			local kind = k.KINDS[b.type] or "Build"
+			list[i] = { key = b.id, title = b.title, count = tonumber(b.blocks) or 0, online = b, code = b.rev, pick = function() FIX.pickOnline(b) ui.reveal() end,
+				sub = kind .. (#with > 0 and " with " .. table.concat(with, " and ") or ""), words = (b.title .. " " .. kind .. " " .. b.id):lower() }
+		end
+		return list
+	end
+	local function fill()
+		local items = tab == "library" and libraryItems() or websiteItems()
+		local deck, words = decks[tab], FIX.isCode(find.Text) and "" or find.Text
+		local all = #items
+		for _, d in pairs(decks) do for _, c in pairs(d) do c.card.Visible = false end end
+		local there, list = {}, {}
+		for _, it in ipairs(items) do
+			there[it.key] = true
+			if FIX.hasWords(it.words, words) then list[#list + 1] = it end
+		end
+		for key, c in pairs(deck) do
+			if not there[key] then
+				drop(c)
+				c.card:Destroy()
+				deck[key] = nil
+			end
+		end
+		list = FIX.sortItems(list, sort)
+		shown = {}
+		for i, it in ipairs(list) do
+			local card = deck[it.key]
+			if not card then
+				card = makeCard(it)
+				deck[it.key] = card
+			elseif card.item.code ~= it.code then
+				drop(card) -- (the build changed: a new picture)
+			end
+			card.item = it
+			card.title.Text, card.number.Text, card.sub.Text, card.sub.TextColor3 = it.title, FIX.commas(it.count), it.sub, it.late and C.trace or C.haze
+			card.card.Position = UDim2.fromOffset(SIDE + (i - 1) % ACROSS * (G.W + G.GAP), 2 + math.floor((i - 1) / ACROSS) * (G.H + G.GAP))
+			card.card.Visible = true
+			look(card)
+			shown[i] = card
+		end
+		scroll.CanvasSize = UDim2.fromOffset(0, math.ceil(#list / ACROSS) * (G.H + G.GAP) + 6)
+		note.Text = #list > 0 and "" or all > 0 and "Nothing here is called that." or tab == "library" and "Nothing saved yet.\nSave a player's build, or paste a build code above."
+			or ui.webWhy or "Loading the builds"
+		wake()
+	end
+
+	---- open and close
+	local toggle = button(k.left, "", 242, 8, 24, 24, 13, "head", { Name = "GalleryButton", Visible = false })
+	local squares, lines = {}, {}
+	for i = 0, 3 do squares[i] = box(toggle, 6 + i % 2 * 7, 6 + math.floor(i / 2) * 7, 5, 5, C.haze) end
+	for i = 0, 2 do lines[i] = box(toggle, 6, 7 + i * 5, 12, 2, C.haze, { Visible = false }) end
+	local function sortLook() for name, b in pairs(sortB) do k.style(b, name == sort and "headOn" or "head") end end
+	sortLook()
+	for name, b in pairs(sortB) do
+		press(b, function()
+			sort = name
+			sortLook()
+			scroll.CanvasPosition = Vector2.new(0, 0)
+			fill()
+		end)
+	end
+	-- Shows the gallery of the tab that is open (or puts it away).
+	function ui.gallery(on)
+		keepIdentity()
+		local which = ui.currentTab()
+		on = on == true and which ~= "players"
+		if on and which ~= tab then
+			tab = which
+			find.Text = ""
+			scroll.CanvasPosition = Vector2.new(0, 0)
+		end
+		page.Visible, strip.Visible, ui.galleryOn = on, on, on
+		toggle.Visible = which ~= "players"
+		for _, b in pairs(squares) do b.Visible = not on end
+		for _, b in pairs(lines) do b.Visible = on end
+		over = nil
+		find.PlaceholderText = tab == "library" and "Search, or paste a build code" or "Search the website"
+		if on then fill() end
+	end
+	-- Something on it changed (a build was saved, deleted, renamed; the website's list came).
+	function ui.galleryLook()
+		if ui.galleryOn then fill() end
+	end
+	press(toggle, function()
+		FIX.settings.gallery = not ui.galleryOn
+		FIX.settingsSave()
+		ui.gallery(FIX.settings.gallery)
+	end)
+	find:GetPropertyChangedSignal("Text"):Connect(function()
+		keepIdentity()
+		take.Visible = FIX.isCode(find.Text)
+		if ui.galleryOn then fill() end
+	end)
+	local function import()
+		if not FIX.isCode(find.Text) then return end
+		ui.importBox.Text = find.Text
+		find.Text = ""
+		if FIX.on.import then FIX.on.import() end
+	end
+	press(take, import)
+	find.FocusLost:Connect(function(enter)
+		if enter then keepIdentity() import() end
+	end)
+	-- the one under the pointer turns
+	k.connect(RunService.RenderStepped, function(dt)
+		local c = over
+		if not (c and c.view and page.Visible) then return end
+		c.yaw = c.yaw + math.min(dt, 0.1) * 0.9
+		c.view.cam.CFrame = FIX.orbitCamera(c.view.points, c.view.cam.FieldOfView, G.W / G.PIC, c.yaw, k.PITCH)
+	end)
+end
+
 ---------------------------------------------------------------- window
 -- The window is a drawing sheet. On the left the list (players, or your library); on the right the picked build, drawn on the sheet with
 -- its title block, and under it the route it takes: Blocks, Colors, Settings. Yellow is only used for what comes next.
@@ -6109,10 +6447,10 @@ function FIX.buildUI()
 	local left = box(body, 0, 0, LEFT, PH, nil, { Name = "List" })
 	local tabB, tabLine = {}, {}
 	for i, name in ipairs({ "players", "library", "website" }) do
-		local x = ({ 14, 98, 182 })[i]
-		tabB[name] = button(left, "", x, 6, 84, 28, 15, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
+		local x = ({ 14, 88, 160 })[i]
+		tabB[name] = button(left, "", x, 6, 78, 28, 14.5, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
 		styleOf[tabB[name]] = STYLE.quiet
-		tabLine[name] = box(left, x, 35, 70, 2, C.paper, { Visible = false })
+		tabLine[name] = box(left, x, 35, ({ 62, 62, 72 })[i], 2, C.paper, { Visible = false })
 	end
 	box(left, 0, 36, LEFT, 1, C.ink2)
 	local counted = { players = 0, library = 0, website = "" }
@@ -6323,7 +6661,7 @@ function FIX.buildUI()
 	ui.seeB, ui.seeLook = switch("Paint covered parts too", "Blocks in front turn click-through for a moment, only on your screen.", "see",
 		"Covered parts are painted too", "Covered parts are left alone")
 	ui.soundB = switch("Sound when it finishes", "Plays once when a build, paint or settings run ends.", "sound", "Finish sound on", "Finish sound off")
-	switch("Intro with sound at the start", "Six seconds. A click ends it at once.", "intro", "The intro plays when you start it", "No intro any more")
+	switch("Intro with sound at the start", "A short film with your own builds, once each time you join. A click ends it.", "intro", "The intro plays when you start it", "No intro any more")
 	-- build height limit
 	do
 		local y = option("Build height limit", "Blocks above it are left out.")
@@ -6436,6 +6774,7 @@ function FIX.buildUI()
 		optionsB.TextColor3 = C.paper
 		if name == "options" then task.spawn(ui.settingsLook) end
 		if name ~= "build" and ui.toastOff then ui.toastOff() end -- (it would cover the buttons at the bottom)
+		if ui.gallery then ui.gallery(false) end -- (it lies over this side)
 	end
 	press(optionsB, function() ui.page(shownPage == "options" and "build" or "options") end)
 	press(detailsB, function() ui.page("details") end)
@@ -6478,9 +6817,23 @@ function FIX.buildUI()
 			if gen ~= pictureGen then model:Destroy() return end
 			view3.points = FIX.outlineOf(model, 72)
 			view3.model = model
+			local turns = #model:GetChildren() <= 1500 -- (it turns into place; a very big one just appears)
+			if turns then view3.yaw = YAW - 1 end
 			aimPicture()
 			model.Parent = pic
 			hint.Text = ""
+			if turns then
+				task.spawn(function()
+					local t0 = os.clock()
+					while gen == pictureGen and not view3.drag do
+						local left_ = 1 - math.min(1, (os.clock() - t0) / 0.8)
+						view3.yaw = YAW - left_ ^ 3
+						aimPicture()
+						if left_ <= 0 then break end
+						task.wait()
+					end
+				end)
+			end
 			view3.drawn = snap.pose
 			local ok2, second = pcall(FIX.previewModel, snap, FIX.PREVIEW.SHEET, true)
 			if not ok2 or not second then return end
@@ -6514,11 +6867,12 @@ function FIX.buildUI()
 			shown.drawn = s.snap
 			drawPicture(s.snap)
 		end
-		nameL.Text = kind == "none" and "No build picked" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or x.name
+		nameL.Text = kind == "none" and "No build picked" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or kind == "library" and FIX.buildTitle(x) or x.name
 		if kind == "none" then
 			subL.Text = "Players in this server, your library or the website"
 		elseif kind == "library" then
-			subL.Text = job and ("Stopped at %s of %s, %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0), FIX.ago(job.updated)) or "Saved " .. os.date("%b %d, %I:%M %p", x.stamp)
+			subL.Text = job and ("Stopped at %s of %s, %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0), FIX.ago(job.updated))
+				or (select(2, FIX.buildTitle(x)) or "Saved") .. os.date(select(2, FIX.buildTitle(x)) and ", %b %d, %I:%M %p" or " %b %d, %I:%M %p", x.stamp)
 		elseif kind == "online" then
 			subL.Text = "From the website"
 		else
@@ -6607,7 +6961,7 @@ function FIX.buildUI()
 	end)
 
 	---- the card shown while a build runs: the plane flies along the route, one tick for every floor
-	local CW, CH, X0, X1 = 660, 136, 22, 638
+	local CW, CH, X0, X1 = 660, 154, 22, 638
 	local runCard = box(gui, 0, 10, CW, CH, C.ink, { Name = "RunCard", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), Visible = false })
 	corner(runCard, 6)
 	stroke(runCard, C.rule, 1.5)
@@ -6619,11 +6973,11 @@ function FIX.buildUI()
 	local ticks = {}
 	local rPlane, planeColor = plane(runCard, X0 - 13, 39, 26, 90, C.trace)
 	local rCount = label(runCard, "", 18, 69, 624, 14, "regular", C.haze, { RichText = true, Name = "Counts" })
-	hud = label(runCard, "", 18, 69, 624, 14, "regular", C.haze, { TextXAlignment = Enum.TextXAlignment.Right, Name = "Status" })
+	hud = label(runCard, "", 18, 90, 624, 13.5, "regular", C.line, { Name = "Status" })
 	local function named(str, key, color) return ("%s  <font color=\"%s\" weight=\"400\">%s</font>"):format(str, color, key) end
-	pauseB = button(runCard, named("Pause", "Home", HAZE), 18, 97, 122, 28, 13.5, "dark", { RichText = true })
-	skipB = button(runCard, named("Skip this block", "Page Down", HAZE), 148, 97, 190, 28, 13.5, "dark", { RichText = true })
-	stopB = button(runCard, named("Stop", "End", RED), 538, 97, 104, 28, 13.5, "stop", { RichText = true })
+	pauseB = button(runCard, named("Pause", "Home", HAZE), 18, 116, 122, 28, 13.5, "dark", { RichText = true })
+	skipB = button(runCard, named("Skip this block", "Page Down", HAZE), 148, 116, 190, 28, 13.5, "dark", { RichText = true })
+	stopB = button(runCard, named("Stop", "End", RED), 538, 116, 104, 28, 13.5, "stop", { RichText = true })
 	act(pauseB, "pause")
 	act(skipB, "skipType")
 	act(stopB, "stop")
@@ -6681,10 +7035,6 @@ function FIX.buildUI()
 			if tally.locked > 0 then bits[#bits + 1] = tally.locked .. " locked" end
 		end
 		rCount.Text = table.concat(bits, "      ")
-		-- what is being done right now takes the rest of that line
-		local okW, w = pcall(function() return rCount.TextBounds.X / scaleObj.Scale end)
-		local room = math.max(120, 604 - (okW and type(w) == "number" and w or 330))
-		hud.Size, hud.Position = UDim2.fromOffset(room, 19), UDim2.fromOffset(642 - room, 69)
 	end
 
 	---- rows
@@ -6885,17 +7235,21 @@ function FIX.buildUI()
 		if job and job.id == s.id then return ("Stopped at %s of %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0)), C.trace end
 		local colors, sets = FIX.colorCount(s) > 0, FIX.setCount(s) > 0
 		local okW, state = pcall(FIX.webState, s.id)
-		return (colors and sets and "Colors and settings saved" or colors and "Colors saved" or sets and "Settings saved" or "Blocks saved")
-			.. (okW and state == "on" and ", on the website" or ""), C.haze
+		return (colors and sets and "Colors, settings" or colors and "Colors" or sets and "Settings" or "Blocks") .. (okW and state == "on" and ", online" or ""), C.haze
 	end
 	-- (settings were added to saved builds, or one was left unfinished: their rows say so, without building the list again)
 	function ui.libLook()
 		keepIdentity()
 		for _, row in ipairs(libRows) do
-			row.title.Text = row.snap.name
+			row.title.Text = FIX.buildTitle(row.snap)
 			row.sub.Text, row.sub.TextColor3 = libText(row.snap)
 		end
+		if ui.galleryLook then ui.galleryLook() end
 	end
+	-- The small pictures of the library: the ones in sight first, and none while nobody looks at the list.
+	local wakeLib = FIX.drawInSight({ scroll = listL, rows = function() return libRows end, seen = function() return tab == "library" and win.Visible and not ui.galleryOn and gui.Parent ~= nil end,
+		draw = function(row) FIX.drawBuild(row.pic, row.snap, FIX.PREVIEW.ROW, 1, YAW, PITCH) end })
+	listL:GetPropertyChangedSignal("CanvasPosition"):Connect(wakeLib)
 	function ui.refreshLibrary()
 		keepIdentity()
 		clear(listL)
@@ -6904,7 +7258,7 @@ function FIX.buildUI()
 		counted.library = #list
 		tabLook()
 		for i, s in ipairs(list) do
-			local row = makeRow(listL, s.name, function() FIX.pick(s) end)
+			local row = makeRow(listL, FIX.buildTitle(s), function() FIX.pick(s) end)
 			row.card.LayoutOrder, row.key, row.snap = i, s, s
 			row.number.Text = FIX.commas(s.count)
 			row.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(165, 165, 170),
@@ -6912,31 +7266,7 @@ function FIX.buildUI()
 			libRows[i] = row
 		end
 		ui.libLook()
-		-- the pictures are drawn one after another, after the list is up (a big build takes a moment)
-		local drawing = {}
-		ui.libDrawing = drawing
-		task.spawn(function()
-			for _, row in ipairs(libRows) do
-				if ui.libDrawing ~= drawing then return end -- (the list was built again meanwhile)
-				local vf = row.pic
-				if vf.Parent and row.snap.records then
-					local okM, model = pcall(FIX.previewModel, row.snap, nil, true) -- (spawned, when it was seen that way)
-					if not (okM and model) then okM, model = pcall(FIX.previewModel, row.snap) end
-					if okM and model and vf.Parent and ui.libDrawing == drawing then
-						keepIdentity()
-						local c = Instance.new("Camera")
-						c.FieldOfView = 35
-						c.CFrame = FIX.orbitCamera(FIX.outlineOf(model, 40), c.FieldOfView, 1, YAW, PITCH)
-						c.Parent = vf
-						vf.CurrentCamera = c
-						model.Parent = vf
-					elseif okM and model then
-						model:Destroy()
-					end
-				end
-				task.wait()
-			end
-		end)
+		wakeLib()
 		if #list == 0 then empty(listL, "Nothing saved yet.\nSave a player's build,\nor paste a code below.") end
 		ui.highlight()
 	end
@@ -6955,6 +7285,7 @@ function FIX.buildUI()
 	---- the website's builds
 	local KINDS = { plane = "Plane", helicopter = "Helicopter", car = "Car or truck", tank = "Tank", mech = "Mech", boat = "Boat", train = "Train", building = "Building" }
 	local webWords = ""
+	local wakeWeb -- (draws the small pictures of that list)
 	local function webFilter()
 		local n = 0
 		for _, row in ipairs(webRows) do
@@ -6971,6 +7302,7 @@ function FIX.buildUI()
 		keepIdentity()
 		webWords = findBox.Text:lower()
 		webFilter()
+		if wakeWeb then wakeWeb() end
 	end)
 	-- What is known about your own builds there.
 	function ui.webLook()
@@ -7000,6 +7332,14 @@ function FIX.buildUI()
 		ui.webLook()
 		ui.toast(FIX.web.on and "Your library goes to the website by itself" or "Nothing new goes to the website", not FIX.web.on and "warn" or nil)
 	end)
+	wakeWeb = FIX.drawInSight({ scroll = listO, rows = function() return webRows end, seen = function() return tab == "website" and win.Visible and not ui.galleryOn and gui.Parent ~= nil end,
+		many = function() return 6 end, draw = function(row)
+			local asset = FIX.webPicture(row.online)
+			if not (asset and row.card.Parent) then return end
+			keepIdentity()
+			corner(new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, row.picture), 3)
+		end })
+	listO:GetPropertyChangedSignal("CanvasPosition"):Connect(wakeWeb)
 	local webGen = 0
 	function ui.refreshWebsite(again)
 		webGen = webGen + 1
@@ -7017,7 +7357,9 @@ function FIX.buildUI()
 			if not list then
 				if #webRows == 0 then
 					clear(listO)
-					empty(listO, why .. "\nOpen this tab again to try once more.")
+					ui.webWhy = why .. "\nOpen this tab again to try once more."
+					empty(listO, ui.webWhy)
+					if ui.galleryLook then ui.galleryLook() end
 				end
 				return
 			end
@@ -7026,9 +7368,10 @@ function FIX.buildUI()
 			webRows = { list = list }
 			counted.website = #list
 			tabLook()
+			ui.libLook() -- (your builds have names now)
 			for i, b in ipairs(list) do
 				local row = makeRow(listO, b.title, function() FIX.pickOnline(b) end)
-				row.id, row.words = b.id, (b.title .. " " .. (KINDS[b.type] or "") .. " " .. b.id):lower()
+				row.id, row.online, row.words = b.id, b, (b.title .. " " .. (KINDS[b.type] or "") .. " " .. b.id):lower()
 				row.card.LayoutOrder = i
 				row.number.Text = FIX.commas(tonumber(b.blocks) or 0)
 				local with = {}
@@ -7040,15 +7383,7 @@ function FIX.buildUI()
 			if #list == 0 then empty(listO, "There are no builds on it yet.") end
 			webFilter()
 			ui.highlight()
-			for i, b in ipairs(list) do
-				if gen ~= webGen or FIX.dead then return end
-				local okP, asset = pcall(FIX.webPicture, b)
-				local row = webRows[i]
-				if okP and asset and row and row.card.Parent then
-					keepIdentity()
-					corner(new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, row.picture), 3)
-				end
-			end
+			wakeWeb()
 		end)
 	end
 
@@ -7074,11 +7409,28 @@ function FIX.buildUI()
 		elseif name == "website" then
 			ui.refreshWebsite()
 		end
+		if ui.gallery then ui.gallery(false) end
+		wakeLib()
+		wakeWeb()
 	end
-	press(tabB.players, function() ui.tab("players") end)
-	press(tabB.library, function() ui.tab("library") end)
-	press(tabB.website, function() ui.tab("website") end)
 	function ui.currentTab() return tab, small end
+	FIX.galleryUI({ W = W, LEFT = LEFT, PW = PW, PH = PH, C = C, KINDS = KINDS, YAW = YAW, PITCH = PITCH, body = body, left = left, new = new, box = box, label = label, button = button, press = press, style = style,
+		corner = corner, stroke = stroke, scroller = scroller, face = face, px = px, rgb = rgb, connect = connect })
+	for _, name in ipairs({ "players", "library", "website" }) do
+		press(tabB[name], function()
+			ui.tab(name)
+			ui.gallery(FIX.settings.gallery ~= false)
+		end)
+	end
+	-- Scrolls the list to the build that is picked.
+	function ui.reveal()
+		local list, rows = tab == "library" and listL or listO, tab == "library" and libRows or webRows
+		for i, row in ipairs(rows) do
+			if row.on then list.CanvasPosition = Vector2.new(0, math.max(0, (i - 3) * 54 * scaleObj.Scale)) end
+		end
+		wakeLib()
+		wakeWeb()
+	end
 
 	-- The note of an unfinished build (nil when there is none): it is picked by itself, with Resume build as the next thing to do.
 	-- (After a run it is picked already: picking it again would wipe out what the run has just said.)
@@ -8015,7 +8367,7 @@ end
 -- Sets the brush colour (a number, 0xRRGGBB) and waits until the colour menu's preview shows it. Returns true, or false and why.
 function FIX.setBrush(n)
 	local gui = FIX.paintGui()
-	if not gui then return false, "the game's colour menu is not there" end
+	if not gui then return false, "the game's color menu is not there" end
 	local want = FIX.colHex(n)
 	for _ = 1, 3 do
 		keepIdentity()
@@ -8025,6 +8377,7 @@ function FIX.setBrush(n)
 			gui.hex.Text = want
 			task.wait(0.05)
 			gui.hex:ReleaseFocus(true)
+			FIX.typed = true
 		end)
 		local stop = os.clock() + 0.8
 		repeat
@@ -8033,7 +8386,7 @@ function FIX.setBrush(n)
 		until os.clock() > stop or cancel
 		if cancel then return false, "stopped" end
 	end
-	return false, "the colour box of the Paint tool did not take " .. want
+	return false, "the color box of the Paint tool did not take " .. want
 end
 
 -- What the game itself finds under the pointer: true when that is this part, false when it is something else, nil when that cannot be told.
@@ -8158,13 +8511,13 @@ function FIX.paintClick(job, want, look, point, params, wait)
 	if barred then return false, barred end -- (nothing was clicked)
 	local stop = os.clock() + wait
 	repeat task.wait(FIX.pace.poll) until FIX.col8(part.Color) == want or os.clock() > stop or cancel
-	if FIX.col8(part.Color) ~= want then return false, "the colour did not change after the click" end
+	if FIX.col8(part.Color) ~= want then return false, "the color did not change after the click" end
 	if guard then
 		FIX.paintGuard = FIX.paintGuard - 1
 		for q, c in pairs(guard) do
 			if q.Parent and not q:IsDescendantOf(job.m) and FIX.col8(q.Color) ~= c then
 				FIX.paintBroken = "painting changed a part of a different block"
-				FIX.trace("  paint: a part of a different block changed colour, painting stopped")
+				FIX.trace("  paint: a part of a different block changed color, painting stopped")
 				break
 			end
 		end
@@ -8356,7 +8709,7 @@ end
 function FIX.paintPart(job, want)
 	local part = job.part
 	local params = FIX.io.params()
-	local skip, why = {}, "the colour did not change after the click"
+	local skip, why = {}, "the color did not change after the click"
 	for attempt = 1, FIX.PAINT.TRIES do
 		if cancel or paused then return false, "stopped" end
 		if not part.Parent then return false, "gone" end
@@ -9413,7 +9766,7 @@ function FIX.paintRun(groups, total, res, title, round)
 	end
 	task.wait(0.6) -- (the colour menu slides in)
 	if not FIX.paintGui() then
-		res.stop = "the game's colour menu is not there (was the game updated?)"
+		res.stop = "the game's color menu is not there (was the game updated?)"
 		return
 	end
 	if not FIX.brushPaint() then
@@ -9451,7 +9804,7 @@ function FIX.paintRun(groups, total, res, title, round)
 			local key = job.name .. " part " .. job.idx
 			local advance = true
 			keepIdentity()
-			hud.Text = ("Painting %d of %d%s: %s in %s (colour %d of %d)"):format(done + 1, total, round > 1 and (", round " .. round) or "", job.name, FIX.colHex(g.color), gi, #groups)
+			hud.Text = ("Painting %d of %d%s: %s in %s (color %d of %d)"):format(done + 1, total, round > 1 and (", round " .. round) or "", job.name, FIX.colHex(g.color), gi, #groups)
 			if not job.part.Parent then
 				res.gone = res.gone + 1
 			elseif not job.force and FIX.col8(job.part.Color) == g.color then
@@ -9968,7 +10321,7 @@ FIX.on.paint = guarded(function(how, force)
 	for _, n in ipairs(res.notes) do lines[#lines + 1] = n end
 	for _, l in ipairs(res.roundLog or {}) do lines[#lines + 1] = l end
 	if (res.reverted or 0) > 0 then
-		lines[#lines + 1] = ("%d part%s painted before had the wrong colour again at the start of a later round"):format(res.reverted, res.reverted == 1 and "" or "s")
+		lines[#lines + 1] = ("%d part%s painted before had the wrong color again at the start of a later round"):format(res.reverted, res.reverted == 1 and "" or "s")
 	end
 	do
 		local whys = {}
@@ -11792,7 +12145,10 @@ end
 -- Lets go of a text box of the game that still has the keyboard: the hotbar keys would type into it instead of switching tools.
 function FIX.configUnfocus()
 	local box = UIS:GetFocusedTextBox()
-	if box and not (gui and box:IsDescendantOf(gui)) then pcall(function() box:ReleaseFocus() end) end
+	if box and not (gui and box:IsDescendantOf(gui)) then
+		pcall(function() box:ReleaseFocus() end)
+		FIX.typed = true
+	end
 end
 
 -- Switches the configure tool on or off (off = back to the build tool). True once the toolbar shows it. A stop does not hold back the
@@ -12052,6 +12408,7 @@ function FIX.configSet(m, key, want)
 			box.Text = text
 			if rest > 0 then task.wait(rest) end
 			box:ReleaseFocus(true)
+			FIX.typed = true
 			FIX.configUnfocus()
 		end
 		FIX.valueAt = os.clock()
@@ -12982,7 +13339,8 @@ function FIX.webList(again)
 	for _, b in ipairs(data.builds) do
 		if type(b) == "table" and type(b.id) == "string" and b.id:match("^%x%x%x%x%x%x%x%x$") and type(b.title) == "string" and tonumber(b.blocks) then list[#list + 1] = b end
 	end
-	w.list, w.listAt = list, os.clock()
+	w.list, w.listAt, w.names = list, os.clock(), {}
+	for _, b in ipairs(list) do w.names[b.id] = b.title end
 	return list
 end
 
@@ -13004,13 +13362,14 @@ function FIX.webId(text)
 	return id and id:upper() or nil
 end
 
--- The picture of a build on the website as something an ImageLabel can show, or nil. It is kept in the folder, so it is loaded once.
-function FIX.webPicture(b)
+-- The picture of a build on the website as something an ImageLabel can show, or nil. `big`: for the gallery. It is kept in the folder, so it is loaded once.
+function FIX.webPicture(b, big)
 	if type(env.getcustomasset) ~= "function" or not FIX.canSave() then return nil end
 	local folder = FIX.ROOT .. "/pictures"
-	local path = ("%s/%s-%s.png"):format(folder, b.id, (tostring(b.rev):gsub("[^%w]", "")))
+	local path = ("%s/%s-%s%s.png"):format(folder, b.id, (tostring(b.rev):gsub("[^%w]", "")), big and "-big" or "")
 	if not isfile(path) then
-		local status, body = FIX.http({ url = FIX.webUrl(("/pic/%s-%s-%s.png"):format(b.id, b.rev, b.spawned and "s" or "a")) })
+		local status, body = FIX.http({ url = FIX.webUrl(("/pic/%s-%s-%s%s.png"):format(b.id, b.rev, b.spawned and "s" or "a", big and "-big" or "")) })
+		if big and (status ~= 200 or body:sub(2, 4) ~= "PNG") then return FIX.webPicture(b) end
 		if status ~= 200 or body:sub(2, 4) ~= "PNG" then return nil end
 		FIX.ensureFolders()
 		if not isfolder(folder) then makefolder(folder) end
@@ -13208,36 +13567,38 @@ function FIX.webRename(id, name)
 end
 
 ---------------------------------------------------------------- the intro
--- Six seconds with sound while the script opens: a plane goes from blueprint to blocks on the beats, and the last word turns into the window.
--- The game draws all of it itself, out of real blocks. What is on the screen follows only from how far the sound is (FIX.introAt). The sound
--- and the drawings are loaded once and stay in the folder. A click ends it, and it plays once each time you join.
+-- A short film when the script opens, cut to the song and played live in the game: builds out of your own library take off, drive and put themselves
+-- together in real places of the map. Other builds, other places and other light every time. Only you see it: every block of it is a copy that
+-- exists on your screen alone, and everything it touches (camera, light, the game's own screens) is put back the way it was.
+-- What is on the screen follows only from how far the song is (FIX.introAt). A click ends it, and it plays once each time you join.
 FIX.INTRO = {
-	FROM = "https://raw.githubusercontent.com/dagimthepro/Plane/main/web/public/intro/game/", -- where the script itself comes from; the website has them too
+	FROM = "https://raw.githubusercontent.com/dagimthepro/Plane/main/web/public/intro/live/", -- where the script itself comes from; the website has them too
 	-- the files, and how big they are at least (one that broke off is loaded again)
-	FILES = { ["sound.ogg"] = 130637, ["plane.txt"] = 10429, ["front1.png"] = 77326, ["front2.png"] = 80599, ["top.png"] = 121579, ["text.png"] = 71018,
-		["word1.png"] = 25481, ["word2.png"] = 15665, ["cut1.png"] = 177608, ["cut2.png"] = 47983, ["cut3.png"] = 68472, ["cut4.png"] = 38555 },
+	FILES = { ["song.ogg"] = 197118, ["word1.png"] = 25481, ["word2.png"] = 15665 },
+	BUILDS = { ["jet.txt"] = 3669, ["car.txt"] = 2965, ["truck.txt"] = 5997, ["cargo.txt"] = 10329, ["heli.txt"] = 5701 }, -- (only for a library that has too few builds)
 	BEGIN = { ogg = "OggS", png = "\137PNG", txt = "PCB1" }, -- what a whole file starts with
-	WAIT = 8, -- s the files may take the first time; after that the window opens without it (and it plays the next time)
-	HIT = { 0.5, 1.38, 2.13, 3.1, 3.95, 4.83, 5.69 }, -- where the voice lands in the clip, in seconds
-	END = 6.02, -- where the clip stops
+	WAIT = 9, -- s the files may take the first time; after that the window opens without it (and it plays the next time)
+	HIT = { 0.5, 1.38, 2.13, 3.1, 3.95, 4.83, 5.69, 6.55 }, -- where the voice lands in the song, in seconds
+	END = 6.55, -- the window opens on this one, and the song goes on: in full until 7 s, then softer and softer (that is in the file)
+	SONG = 10.1,
 	LEAVE = 0.5, -- s in which the last picture becomes the window
 	VOLUME = 0.6,
-	-- the plane: the middle and half the size of its box, and how far it reaches when it turns (its nose is at -z)
-	MID = Vector3.new(0, 22.25, 4.3775), HALF = Vector3.new(61.25, 20, 49.3725), REACH = 65.2353,
-	DROP = 46, TAIL = 0.12, -- (blocks come down from so high; so much of the plane is in the air at once)
-	CUTS = { { w = 867, bg = 0x0E4166, ink = 0xEEF7FC }, { w = 706, bg = 0xEEF7FC, ink = 0x07243A }, { w = 519, bg = 0xFFD54A, ink = 0x07243A }, { w = 588, bg = 0x07243A, ink = 0xEEF7FC } },
+	LEAST = 90, MOST = 1150, ALL = 4600, -- blocks: of a build that may be in it, and of all of them together
+	LONG = 128, -- studs: longer than a plot is something that was saved in pieces
 }
 
-do
+function FIX.introSetup() -- (a function of its own: one function may only have so many names)
 	local I = FIX.INTRO
-	local H1, H2, H3, H4, H5, H6, H7 = table.unpack(I.HIT)
-	local INK, DEEP, SHEET, TRACE, LINE = 0x07243A, 0x0A3454, 0x0E4166, 0xFFD54A, 0x8FC3E0
+	local H1, H2, H3, H4, H5, H6, H7, H8 = table.unpack(I.HIT)
+	local INK, TRACE, PAPER, LINE = 0x07243A, 0xFFD54A, 0xEEF7FC, 0x8FC3E0
+	local V3, CF, rad = Vector3.new, CFrame.new, math.rad
+	local AWAY = CF(0, 30000, 0)
 	local function rgb(n) return Color3.fromRGB(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256) end
 	local function between(t, a, b) return math.clamp((t - a) / (b - a), 0, 1) end
-	local function ease(v) return 1 - (1 - v) ^ 3 end
+	local function out3(v) return 1 - (1 - v) ^ 3 end
 	local function both(v) return v < 0.5 and 4 * v ^ 3 or 1 - (2 - 2 * v) ^ 3 / 2 end
 	local function mix(a, b, k) return a + (b - a) * k end
-	-- (only what changed is written to the screen)
+	-- (only what changed is written)
 	local function put(o, key, value)
 		if o[key] ~= value then o[key] = value end
 	end
@@ -13249,24 +13610,25 @@ do
 		local ok, text = pcall(function() return isfile(path) and readfile(path) or nil end)
 		if not (ok and text) then return nil end
 		local first = I.BEGIN[name:match("%w+$")]
-		return #text >= I.FILES[name] and text:sub(1, #first) == first and path or nil
+		return #text >= (I.FILES[name] or I.BUILDS[name] or 1) and text:sub(1, #first) == first and path or nil
 	end
-	-- Loads what is not there yet, all files at once. `tell(share)` hears how much is there. Returns true when everything is.
-	function FIX.introFiles(tell)
+	-- Loads the ones in `list` that are not there yet, all at once. `tell(share)` hears how much is there. Returns true when everything is.
+	function FIX.introFiles(tell, list)
+		list = list or I.FILES
 		local total, have, left = 0, 0, 0
-		for name in pairs(I.FILES) do
+		for name in pairs(list) do
 			total = total + 1
 			if FIX.introFile(name) then have = have + 1 end
 		end
-		if tell then tell(have / total) end
+		if tell then tell(have / math.max(1, total)) end
 		if have == total then return true end
 		FIX.ensureFolders()
 		if not isfolder(FIX.ROOT .. "/intro") then makefolder(FIX.ROOT .. "/intro") end
-		for name, size in pairs(I.FILES) do
+		for name, size in pairs(list) do
 			if not FIX.introFile(name) then
 				left = left + 1
 				task.spawn(function()
-					for _, from in ipairs({ I.FROM, FIX.webUrl("/intro/game/") }) do
+					for _, from in ipairs({ I.FROM, FIX.webUrl("/intro/live/") }) do
 						local status, body = FIX.http({ url = from .. name })
 						if status == 200 and #body >= size then pcall(writefile, FIX.introPath(name), body) end
 						if FIX.introFile(name) then break end
@@ -13284,7 +13646,75 @@ do
 		return have == total
 	end
 
-	---- the pieces
+	---- who plays in it
+	-- What a build is, as far as the film has to know: "plane" (flat, with many wings and something that pushes), "car" (it has wheels or springs) or "other";
+	-- how long it is, and how high for its length.
+	function FIX.filmKind(snap)
+		local wheels, springs, wings, push = 0, 0, 0, 0
+		local lo, hi = {}, {}
+		for _, r in ipairs(snap.records) do
+			local n, p = r.name, r.rel.Position
+			for i, v in ipairs({ p.X, p.Y, p.Z }) do lo[i], hi[i] = math.min(lo[i] or v, v), math.max(hi[i] or v, v) end
+			if n:find("Wheel") and not n:find("Water") then wheels = wheels + 1
+			elseif n == "SuspensionBlock" then springs = springs + 1
+			elseif n:find("^ControlSurface") or n:find("^DeltaControl") or n:find("^DeltaWing") or n:find("^Wing") then wings = wings + 1
+			elseif n:find("Jet$") or n:find("RocketEngine$") or n:find("^Prop") or n:find("Prop$") or n:find("Propeller$") then push = push + 1 end
+		end
+		if #snap.records == 0 then return "other", 0, 0 end
+		local long = math.max(1, hi[1] - lo[1], hi[3] - lo[3])
+		local tall = (hi[2] - lo[2]) / long
+		local kind = tall < 0.6 and push >= 1 and wings >= math.max(6, 0.1 * #snap.records) and "plane"
+		return kind or (tall < 0.75 and (wheels >= 4 or springs >= 3) and "car" or "other"), long, tall
+	end
+	-- How much of it is painted, 0..1: something that is only black, white or grey counts half.
+	function FIX.filmColored(snap)
+		local n = 0
+		for _, r in ipairs(snap.records) do
+			local c = r.cols and r.cols[1]
+			if type(c) == "number" and c >= 0 then
+				local x, y, z = FIX.colRGB(c)
+				n = n + (math.max(x, y, z) - math.min(x, y, z) > 30 and 1 or 0.5)
+			end
+		end
+		return n / math.max(1, #snap.records)
+	end
+	-- Hands out the parts: { plane, car, rise (puts itself together), burst, paint, more = { ... } } from `list` (builds), or nil when they are too few.
+	-- Painted ones first, chance decides between equals, and nobody plays two parts.
+	function FIX.filmCast(list, rnd)
+		local all = {}
+		for _, s in ipairs(list) do
+			local n = #s.records
+			if n >= I.LEAST and n <= I.MOST then
+				local kind, long, tall = FIX.filmKind(s)
+				if long <= I.LONG and tall < 2 then all[#all + 1] = { s = s, n = n, kind = kind, long = long, tall = tall, paint = FIX.filmColored(s), luck = rnd:NextNumber() } end
+			end
+		end
+		local cast, taken, sum = { more = {} }, {}, 0
+		local function take(part, fits, worth)
+			local best, bv
+			for _, a in ipairs(all) do
+				if not taken[a.s.name] and fits(a) and sum + a.n <= I.ALL then
+					local v = worth(a) + a.luck
+					if not bv or v > bv then best, bv = a, v end
+				end
+			end
+			if not best then return false end
+			taken[best.s.name], sum = true, sum + best.n
+			if part then cast[part] = best.s else cast.more[#cast.more + 1] = best.s end
+			return true
+		end
+		local function any() return 0 end -- (true enough for both: it may play, and chance decides)
+		local ok = take("plane", function(a) return a.kind == "plane" and a.n <= 900 end, function(a) return a.paint * 0.6 end)
+			and take("car", function(a) return a.kind == "car" end, function(a) return a.paint * 0.6 + (a.long <= 80 and 0.6 or 0) end)
+			and (take("paint", function(a) return a.paint >= 0.65 end, any) or take("paint", function(a) return a.paint >= 0.4 end, function(a) return a.paint end))
+			and take("rise", any, function(a) return math.min(a.n, 700) / 700 end)
+			and take("burst", any, function(a) return a.paint * 0.4 + (a.long <= 80 and a.tall < 1.1 and 0.8 or 0) end)
+		if not ok then return nil end
+		for _ = 1, 2 do take(nil, function(a) return a.n <= 700 end, function(a) return a.paint * 0.6 end) end
+		return cast
+	end
+
+	---- the builds in the film
 	local function new(class, props, parent)
 		local o = Instance.new(class)
 		for k, v in pairs(props) do o[k] = v end
@@ -13297,292 +13727,732 @@ do
 		o.Parent = parent
 		return o
 	end
+	local MIDDLE = Vector2.new(0.5, 0.5)
+
+	-- A build as loose parts, a few at a time so that nothing stutters. Its own directions: its pilot looks to -z, y is up, and 0,0,0 is the middle of
+	-- its underside. P: the parts, H: where each belongs, O: its turn in line, R: a chance number, C: its color, S: its state.
+	function FIX.filmSet(f, snap)
+		local cat = loadCatalog()
+		local s = { P = {}, H = {}, O = {}, R = {}, C = {}, S = {}, to = {}, wheels = {}, props = {}, flames = {}, name = snap.name, count = #snap.records, model = Instance.new("Model") }
+		s.model.Name = "SkyprintFilm"
+		local ahead = V3(0, 0, -1)
+		for _, r in ipairs(snap.records) do
+			if r.name == GAME.SEAT then
+				local l = r.rel.LookVector
+				ahead = math.abs(l.X) > math.abs(l.Z) and V3(math.sign(l.X), 0, 0) or V3(0, 0, l.Z > 0 and 1 or -1)
+				break
+			end
+		end
+		local home = CFrame.lookAt(Vector3.zero, ahead):Inverse()
+		local lo, hi = V3(1e9, 1e9, 1e9), V3(-1e9, -1e9, -1e9)
+		local engines, clock = {}, os.clock()
+		for i, r in ipairs(snap.records) do
+			local t = cat.byName[r.name]
+			local shape = t and FIX.partsOf(r.name)
+			if shape then
+				local own = FIX.visibleParts(t.model)
+				-- (the colors of a build are kept for all parts of a block, for the ones that can be seen, or for all but the hitboxes)
+				local colorOf = {}
+				if r.cols then
+					for _, l in ipairs({ FIX.partsList(t.model), own, FIX.withoutBoxes(t.model) }) do
+						if #l == #r.cols then
+							for k, p in ipairs(l) do colorOf[p] = r.cols[k] end
+							break
+						end
+					end
+				end
+				local pivot, chance, first = home * r.rel, (i * 7919 % 101) / 101, #s.P + 1
+				for k, w in ipairs(shape) do
+					local src = own[k]
+					if src then
+						local p = src:Clone()
+						for _, ch in ipairs(p:GetChildren()) do
+							if not (ch:IsA("DataModelMesh") or ch:IsA("Decal") or ch:IsA("SurfaceAppearance")) then ch:Destroy() end
+						end
+						p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch = true, false, false, false
+						local c, n = colorOf[src], #s.P + 1
+						local at = pivot * w.off
+						local a, b, d = at.XVector * p.Size.X, at.YVector * p.Size.Y, at.ZVector * p.Size.Z
+						local half = V3(math.abs(a.X) + math.abs(b.X) + math.abs(d.X), math.abs(a.Y) + math.abs(b.Y) + math.abs(d.Y), math.abs(a.Z) + math.abs(b.Z) + math.abs(d.Z)) / 2
+						lo, hi = lo:Min(at.Position - half), hi:Max(at.Position + half)
+						if c then p.Color = Color3.fromRGB(FIX.colRGB(c)) end
+						p.CFrame, p.Parent = AWAY, s.model
+						s.P[n], s.H[n], s.R[n], s.C[n], s.S[n] = p, at, chance, p.Color, 0
+					end
+				end
+				-- what turns, and what burns
+				local spins = r.name:find("Wheel") and not r.name:find("Water") and s.wheels or (r.name == "Propeller" or r.name == "SmallProp" or r.name == "GiantPropeller") and s.props or nil
+				if spins and #s.P >= first then
+					local e = t.model:GetExtentsSize()
+					local thin = (e.X <= e.Y and e.X <= e.Z) and V3(1, 0, 0) or (e.Y <= e.Z) and V3(0, 1, 0) or V3(0, 0, 1)
+					spins[#spins + 1] = { a = first, b = #s.P, at = pivot.Position, axis = pivot:VectorToWorldSpace(thin), r = math.max(e.X, e.Y, e.Z) / 2 }
+				elseif r.name:find("Jet$") or r.name:find("RocketEngine$") then
+					engines[#engines + 1] = { at = pivot.Position, r = math.min(t.model:GetExtentsSize().X, t.model:GetExtentsSize().Y) / 2 }
+				end
+			end
+			if os.clock() - clock > 0.012 then
+				task.wait()
+				if f and f.over then s.model:Destroy() return nil end
+				clock = os.clock()
+			end
+		end
+		if #s.P == 0 then return nil end
+		local mid = V3((lo.X + hi.X) / 2, lo.Y, (lo.Z + hi.Z) / 2)
+		s.half, s.high = (hi - lo) / 2, hi.Y - lo.Y
+		s.reach = math.sqrt(s.half.X ^ 2 + s.half.Z ^ 2) -- (how far it goes out when it turns)
+		local order = {}
+		for i, h in ipairs(s.H) do s.H[i], order[i] = h - mid, i end
+		for _, l in ipairs({ s.wheels, s.props, engines }) do for _, w in ipairs(l) do w.at = w.at - mid end end
+		table.sort(order, function(a, b)
+			local p, q = s.H[a].Position, s.H[b].Position
+			local x, y = math.floor(p.Y / 2) * 1e4 + p.Z + s.R[a] * 9, math.floor(q.Y / 2) * 1e4 + q.Z + s.R[b] * 9
+			if x ~= y then return x < y end
+			return a < b
+		end)
+		for n, i in ipairs(order) do s.O[i] = (n - 1) / #order end
+		-- fire behind the engines, eight at most: the ones furthest back
+		table.sort(engines, function(a, b) return a.at.Z > b.at.Z end)
+		for i = 1, math.min(8, #engines) do
+			local e, r = engines[i], math.clamp(engines[i].r, 0.5, 2.2)
+			for k = 1, 2 do
+				local p = new("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.Neon, Shape = Enum.PartType.Ball,
+					Color = k == 1 and Color3.fromRGB(120, 205, 255) or Color3.fromRGB(255, 255, 255), Transparency = k == 1 and 0.35 or 0, Size = V3(1, 1, 1), CFrame = AWAY }, s.model)
+				new("SpecialMesh", { MeshType = Enum.MeshType.Sphere, Scale = V3(r * (k == 1 and 1.5 or 0.8), r * (k == 1 and 1.5 or 0.8), 6) }, p)
+				s.flames[#s.flames + 1] = { p = p, at = e.at, r = r, k = k, long = k == 1 and 7 or 3.4 }
+			end
+		end
+		s.model.Parent = f and f.world or workspace
+		return s
+	end
+
+	-- Puts a build where it is at this moment. `cf`: the middle of its underside, looking the way it goes. `o`:
+	-- grow = how much of it has come together (0..1), from = where the blocks come from (a function of the part's number and what is left of its way),
+	-- burst = how far it is blown up, roll = studs its wheels have rolled, spin = how far its propellers have turned, fire = how hard its engines burn.
+	function FIX.filmPut(s, cf, o)
+		o = o or {}
+		local P, H, to, n = s.P, s.H, s.to, #s.P
+		local grow, burst = o.grow or 1, o.burst or 0
+		if grow < 1 then
+			local tail = o.tail or 0.22
+			for i = 1, n do
+				local k = math.clamp((grow * (1 + tail) - s.O[i]) / tail, 0, 1)
+				to[i] = k >= 1 and cf * H[i] or k <= 0 and AWAY or o.from(i, 1 - k, cf * H[i])
+			end
+		elseif burst > 0 then
+			local core = V3(0, s.high * 0.42, 0)
+			for i = 1, n do
+				local h, r = H[i], s.R[i]
+				local way = h.Position - core
+				local far = burst * (0.55 + 0.9 * r)
+				to[i] = cf * CF(core + way * (1 + far * 1.2) + way.Unit * far * 9 + V3(0, far * 34 * (r * 5 % 1), 0)) * h.Rotation * CFrame.Angles(far * (r - 0.5) * 3.4, far * (r * 7 % 1 - 0.5) * 3.4, far * (r * 3 % 1 - 0.5) * 2)
+			end
+		else
+			for i = 1, n do to[i] = cf * H[i] end
+			for _, l in ipairs({ s.wheels, s.props }) do
+				for _, w in ipairs(l) do
+					local a = l == s.props and (o.spin or 0) or -(w.axis.X >= 0 and 1 or -1) * (o.roll or 0) / math.max(0.4, w.r)
+					if a ~= 0 then
+						local c = cf * CF(w.at) * CFrame.fromAxisAngle(w.axis, a % (2 * math.pi)) * CF(-w.at)
+						for i = w.a, w.b do to[i] = c * H[i] end
+					end
+				end
+			end
+		end
+		workspace:BulkMoveTo(P, to, Enum.BulkMoveMode.FireCFrameChanged)
+		local fire = burst == 0 and grow >= 1 and o.fire or 0
+		for i, e in ipairs(s.flames) do
+			if fire > 0 then
+				local long = e.long * fire * (0.8 + 0.35 * math.noise((o.spin or 0) * 1.7 + i * 3.1, i))
+				local m = e.p:FindFirstChildOfClass("SpecialMesh")
+				m.Scale = V3(m.Scale.X, m.Scale.Y, long)
+				e.p.CFrame = cf * CF(e.at + V3(0, 0, e.r + long * 0.42))
+			elseif e.p.CFrame.Y < 20000 then
+				e.p.CFrame = AWAY
+			end
+		end
+		s.out = false
+	end
+	function FIX.filmHide(s)
+		if s.out then return end
+		s.out = true
+		local to = s.to
+		for i = 1, #s.P do to[i] = AWAY end
+		workspace:BulkMoveTo(s.P, to, Enum.BulkMoveMode.FireCFrameChanged)
+		for _, e in ipairs(s.flames) do e.p.CFrame = AWAY end
+	end
+	-- Paint: `at` (0..1) of it, from the nose to the tail, has its colors; the rest is white like a fresh block. What the brush touches glows for a moment.
+	function FIX.filmPaint(s, at)
+		local z0, z1 = -s.half.Z - 2, s.half.Z + 2
+		local edge = mix(z0, z1, at)
+		for i, p in ipairs(s.P) do
+			local z = s.H[i].Position.Z
+			local want = at >= 1 and 1 or z > edge and 0 or z > edge - 3.5 and 2 or 1
+			if s.S[i] ~= want then
+				s.S[i] = want
+				p.Color = want == 1 and s.C[i] or want == 2 and rgb(TRACE) or Color3.fromRGB(242, 243, 243)
+				if want == 2 then
+					s.mat = s.mat or {}
+					s.mat[i] = s.mat[i] or p.Material
+					p.Material = Enum.Material.Neon
+				elseif s.mat and s.mat[i] then
+					p.Material = s.mat[i]
+				end
+			end
+		end
+		return edge
+	end
+
+	---- the places (measured on 7632; the ground is looked up again when it plays)
+	local PLACE = {
+		runway = V3(-2398, 26, -1083), -- the middle of it; it goes along z, 1440 long and 82 wide
+		snow = V3(-3400, -2, 1000), -- a flat field, 280 wide and 900 long
+		canyon = V3(80, 101, -920),
+		ice = V3(740, -43.6, 1180), -- the frozen shore; the sea begins to the east of it
+		sea = V3(1700, -44, 700),
+		flats = V3(1040, -40, -1160),
+	}
+	local function ground(f, x, z, y)
+		local h = workspace:Raycast(V3(x, 300, z), V3(0, -700, 0), f.rays)
+		return h and h.Position.Y or y
+	end
+
+	---- the light
+	local LOOK = {
+		gold = { ClockTime = 17.5, amb = 0x706268, air = { 0.34, 0.15, 1.9, 0.5, 0xFFD0A8, 0xE28054 }, grade = { 0.02, 0.16, 0.05, 0xFFF2E4 }, bloom = { 0.75, 40, 1.7 } },
+		dawn = { ClockTime = 6.55, amb = 0x6A6680, air = { 0.36, 0.2, 2.2, 0.35, 0xFFC4C8, 0x8F7FD0 }, grade = { 0.02, 0.16, 0.08, 0xFFF0F6 }, bloom = { 0.75, 40, 1.7 } },
+		noon = { ClockTime = 14.6, amb = 0x7E8794, air = { 0.27, 0.1, 0.8, 0.1, 0xC6DDF2, 0x9DB9D6 }, grade = { 0.0, 0.15, 0.1, 0xFFFFFF }, bloom = { 0.45, 32, 2.1 } },
+		dusk = { ClockTime = 18.12, amb = 0x54486E, air = { 0.38, 0.1, 2.4, 0.4, 0xC08CC0, 0xFF7A4E }, grade = { 0.03, 0.2, 0.1, 0xF4E6FF }, bloom = { 0.9, 42, 1.75 } },
+		night = { ClockTime = 0.4, amb = 0x2C3A5C, air = { 0.3, 0.1, 1.2, 0, 0x5C7AB4, 0x1A2A50 }, grade = { 0.05, 0.2, 0.1, 0xE6EEFF }, bloom = { 1.2, 46, 1.0 } },
+	}
+	local function set(f, o, key, value)
+		if not o then return end
+		local t = f.undo[o]
+		if not t then
+			t = {}
+			f.undo[o] = t
+		end
+		if t[key] == nil then t[key] = { o[key] } end
+		if o[key] ~= value then o[key] = value end
+	end
+	local Lighting = game:GetService("Lighting")
+	local function light(f, name)
+		-- (the game sets its own time now and then: that one is given back later)
+		if f.clock and math.abs(Lighting.ClockTime - f.clock) > 0.02 then
+			f.undo[Lighting].ClockTime[1] = Lighting.ClockTime
+			Lighting.ClockTime = f.clock
+		end
+		if f.lit == name then return end
+		f.lit = name
+		local l, L = LOOK[name], Lighting
+		local air, grade, bloom = L:FindFirstChildOfClass("Atmosphere"), L:FindFirstChildOfClass("ColorCorrectionEffect"), L:FindFirstChildOfClass("BloomEffect")
+		set(f, L, "ClockTime", l.ClockTime)
+		f.clock = L.ClockTime
+		set(f, L, "OutdoorAmbient", rgb(l.amb))
+		if air then
+			for i, k in ipairs({ "Density", "Offset", "Haze", "Glare" }) do set(f, air, k, l.air[i]) end
+			set(f, air, "Color", rgb(l.air[5]))
+			set(f, air, "Decay", rgb(l.air[6]))
+		end
+		if grade then
+			for i, k in ipairs({ "Brightness", "Contrast", "Saturation" }) do set(f, grade, k, l.grade[i]) end
+			set(f, grade, "TintColor", rgb(l.grade[4]))
+		end
+		if bloom then for i, k in ipairs({ "Intensity", "Size", "Threshold" }) do set(f, bloom, k, l.bloom[i]) end end
+		set(f, L:FindFirstChildOfClass("DepthOfFieldEffect"), "Enabled", false)
+	end
+
+	---- the screen
+	local function text(parent, str, weight, color, props)
+		local o = new("TextLabel", { BackgroundTransparency = 1, Text = str, TextColor3 = rgb(color), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center }, nil)
+		pcall(function() o.FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight[weight]) end)
+		for k, v in pairs(props or {}) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	function FIX.introMake()
+		local f = { share = 0, state = "load", at = 0, undo = {}, off = {}, sets = {} }
+		f.gui = new("ScreenGui", { Name = "SkyprintIntro", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
+		-- (a button, so that a click goes here and not into the game)
+		f.root = new("TextButton", { Text = "", AutoButtonColor = false, Modal = true, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ClipsDescendants = true }, f.gui)
+		-- two dark halves with a yellow line between them: they open on the first word
+		f.up = box(f.root, rgb(INK), { Size = UDim2.new(1, 0, 0.5, 1), ZIndex = 10 })
+		f.down = box(f.root, rgb(INK), { Size = UDim2.new(1, 0, 0.5, 1), Position = UDim2.fromScale(0, 0.5), ZIndex = 10 })
+		f.ruler = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 3), ZIndex = 20 })
+		f.flash = box(f.root, rgb(0xFFFFFF), { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 8 })
+		-- the lettering, bottom left: one big line, and a small one between two measuring lines
+		f.words = box(f.root, nil, { Size = UDim2.fromScale(1, 1), ZIndex = 9, Visible = false })
+		f.clip = box(f.words, nil, { ClipsDescendants = true })
+		f.big = text(f.clip, "", "Heavy", PAPER, { TextYAlignment = Enum.TextYAlignment.Bottom })
+		f.small = text(f.words, "", "SemiBold", PAPER, { TextXAlignment = Enum.TextXAlignment.Center })
+		f.rules = {}
+		for i = 1, 4 do f.rules[i] = box(f.words, rgb(LINE)) end
+		-- the word
+		f.last = box(f.root, rgb(TRACE), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 15, ClipsDescendants = true })
+		f.hint = text(f.root, "Click to skip", "SemiBold", 0xB4D3E6, { TextTransparency = 0.25, TextSize = 20, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -22, 0, 16),
+			Size = UDim2.fromOffset(160, 26), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 30 })
+		f.gui.Parent = gui.Parent
+		return f
+	end
 	local function picture(parent, name, props)
 		local o = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Image = env.getcustomasset(FIX.introPath(name)), ScaleType = Enum.ScaleType.Stretch }, nil)
 		for k, v in pairs(props or {}) do o[k] = v end
 		o.Parent = parent
 		return o
 	end
-	local MIDDLE = Vector2.new(0.5, 0.5)
-
-	-- The screen: what is always there first, the pictures once the files are.
-	function FIX.introMake()
-		local f = { share = 0, state = "load", at = 0, P = {}, B = {}, O = {}, R = {}, D = {}, S = {} }
-		f.gui = new("ScreenGui", { Name = "SkyprintIntro", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
-		-- (a button, so that a click goes here and not into the game)
-		f.root = new("TextButton", { Text = "", AutoButtonColor = false, Modal = true, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ClipsDescendants = true }, f.gui)
-		f.paper = box(f.root, rgb(INK), { Size = UDim2.fromScale(1, 1), ZIndex = 5 })
-		f.grid = box(f.paper, nil, { Size = UDim2.fromScale(1, 1) })
-		f.lines = {}
-		f.ruler = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 3), ZIndex = 20 })
-		f.hint = new("TextLabel", { BackgroundTransparency = 1, Text = "Click to skip", TextColor3 = rgb(0xB4D3E6), TextTransparency = 0.25, TextSize = 20, AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -22, 0, 16), Size = UDim2.fromOffset(160, 26), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 30 }, f.root)
-		pcall(function() f.hint.FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.SemiBold) end)
-		f.gui.Parent = gui.Parent
-		return f
-	end
-
-	-- The ruled lines of the paper, for this size of the screen: thin ones every 24 pixels, stronger ones every 120, from the middle outwards.
-	local function rule(f, W, H)
-		if f.ruledW == W and f.ruledH == H then return end
-		f.ruledW, f.ruledH = W, H
-		for _, l in ipairs(f.lines) do l.o:Destroy() end
-		f.lines = {}
-		local far = math.sqrt(W * W + H * H) / 2
-		for way = 1, 2 do
-			local long, across = way == 1 and W or H, way == 1 and H or W
-			for i = -math.floor(long / 48), math.floor(long / 48) do
-				local at = math.floor(long / 2 + i * 24)
-				local strong = i % 5 == 0
-				local o = box(f.grid, rgb(LINE), { AnchorPoint = way == 1 and Vector2.new(0, 0.5) or Vector2.new(0.5, 0), Position = way == 1 and UDim2.new(0, at, 0.5, 0) or UDim2.new(0.5, 0, 0, at),
-					BackgroundTransparency = strong and 0.84 or 0.94 })
-				f.lines[#f.lines + 1] = { o = o, way = way, across = across, late = math.abs(i * 24) / far, show = strong and 0.16 or 0.06 }
+	-- The big line `str` and the small one under it, `k` seconds after they came.
+	local function say(f, W, H, str, small, k)
+		put(f.words, "Visible", str ~= nil)
+		if not str then return end
+		local s = math.min(H, W * 0.62)
+		local size, x, y = math.min(100, math.floor(s * 0.115)), math.floor(W * 0.042), math.floor(H * (small and 0.875 or 0.93))
+		put(f.big, "TextSize", size)
+		put(f.big, "Text", str)
+		f.clip.Position, f.clip.Size = UDim2.fromOffset(x, y - math.floor(size * 1.15)), UDim2.fromOffset(W - x, math.floor(size * 1.15))
+		f.big.Size = UDim2.fromScale(1, 1)
+		f.big.Position = UDim2.fromScale(0, 1 - out3(math.min(1, k / 0.16)))
+		put(f.small, "Visible", small ~= nil)
+		for _, r in ipairs(f.rules) do put(r, "Visible", small ~= nil) end
+		if small then
+			local e, high, wide = out3(between(k, 0.05, 0.3)), math.max(13, math.floor(s * 0.026)), f.big.TextBounds.X
+			put(f.small, "TextSize", high)
+			put(f.small, "Text", small)
+			local line = y + math.floor(s * 0.035)
+			local gap = f.small.TextBounds.X / 2 + high * 0.7
+			f.small.Position, f.small.Size = UDim2.fromOffset(x, line - high), UDim2.fromOffset(wide, high * 2)
+			f.small.TextTransparency = 1 - e
+			local arm = math.max(6, wide / 2 - gap) * e
+			for i = 1, 2 do
+				local left = i == 1
+				f.rules[i].Size, f.rules[i].Position = UDim2.fromOffset(arm, 2), UDim2.fromOffset(left and x + wide / 2 - gap - arm or x + wide / 2 + gap, line)
+				f.rules[i + 2].Size, f.rules[i + 2].Position = UDim2.fromOffset(2, high), UDim2.fromOffset(left and x + wide / 2 - gap - arm or x + wide / 2 + gap + arm, line - high / 2)
 			end
 		end
 	end
 
-	-- Everything that needs the files.
-	function FIX.introLoad(f)
-		f.sound = new("Sound", { SoundId = env.getcustomasset(FIX.introPath("sound.ogg")), Volume = I.VOLUME, Looped = false }, f.gui)
-		-- the drawing from the front, uncovered from the middle by two yellow lines
-		f.front = box(f.root, nil, { AnchorPoint = MIDDLE, ClipsDescendants = true, Visible = false, ZIndex = 8 })
-		f.front1 = picture(f.front, "front1.png", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
-		f.front2 = picture(f.front, "front2.png", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
-		f.edge1 = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Visible = false, ZIndex = 9 })
-		f.edge2 = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Visible = false, ZIndex = 9 })
-		f.top = picture(f.root, "top.png", { AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.5), Visible = false, ZIndex = 8 })
-		-- the blocks (they lie under the paper until it is their turn: so the game has loaded them by then)
-		f.view = new("ViewportFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 2, Ambient = Color3.fromRGB(150, 160, 176),
-			LightColor = Color3.fromRGB(205, 200, 190) }, f.root)
-		f.cam = new("Camera", { FieldOfView = 34 }, f.view)
-		f.view.CurrentCamera = f.cam
-		f.model = new("Model", {}, f.view)
-		-- the number of blocks
-		f.count = box(f.root, nil, { AnchorPoint = Vector2.new(1, 1), Visible = false, ZIndex = 7 })
-		f.digits = {}
-		for i = 1, 3 do
-			f.digits[i] = picture(f.count, "text.png", { ImageColor3 = rgb(LINE), ImageTransparency = 0.45, ImageRectSize = Vector2.new(204, 270), Size = UDim2.fromScale(0.36, 1) })
-		end
-		-- four builds
-		f.cuts = {}
-		for i, c in ipairs(I.CUTS) do
-			local back = box(f.root, rgb(c.bg), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 12, ClipsDescendants = true })
-			local pic = picture(back, ("cut%d.png"):format(i), { ScaleType = Enum.ScaleType.Fit, AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.43) })
-			local title = picture(back, "text.png", { ImageColor3 = rgb(c.ink), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0.04, 0.97), ImageRectOffset = Vector2.new(0, (i - 1) * 120),
-				ImageRectSize = Vector2.new(c.w, 120), ZIndex = 3 })
-			f.cuts[i] = { back = back, pic = pic, title = title, w = c.w }
-		end
-		-- the word
-		f.last = box(f.root, rgb(TRACE), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 15, ClipsDescendants = true })
-		f.word1 = picture(f.last, "word1.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(1, 0.5) })
-		f.word2 = picture(f.last, "word2.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(0, 0.5) })
-		local list = { f.sound }
-		for _, o in ipairs(f.root:GetDescendants()) do
-			if o:IsA("ImageLabel") then list[#list + 1] = o end
-		end
-		local done = false
-		task.spawn(function()
-			pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
-			done = true
-		end)
-		local t0 = os.clock()
-		while not done and os.clock() - t0 < 3 do task.wait() end
+	---- the shots
+	local function eye(f, cf, fov)
+		if f.ahead then return end
+		local cam = workspace.CurrentCamera
+		cam.CameraType = Enum.CameraType.Scriptable
+		cam.CFrame, cam.Focus = cf, cf * CF(0, 0, -20)
+		cam.FieldOfView = fov
+	end
+	local function shaken(cf, t, much)
+		if much <= 0 then return cf end
+		local function n(s) return math.noise(t * 11, s, 0.5) * 2 end
+		return cf * CFrame.Angles(rad(n(1.3) * much), rad(n(7.7) * much), rad(n(3.1) * much * 0.6))
+	end
+	-- a camera `far` away at `side` and `height` degrees around `mid`
+	local function around(mid, side, height, far, roll)
+		local y, p = rad(side), rad(height)
+		local from = mid + V3(math.cos(p) * math.sin(y), math.sin(p), math.cos(p) * math.cos(y)) * far
+		return CFrame.lookAt(from, mid) * CFrame.Angles(0, 0, rad(roll or 0))
+	end
+	-- how far away the camera has to be for all of `s`, with a view of `fov` degrees upwards on a screen this wide
+	local function fit(f, s, fov, room)
+		local tan, r, h = math.tan(rad(fov / 2)), s.reach, s.high / 2
+		return math.max((h + r * 0.28) / tan, r / (tan * math.min(f.aspect, 2.1))) * room + r * 0.55
+	end
+	-- on the ground at x, z, looking `yaw` degrees (0 = -z), the way the ground goes
+	local function drive(f, s, x, z, yaw)
+		local d = CFrame.Angles(0, rad(yaw), 0).LookVector
+		local a, b = ground(f, x + d.X * s.half.Z * 0.6, z + d.Z * s.half.Z * 0.6), ground(f, x - d.X * s.half.Z * 0.6, z - d.Z * s.half.Z * 0.6)
+		if not (a and b) then return CF(x, f.floor or 0, z) * CFrame.Angles(0, rad(yaw), 0) end
+		return CF(x, (a + b) / 2, z) * CFrame.Angles(0, rad(yaw), 0) * CFrame.Angles(math.atan2(a - b, s.half.Z * 1.2), 0, 0)
 	end
 
-	-- The plane as loose parts, a few at a time so that nothing stutters: where each one belongs, its turn in line and a chance number.
-	function FIX.introPlane(f)
-		local snap = FIX.decode(readfile(FIX.introPath("plane.txt")))
-		if not snap then return end
-		local cat, order, rank = loadCatalog(), {}, {}
-		for i in ipairs(snap.records) do order[i] = i end
-		local at = {}
-		for i, r in ipairs(snap.records) do at[i] = r.rel.Position end
-		table.sort(order, function(a, b)
-			local p, q = at[a], at[b]
-			if p.Y ~= q.Y then return p.Y < q.Y end
-			if p.Z ~= q.Z then return p.Z < q.Z end
-			if p.X ~= q.X then return p.X < q.X end
-			return a < b
-		end)
-		for n, i in ipairs(order) do rank[i] = (n - 1) / #order end
-		f.blocks = #order
-		local clock = os.clock()
-		for i, r in ipairs(snap.records) do
-			local t = cat.byName[r.name]
-			local own = t and FIX.visibleParts(t.model) or {}
-			for k, w in ipairs(FIX.partsOf(r.name) or {}) do
-				local src = own[k]
-				if src then
-					local p = src:Clone()
-					for _, ch in ipairs(p:GetChildren()) do ch:Destroy() end
-					p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
-					local c = r.cols and r.cols[k]
-					if c then p.Color = Color3.fromRGB(FIX.colRGB(c)) end
-					local home, n = r.rel * w.off, #f.P + 1
-					local chance = (i * 7919 % 101) / 101
-					p.CFrame = home
-					p.Parent = f.model
-					f.P[n], f.B[n], f.O[n], f.R[n], f.S[n] = p, home, rank[i], chance, 1
-					f.D[n] = (home.Position - I.MID) * (0.7 + 0.6 * chance)
+	-- Every shot: { from, to, sets = { the builds in it }, look, fn(t from its start, share of it) }. Which side, which place and which light is chance.
+	function FIX.filmShots(f)
+		local c, rnd, shots = f.cast, f.rnd, {}
+		local function add(from, to, s, look, fn) shots[#shots + 1] = { n = #shots + 1, from = from, to = to, s = s, look = look, fn = fn } end
+		local function one(...) local l = { ... } return l[rnd:NextInteger(1, #l)] end
+		local side = one(-1, 1)
+
+		-- 1: it takes off, right over the camera
+		do
+			local s, p, sd = c.plane, PLACE.runway, side
+			local z0 = p.Z + one(-120, 60, 240)
+			local y = ground(f, p.X, z0, p.Y)
+			local cam = V3(p.X + sd * (s.half.X * 0.25 + 3), y + 1.7, z0 + 190)
+			add(H1, H2, s, one("gold", "dawn"), function(t, k)
+				local e = k ^ 1.25
+				local pos = V3(p.X, y + 1 + (s.high * 0.5 + 34) * between(k, 0.12, 1) ^ 1.9, z0 - 210 + (440 + s.half.Z) * e)
+				local cf = CF(pos) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(rad(15 * between(k, 0.1, 0.55)), 0, rad(sd * 9 * between(k, 0.35, 1)))
+				FIX.filmPut(s, cf, { spin = t * 40, roll = e * 300, fire = 1.3 })
+				local see = cf * V3(0, s.high * 0.4, 0)
+				local near = 1 - math.min(1, (see - cam).Magnitude / 130)
+				eye(f, shaken(CFrame.lookAt(cam, see) * CFrame.Angles(0, 0, rad(-sd * 5)), t, 0.25 + 3.2 * near), mix(44, 78, between(k, 0.35, 0.9)))
+			end)
+		end
+
+		-- 2: it slides through the snow
+		do
+			local s, sd = c.car, -side
+			local p = one(PLACE.snow, PLACE.ice)
+			local x, z = p.X, p.Z + one(-60, 0, 80)
+			local function path(t)
+				local k = t / (H3 - H2)
+				return drive(f, s, x + sd * 26 * (1 - k) ^ 2, z - 70 + 165 * t, 180 + sd * mix(40, 16, k)) * CFrame.Angles(0, 0, rad(sd * 3.5 * (1 - k)))
+			end
+			add(H2, H3, s, one("noon", "gold", "dawn"), function(t, k)
+				local cf = path(t)
+				FIX.filmPut(s, cf, { roll = 165 * t, spin = t * 30 })
+				local mid = cf.Position + V3(0, s.high * 0.42, 0)
+				local c_ = around(mid, -sd * mix(12, 104, both(between(k, -0.25, 1.1))), 4, fit(f, s, 62, 0.6) * mix(1.05, 0.9, k), 0)
+				local from = V3(c_.X, math.max(ground(f, c_.X, c_.Z, p.Y) + 1.5, mid.Y - s.high * 0.2), c_.Z)
+				eye(f, shaken(CFrame.lookAt(from, mid) * CFrame.Angles(0, 0, rad(sd * mix(10, -4, k))), t, 0.55), 62)
+				-- the snow it throws up, from where its wheels were a moment ago
+				local P, to = f.snow.P, f.snow.to
+				local big = math.clamp(s.half.Z / 9, 0.8, 1.7)
+				for i = 1, #P do
+					local born = (i - 1) / #P * (H3 - H2 + 0.5) - 0.5
+					local age, r1, r2, r3 = t - born, (i * 7919 % 101) / 101, (i * 104729 % 97) / 97, (i * 1299709 % 89) / 89
+					if age <= 0 or age > 0.75 then
+						to[i] = AWAY
+					else
+						-- (off the side it slides to, most of it at the back)
+						local at = path(born) * V3((r1 < 0.8 and -sd or sd) * 0.8 * s.half.X, 0.4, mix(-0.75, 0.95, math.sqrt(r2)) * s.half.Z)
+						local fly = V3(-sd * mix(6, 44, r3), mix(12, 46, r1), mix(60, 130, r3)) * big
+						to[i] = CF(at + fly * age + V3(0, -62 * age * age, 0)) * CFrame.Angles(r1 * 6 + age * 5, r2 * 6, r3 * 6)
+					end
+				end
+				workspace:BulkMoveTo(P, to, Enum.BulkMoveMode.FireCFrameChanged)
+				f.dust.part.CFrame = cf * CF(0, 0.5, s.half.Z * 0.55)
+				for i, e in ipairs(f.dust) do
+					e.Parent.Position = V3((i == 1 and -0.8 or 0.8) * s.half.X, 0, 0)
+					if not e.Enabled then
+						e.Size = NumberSequence.new(1.2 * big, 9 * big)
+						e.Enabled = true
+						e:Emit(16)
+					end
+				end
+			end)
+		end
+
+		-- 3: it puts itself together
+		do
+			local s, sd = c.rise, side
+			local p = one(PLACE.canyon, PLACE.flats, PLACE.snow)
+			local y = ground(f, p.X, p.Z, p.Y)
+			local cf = CF(p.X, y, p.Z) * CFrame.Angles(0, rad(one(0, 90, 180, 270)), 0)
+			local far = fit(f, s, 46, 1.0)
+			local spin = sd * 1.9
+			add(H3, H4, s, one("gold", "dusk"), function(t, k)
+				local g = out3(between(k, 0, 0.93)) * 0.35 + between(k, 0, 0.93) * 0.65
+				FIX.filmPut(s, cf, { grow = g, tail = 0.26, from = function(i, left, home)
+					local a, h = left * spin * (1 + s.R[i]), home.Position - cf.Position
+					local wide = 1 + left * left * (1.1 + s.R[i])
+					local x_, z_ = (h.X * math.cos(a) - h.Z * math.sin(a)) * wide, (h.X * math.sin(a) + h.Z * math.cos(a)) * wide
+					return CF(cf.X + x_, home.Y + left ^ 1.6 * (40 + 46 * s.R[i]), cf.Z + z_) * home.Rotation * CFrame.Angles(left * 3 * s.R[i], left * 4, left * 2)
+				end })
+				local mid = V3(p.X, y + s.high * 0.46, p.Z)
+				local c_ = around(mid, mix(sd * 118, sd * 62, out3(k)), mix(5, 13, k), far * mix(1.12, 0.9, k), sd * mix(-7, 0, k))
+				if c_.Position.Y < y + 1.4 then c_ = CFrame.lookAt(V3(c_.X, y + 1.4, c_.Z), mid) end
+				eye(f, shaken(c_, t, 0.3), 46)
+			end)
+		end
+
+		-- 4: the bass blows one up; it hangs in the air and falls back into place
+		do
+			local s, sd = c.burst, -side
+			local p = PLACE.sea
+			local cf = CF(p.X, p.Y + 26, p.Z) * CFrame.Angles(0, rad(one(20, 130, 250)), 0)
+			local far = fit(f, s, 52, 0.86)
+			add(H4, H5, s, "dusk", function(t, k)
+				local a, b = out3(between(t, 0, 0.22)), between(t, H5 - H4 - 0.3, H5 - H4 - 0.02)
+				local much = (0.62 * a + 0.16 * between(t, 0.22, H5 - H4 - 0.3)) * (1 - b ^ 2.2)
+				FIX.filmPut(s, cf, { burst = math.max(1e-4, much) })
+				local core = cf * V3(0, s.high * 0.42, 0)
+				local size = s.reach * 0.7 * a * (1 - between(t, 0.06, 0.34))
+				f.core.Size = V3(1, 1, 1) * math.max(0.05, size)
+				f.core.CFrame, f.core.Transparency = CF(core), 0.15 + 0.85 * between(t, 0.03, 0.3)
+				f.glow.Color, f.glow.Brightness = Color3.fromRGB(255, 170, 90), 0.9 * (1 - between(t, 0, 0.45)) ^ 2 + 0.25
+				eye(f, shaken(around(core, sd * mix(40, 118, k), mix(-2, 10, k), far * mix(0.82, 1.16, a) * mix(1, 0.94, k), sd * 6), t, 4.5 * (1 - between(t, 0, 0.35)) + 0.2), mix(74, 52, a))
+			end)
+		end
+
+		-- 5: the brush goes over it
+		do
+			local s, sd = c.paint, side
+			local p = one(PLACE.flats, PLACE.snow, PLACE.canyon)
+			local z = p.Z + (p == PLACE.snow and 210 or 0)
+			local y = ground(f, p.X, z, p.Y)
+			local cf = CF(p.X, y, z) * CFrame.Angles(0, rad(one(0, 180)), 0)
+			local far = fit(f, s, 40, 0.95)
+			add(H5, H6, s, one("noon", "noon", "dawn"), function(t, k)
+				FIX.filmPut(s, cf, {})
+				local edge = FIX.filmPaint(s, both(between(k, 0.04, 0.86)))
+				local on = k > 0.03 and k < 0.88
+				f.brush.Size = V3(s.half.X * 2 + 6, s.high + 5, 0.16)
+				f.brush.CFrame = on and cf * CF(0, s.high / 2, edge) or AWAY
+				local mid = cf * V3(0, s.high * 0.44, 0)
+				local c_ = around(mid, sd * mix(38, 74, k) + (cf.LookVector.Z > 0 and 0 or 180), mix(17, 11, k), far * mix(1.04, 0.92, k), sd * mix(4, -2, k))
+				eye(f, shaken(c_, t, 0.25), 40)
+			end)
+		end
+
+		-- 6: four more, one after the other
+		do
+			local step = (H7 - H6) / 4
+			local who = { c.more[1] or c.rise, c.more[2] or c.car, c.burst, c.plane }
+			local where = { { PLACE.ice, "dawn" }, { PLACE.canyon, "noon" }, { PLACE.runway, "night" }, { PLACE.sea, "gold" } }
+			for i = 1, 4 do
+				local s, p, sd = who[i], where[i][1], i % 2 == 0 and side or -side
+				local air = p == PLACE.sea
+				local y = air and p.Y + 30 or ground(f, p.X, p.Z, p.Y)
+				local cf = CF(p.X, y, p.Z) * CFrame.Angles(air and rad(8) or 0, rad(one(-30, 25, 150, 205)), air and rad(sd * 14) or 0)
+				local far = fit(f, s, 44, 0.86)
+				add(H6 + (i - 1) * step, H6 + i * step, s, where[i][2], function(t, k)
+					FIX.filmPut(s, cf, { spin = t * 40, fire = air and 1.2 or p == PLACE.runway and 1 or 0 })
+					if where[i][2] == "night" then
+						f.core.Transparency, f.core.CFrame = 1, cf * CF(-sd * s.half.X * 0.5, s.high + 9, -s.half.Z - 8)
+						f.glow.Color, f.glow.Brightness = Color3.fromRGB(205, 224, 255), 0.4
+					end
+					local mid = cf * V3(0, s.high * 0.44, 0)
+					local c_ = around(mid, sd * (52 + 16 * out3(k)) + select(2, cf:ToOrientation()) * 57.3 + 180, air and -9 or 8, far * mix(1.16, 0.96, out3(k)), sd * mix(9, 4, k))
+					if not air and c_.Position.Y < y + 1.3 then c_ = CFrame.lookAt(V3(c_.X, y + 1.3, c_.Z), mid) end
+					eye(f, shaken(c_, t, 0.6 * (1 - k)), 44)
+				end)
+				shots[#shots].name = s.name
+				shots[#shots].count = s.count
+			end
+		end
+
+		-- 7: the name, in blocks as big as houses, and the plane comes through it
+		do
+			local s, p, L = c.plane, PLACE.snow, f.letters
+			local y = ground(f, p.X, p.Z - 120, p.Y)
+			local tan = math.tan(rad(50 / 2))
+			-- (they stand on a circle around the camera, so that every one of them looks at it)
+			local far = math.max(L.wide / 2 / (math.atan(tan * f.aspect) * 0.88), L.high * 1.5 / tan)
+			local cam = V3(p.X, y + 5.5, p.Z - 120 + far)
+			local through, over = 0.6, 0.79 -- s after the hit: when it is at the letters, and when it is over the camera
+			add(H7, H8, L, one("gold", "dawn"), function(t, k)
+				L.put(cam - V3(0, 5.5, 0), far, t, t - through)
+				local e = between(t, 0, over) / (through / over)
+				local z = e < 1 and mix(-330, 0, e ^ 1.15) or mix(0, far + 6, (e - 1) / (over / through - 1))
+				local pos = V3(p.X, y + mix(30, 8, between(e, 0.2, 1.1)), p.Z - 120 + z)
+				FIX.filmPut(s, CF(pos) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(rad(-3), 0, rad(side * mix(50, 0, both(between(e, 0, 1.05))))), { spin = t * 40, fire = 1.5 })
+				eye(f, shaken(CFrame.lookAt(cam, V3(p.X, y + L.high * 0.5, p.Z - 120)), t, 0.6 * (1 - between(t, 0, 0.3)) + 3.4 * between(t, through - 0.05, over)), 50 + 9 * between(t, through, over))
+			end)
+		end
+		return shots
+	end
+
+	-- SKYPRINT out of yellow blocks, each letter five wide and seven high.
+	local FONT = { S = "01111100001000001110000010000111110", K = "10001100101010011000101001001010001", Y = "10001100010101000100001000010000100", P = "11110100011000111110100001000010000",
+		R = "11110100011000111110101001001010001", I = "11111001000010000100001000010011111", N = "10001110011110110111100111000110001", T = "11111001000010000100001000010000100" }
+	function FIX.filmLetters(f, word)
+		local L, cell = { P = {}, X = {}, Y = {}, N = {}, to = {} }, 4
+		L.model = new("Model", { Name = "SkyprintFilm" }, nil)
+		L.wide, L.high = (#word * 6 - 1) * cell, 7 * cell
+		for n = 1, #word do
+			for i = 0, 34 do
+				if FONT[word:sub(n, n)]:sub(i + 1, i + 1) == "1" then
+					L.P[#L.P + 1] = new("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, Material = Enum.Material.SmoothPlastic, Color = rgb(0xFFC93C), TopSurface = Enum.SurfaceType.Smooth,
+						BottomSurface = Enum.SurfaceType.Smooth, Size = V3(cell, cell, cell * 1.4), CFrame = AWAY }, L.model)
+					L.X[#L.P], L.Y[#L.P], L.N[#L.P] = ((n - 1) * 6 + i % 5 + 0.5) * cell - L.wide / 2, (6.5 - math.floor(i / 5)) * cell, n
 				end
 			end
-			if os.clock() - clock > 0.004 then
-				task.wait()
-				if f.over then return end
-				clock = os.clock()
-			end
 		end
-		f.whole = true
+		-- They stand `far` around `mid`. t: s since the first one came down (one after the other, with a bounce); hit: s since the plane went through.
+		function L.put(mid, far, t, hit)
+			for i = 1, #L.P do
+				local x, y, a = L.X[i], L.Y[i], L.X[i] / far
+				local k = between(t, (L.N[i] - 1) * 0.022, (L.N[i] - 1) * 0.022 + 0.2)
+				local up = k < 0.55 and 60 * (1 - (k / 0.55) ^ 2) or 3 * math.sin((k - 0.55) / 0.45 * math.pi)
+				local at = CF(mid) * CFrame.Angles(0, -a, 0) * CF(0, y + up, -far)
+				local d = math.sqrt(x * x + (y - 14) ^ 2)
+				local late = hit - d / 420
+				if late > 0 then
+					local r1, r2 = (i * 7919 % 101) / 101, (i * 104729 % 97) / 97
+					at = at * CF(x / (d + 4) * 95 * late, ((y - 14) / (d + 4) * 70 + 40 * r1) * late - 60 * late * late, mix(60, 210, r2) * late) * CFrame.Angles(late * 9 * r1, late * 8 * (r2 - 0.5), late * 6 * (r1 - 0.5))
+				end
+				L.to[i] = at
+			end
+			workspace:BulkMoveTo(L.P, L.to, Enum.BulkMoveMode.FireCFrameChanged)
+			L.out = false
+		end
+		function L.hide()
+			if L.out then return end
+			L.out = true
+			for i = 1, #L.P do L.to[i] = AWAY end
+			workspace:BulkMoveTo(L.P, L.to, Enum.BulkMoveMode.FireCFrameChanged)
+		end
+		L.model.Parent = f.world
+		return L
 	end
 
-	---- one moment of it
-	local FAR = CFrame.new(0, -1e4, 0)
-	-- Puts the blocks where they are when `grow` (0..1) of the plane has come down and it is blown up by `burst`.
-	local function blocks(f, grow, burst)
-		local P, B, S = f.P, f.B, f.S
-		for i = 1, #P do
-			local k = math.clamp((grow * (1 + I.TAIL) - f.O[i]) / I.TAIL, 0, 1)
-			local want = k <= 0 and 0 or (k >= 1 and burst == 0) and 1 or 2
-			if want == 2 then
-				local e, r = (1 - k) ^ 2, f.R[i]
-				local c = B[i] + f.D[i] * burst + Vector3.new(0, e * I.DROP * (0.6 + 0.8 * r), 0)
-				if burst > 0 then c = c * CFrame.Angles(burst * (r - 0.5) * 2.4, burst * (r * 7 % 1 - 0.5) * 2.4, 0) end
-				P[i].CFrame, S[i] = c, 2
-			elseif S[i] ~= want then
-				P[i].CFrame, S[i] = want == 0 and FAR or B[i], want
+	-- Everything that is in the film. Returns false when there are not enough builds for it.
+	function FIX.introLoad(f)
+		f.world = new("Folder", { Name = "SkyprintFilm" }, workspace)
+		f.rays = RaycastParams.new()
+		f.rays.FilterType = Enum.RaycastFilterType.Exclude
+		local skip_ = { f.world, workspace.CurrentCamera }
+		for _, o in ipairs(workspace:GetChildren()) do
+			if o.Name:match(CFG.BUILDS) or o.Name:match(" Aircraft$") or Players:FindFirstChild(o.Name) then skip_[#skip_ + 1] = o end
+		end
+		f.rays.FilterDescendantsInstances = skip_
+		f.word1 = picture(f.last, "word1.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(1, 0.5) })
+		f.word2 = picture(f.last, "word2.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(0, 0.5) })
+		f.sound = new("Sound", { Name = "SkyprintSong", SoundId = env.getcustomasset(FIX.introPath("song.ogg")), Volume = I.VOLUME, Looped = false }, gui)
+		-- who plays
+		f.rnd = Random.new(f.seed or os.time())
+		local list = {}
+		for _, s in ipairs(f.only or FIX.libList()) do
+			if not tostring(s.name):match("^My plot") and s.source ~= "old script" then list[#list + 1] = s end
+		end
+		local cast = FIX.filmCast(list, f.rnd)
+		if not cast then
+			if not FIX.introFiles(nil, I.BUILDS) then return false end
+			for name in pairs(I.BUILDS) do
+				local s = FIX.decode(readfile(FIX.introPath(name)))
+				if s then list[#list + 1] = s end
+			end
+			cast = FIX.filmCast(list, f.rnd)
+			if not cast then return false end
+		end
+		f.cast = { more = {} }
+		for _, part in ipairs({ "plane", "car", "rise", "burst", "paint" }) do
+			f.cast[part] = FIX.filmSet(f, cast[part])
+			if not f.cast[part] then return false end
+			f.sets[#f.sets + 1] = f.cast[part]
+			f.share = f.share + 0.09
+		end
+		for i, s in ipairs(cast.more) do
+			f.cast.more[i] = FIX.filmSet(f, s)
+			f.sets[#f.sets + 1] = f.cast.more[i]
+		end
+		f.letters = FIX.filmLetters(f, "SKYPRINT")
+		local neon = { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.Neon, CFrame = AWAY }
+		f.core = new("Part", neon, nil)
+		f.core.Shape, f.core.Color, f.core.Parent = Enum.PartType.Ball, Color3.fromRGB(255, 196, 120), f.world
+		f.glow = new("PointLight", { Color = Color3.fromRGB(255, 170, 90), Brightness = 0, Range = 60, Shadows = false }, f.core)
+		f.brush = new("Part", neon, nil)
+		f.brush.Color, f.brush.Transparency, f.brush.Parent = rgb(TRACE), 0.62, f.world
+		f.snow = { P = {}, to = {} }
+		for i = 1, 240 do
+			local size = 0.12 + ((i * 7919 % 101) / 101) ^ 3 * 0.9
+			f.snow.P[i] = new("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.SmoothPlastic, Color = Color3.fromRGB(246, 250, 255),
+				Transparency = 0.1, Shape = Enum.PartType.Ball, Size = V3(size, size, size), CFrame = AWAY }, f.world)
+			f.snow.to[i] = AWAY
+		end
+		f.dust = { part = new("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, Transparency = 1, Size = V3(1, 1, 1), CFrame = AWAY }, f.world) }
+		for i = 1, 2 do
+			f.dust[i] = new("ParticleEmitter", { Texture = "rbxasset://textures/particles/smoke_main.dds", Color = ColorSequence.new(Color3.fromRGB(232, 240, 250)), LightEmission = 0,
+				LightInfluence = 1, Transparency = NumberSequence.new(0.55, 1), Lifetime = NumberRange.new(0.35, 0.8), Rate = 110, Speed = NumberRange.new(14, 34), SpreadAngle = Vector2.new(38, 38),
+				Acceleration = V3(0, -22, 0), Drag = 1.5, Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-90, 90), Enabled = false }, new("Attachment", {}, f.dust.part))
+		end
+		for _, s in ipairs(f.sets) do s.out = true end
+		local size = f.root.AbsoluteSize
+		f.aspect = math.max(1, size.X) / math.max(1, size.Y)
+		f.shots = FIX.filmShots(f)
+		return true
+	end
+
+	-- Takes away what belongs to a single shot.
+	function FIX.filmClear(f)
+		f.core.CFrame, f.brush.CFrame, f.glow.Brightness = AWAY, AWAY, 0
+		for i = 1, #f.snow.P do f.snow.to[i] = AWAY end
+		workspace:BulkMoveTo(f.snow.P, f.snow.to, Enum.BulkMoveMode.FireCFrameChanged)
+		for _, e in ipairs(f.dust) do
+			e.Enabled = false
+			e:Clear()
+		end
+	end
+
+	-- The game's own screens go away for the film.
+	function FIX.introScreens(f)
+		for _, root in ipairs({ lp:FindFirstChildOfClass("PlayerGui"), game:GetService("CoreGui"), type(gethui) == "function" and gethui() or nil }) do
+			for _, g in ipairs(root:GetDescendants()) do
+				if g:IsA("LayerCollector") and not g:IsA("SurfaceGui") and not g:IsA("BillboardGui") and g ~= f.gui and g ~= gui and g.Enabled then
+					if pcall(function() g.Enabled = false end) then f.off[#f.off + 1] = g end
+				end
 			end
 		end
 	end
-	-- The camera at `side` degrees around the nose and `height` degrees up, so far away that the plane fits while it turns.
-	local function around(f, side, height, aspect, margin, near)
-		local tan, el, az = math.tan(math.rad(f.cam.FieldOfView) / 2) / margin, math.rad(height), math.pi + math.rad(side)
-		local c, s, r, h = math.cos(el), math.sin(el), I.REACH, I.HALF.Y
-		local dist = math.max((h * c + r * s) / tan + math.max(0, r * c - h * s), math.sqrt((r / (tan * aspect)) ^ 2 + r * r) + h * s) * near
-		return CFrame.lookAt(I.MID + Vector3.new(math.sin(az) * c, s, math.cos(az) * c) * dist, I.MID)
-	end
-	local function look(f, cf)
-		f.cam.CFrame = cf
-		-- (the sun stands to the upper left of the viewer)
-		local r, u, b = cf.RightVector, cf.UpVector, -cf.LookVector
-		f.view.LightDirection = -Vector3.new(-r.X * 0.62 + u.X * 0.2 + b.X * 0.42, 0.86, -r.Z * 0.62 + u.Z * 0.2 + b.Z * 0.42)
+	-- Puts everything back: the camera, the light, the screens; and takes the copies out.
+	function FIX.introBack(f)
+		if f.backed then return end
+		f.backed = true
+		local cam = workspace.CurrentCamera
+		for _, g in ipairs(f.off) do pcall(function() g.Enabled = true end) end
+		for o, t in pairs(f.undo) do
+			for k, v in pairs(t) do pcall(function() o[k] = v[1] end) end
+		end
+		if f.camera then
+			pcall(function()
+				cam.CFrame = f.camera.cf -- (the game's camera goes on from where it looks)
+				cam.CameraType, cam.CameraSubject, cam.FieldOfView = f.camera.type, f.camera.subject, f.camera.fov
+			end)
+		end
+		if f.world then pcall(function() f.world:Destroy() end) end
 	end
 
+	-- The moment `t` of the film.
 	function FIX.introAt(f, t)
 		local size = f.root.AbsoluteSize
 		local W, H = math.max(1, size.X), math.max(1, size.Y)
-		local aspect = W / H
-		rule(f, W, H)
-		-- paper: the ruled lines spread out before the first word and light up on the big hit
-		put(f.paper, "BackgroundColor3", rgb(t < H3 and INK or t < H4 and DEEP or SHEET))
-		put(f.paper, "BackgroundTransparency", t < H3 and 0 or 1) -- (from then on the blocks show through it)
-		put(f.root, "BackgroundColor3", rgb(t < H4 and DEEP or SHEET))
-		put(f.root, "BackgroundTransparency", t < H3 and 1 or 0)
-		local lit = t >= H4 and 1 - between(t, H4, H4 + 0.45) or 0
-		if t < H1 + 0.1 or lit > 0 or f.lit then
-			f.lit = lit > 0
-			for _, l in ipairs(f.lines) do
-				local k = ease(between(t, 0.04 + l.late * 0.22, 0.26 + l.late * 0.22))
-				local long = math.floor(l.across * k + 0.5)
-				l.o.Size = l.way == 1 and UDim2.fromOffset(1, long) or UDim2.fromOffset(long, 1)
-				l.o.BackgroundTransparency = 1 - math.min(1, l.show * (1 + 2.2 * lit))
-			end
-		end
-		-- the yellow line: it opens the paper, and later it closes it
-		local wide = t < H1 and math.max(f.share0 or 0, ease(between(t, 0.05, 0.4))) or (t >= 4.5 and t < H6) and 1 - between(t, 4.52, H6) ^ 2 or 0
+		-- the yellow line, and the two halves it opens
+		local wide = t < H1 and math.max(f.share0 or 0, out3(between(t, 0.04, 0.42))) or 0
 		put(f.ruler, "Visible", wide > 0)
 		if wide > 0 then f.ruler.Size = UDim2.new(wide, 0, 0, 3) end
-		put(f.hint, "Visible", t < H6)
-
-		-- the drawing: from the front, then from above
-		local front, top = t >= H1 and t < H2, t >= H2 and t < H3
-		put(f.front, "Visible", front)
-		if front then
-			local k = between(t, H1, H2)
-			local span = math.min(W, H * I.REACH / (I.HALF.Y * 1.25)) -- (as wide as the plane's picture is meant for)
-			local whole = 0.8058 * span * 1.0725 / mix(1.16, 1.06, ease(k))
-			local high, open = whole * 736 / 2048, ease(between(t, H1, H1 + 0.42))
-			local mid = H / 2 + 0.008 * span
-			f.front.Position, f.front.Size = UDim2.fromOffset(W / 2, mid), UDim2.fromOffset(whole * open, high)
-			f.front1.Size, f.front2.Size = UDim2.fromOffset(whole / 2, high), UDim2.fromOffset(whole / 2, high)
-			local on = open < 0.999
-			put(f.edge1, "Visible", on)
-			put(f.edge2, "Visible", on)
-			if on then
-				for i, e in ipairs({ f.edge1, f.edge2 }) do
-					e.Position, e.Size = UDim2.fromOffset(W / 2 + (i * 2 - 3) * whole * open / 2, mid), UDim2.fromOffset(2, high * 1.14)
-				end
-			end
+		local open = both(between(t, H1 - 0.02, H1 + 0.2))
+		put(f.up, "Visible", open < 1)
+		put(f.down, "Visible", open < 1)
+		if open < 1 then
+			f.up.Position = UDim2.fromScale(0, -0.5 * open)
+			f.down.Position = UDim2.fromScale(0, 0.5 + 0.5 * open)
+		end
+		put(f.hint, "Visible", t < H7)
+		-- the shot
+		local now
+		for _, s in ipairs(f.shots) do
+			if t >= s.from and t < s.to then now = s end
+		end
+		if t >= H8 then now = f.shots[#f.shots] elseif not now then now = f.shots[1] end
+		if now ~= f.now then
+			f.now = now
+			for _, s in ipairs(f.sets) do if s ~= now.s and not (now.s == f.letters and s == f.cast.plane) then FIX.filmHide(s) end end
+			if now.s ~= f.letters then f.letters.hide() end
+			if now.s ~= f.cast.car then FIX.filmClear(f) end -- (the snow is flying already)
+		end
+		light(f, now.look)
+		local at = math.clamp(t, now.from, now.to)
+		now.fn(at - now.from, between(at, now.from, now.to))
+		-- (the game needs a moment to show what comes from far away, so the next build is put in its place just before the cut)
+		local nxt = f.shots[now.n + 1]
+		if nxt and t > now.to - 0.09 and nxt.s ~= now.s and nxt.s ~= f.letters then
+			f.ahead = true
+			nxt.fn(0, 0)
+			f.ahead = nil
+		end
+		-- the words
+		if t >= H3 and t < H4 then
+			say(f, W, H, "Every block.", ("%s of %s"):format(FIX.commas(math.floor(now.s.count * between(t, H3, H4 - 0.07) ^ 0.8 + 0.5)), FIX.commas(now.s.count)), t - H3)
+		elseif t >= H5 and t < H6 then
+			say(f, W, H, "Every color.", "painted for you", t - H5)
+		elseif t >= H6 and t < H7 then
+			say(f, W, H, "Any build.", ("%s blocks"):format(FIX.commas(now.count or 0)), t - H6)
 		else
-			put(f.edge1, "Visible", false)
-			put(f.edge2, "Visible", false)
+			say(f, W, H, nil)
 		end
-		put(f.top, "Visible", top)
-		if top then
-			local k = ease(between(t, H2, H3))
-			local high = 0.8 * H * 1.06 / mix(1.16, 1.06, k)
-			f.top.Size, f.top.Rotation = UDim2.fromOffset(high * 824 / 1024, high), mix(-5, 0, k)
+		-- a flash on the hits
+		local white = 0
+		for i, h in ipairs(I.HIT) do
+			if i > 1 and i < 8 and t >= h and t < h + 0.16 then white = (i == 4 and 0.85 or 0.4) * (1 - (t - h) / 0.16) ^ 1.6 end
 		end
-
-		-- the blocks: they come down, the bass throws them apart, they fall back into place, and the plane flies right over us
-		local solid = t >= H3 and t < 4.5
-		put(f.view, "ZIndex", solid and 6 or 2)
-		put(f.count, "Visible", t >= H3 and t < H4)
-		local shake = 0
-		if t < H3 then
-			if #f.P > 0 then
-				f.cam.FieldOfView = 34
-				look(f, around(f, 64, 24, aspect, 0.92, 1.05))
-			end
-		elseif t < H4 then
-			local k = between(t, H3, H4 - 0.06)
-			blocks(f, k ^ 0.8, 0)
-			f.cam.FieldOfView = 34
-			look(f, around(f, mix(64, 34, k), mix(24, 13, k), aspect, 0.92, mix(1.05, 0.93, k)))
-			local num, font = ("%03d"):format(math.floor((f.blocks or 656) * math.min(1, k ^ 0.8) + 0.5)), math.min(0.21 * W, 0.42 * H)
-			f.count.Position, f.count.Size = UDim2.fromOffset(W * 0.965, H * 0.985), UDim2.fromOffset(font * 1.77, font * 0.844)
-			for i, d in ipairs(f.digits) do
-				local n = tonumber(num:sub(i, i)) or 0
-				d.ImageRectOffset = Vector2.new((n % 5) * 204, 484 + math.floor(n / 5) * 270)
-				d.Position = UDim2.fromScale((i - 1) * 0.32, 0)
-			end
-		elseif t < H5 then
-			local a, b = ease(between(t, H4, H4 + 0.3)), between(t, H5 - 0.3, H5 - 0.03)
-			blocks(f, 1, 0.62 * a * (1 - b * b))
-			shake = 1 - between(t, H4, H4 + 0.4)
-			f.cam.FieldOfView = 40
-			local k = between(t, H4, H5)
-			look(f, around(f, mix(-24, -44, k), mix(8, 18, k), aspect, 0.95, mix(0.96, 0.86, k)))
-		elseif t < 4.5 then
-			blocks(f, 1, 0)
-			f.view.Ambient = Color3.fromRGB(178, 184, 196) -- (it is seen from below, where no sun gets)
-			f.cam.FieldOfView = 62
-			local k = between(t, H5, 4.5)
-			local z, up = mix(I.HALF.Z + I.REACH * 1.15, -I.HALF.Z * 0.75, k * k * 0.35 + k * 0.65), mix(-I.HALF.Y * 0.75, -I.HALF.Y * 1.45, k)
-			look(f, CFrame.lookAt(I.MID + Vector3.new(-I.HALF.X * 0.16, up, -z), I.MID + Vector3.new(0, mix(-I.HALF.Y * 0.1, I.HALF.Y * 1.5, k), -(z - I.REACH))))
-		end
-		if shake > 0 or f.shook then
-			f.shook = shake > 0
-			f.view.Position = UDim2.fromOffset(math.sin(t * 190) * 13 * shake, math.cos(t * 233) * 10 * shake)
-		end
-
-		-- four builds, one after the other, and the word
-		local step = (H7 - H6) / #f.cuts
-		for i, c in ipairs(f.cuts) do
-			local from = H6 + (i - 1) * step
-			local on = t >= from and t < from + step
-			put(c.back, "Visible", on)
-			if on then
-				local grow, font = 1.02 + 0.09 * between(t, from, from + step), math.min(0.074 * W, 0.17 * H) / 100
-				c.pic.Size = UDim2.fromOffset(0.94 * W * grow, 0.82 * H * grow)
-				c.title.Size = UDim2.fromOffset(c.w * font, 120 * font)
-			end
-		end
-		put(f.last, "Visible", t >= H7)
-		if t >= H7 then
-			local wide2 = math.min(0.79 * W, 1.9 * H) * (1 + 0.07 * (1 - ease(between(t, H7, H7 + 0.16))))
+		put(f.flash, "BackgroundTransparency", 1 - white)
+		-- the plane fills the screen, and the screen is the yellow sheet with the word on it
+		local cover = both(between(t, H8 - 0.13, H8 - 0.02))
+		put(f.last, "Visible", cover > 0)
+		if cover > 0 then
+			f.last.Position, f.last.Size = UDim2.fromScale(0, 0.5 - cover / 2), UDim2.fromScale(1, cover)
+			local wide2 = math.min(0.79 * W, 1.9 * H) * (1 + 0.1 * (1 - out3(between(t, H8 - 0.12, H8 + 0.05))))
 			f.wordWide = wide2
-			f.word1.Position, f.word2.Position = UDim2.fromOffset(W / 2, H * 0.52), UDim2.fromOffset(W / 2, H * 0.52)
-			f.word1.Size, f.word2.Size = UDim2.fromOffset(wide2 / 2, wide2 * 503 / 2048), UDim2.fromOffset(wide2 / 2, wide2 * 503 / 2048)
+			for _, o in ipairs({ f.word1, f.word2 }) do
+				o.Position, o.Size = UDim2.new(0.5, 0, 0.5, H * 0.02), UDim2.fromOffset(wide2 / 2, wide2 * 503 / 2048)
+			end
 		end
 	end
 
@@ -13601,7 +14471,7 @@ do
 		-- (it stays yellow until the end: halfway the two colours only make mud)
 		local turn = between(k, 0.8, 1)
 		f.last.BackgroundColor3 = rgb(TRACE):Lerp(rgb(INK), turn)
-		local color = rgb(INK):Lerp(rgb(0xEEF7FC), turn)
+		local color = rgb(INK):Lerp(rgb(PAPER), turn)
 		-- (the letters of the name in the window: where they start and how wide they are)
 		local tag, letters = name.AbsolutePosition - zero, name.TextBounds.X
 		local now = mix(f.wordWide or 0.79 * W, letters, e)
@@ -13613,13 +14483,28 @@ do
 
 	---- playing it
 	function FIX.introCan() return type(env.getcustomasset) == "function" and FIX.canSave() end
+	-- The song goes on behind the window until it has faded out; after a skip it is gone in a moment.
+	function FIX.introSong(f, quick)
+		local s = f.sound
+		if not s then return end
+		task.spawn(function()
+			local t0, v = os.clock(), s.Volume
+			while s.Parent and not FIX.dead and (quick and os.clock() - t0 < 0.5 or not quick and s.IsPlaying and os.clock() - t0 < I.SONG) do
+				if quick then s.Volume = v * math.max(0, 1 - (os.clock() - t0) / 0.45) end
+				task.wait()
+			end
+			pcall(function() s:Destroy() end)
+		end)
+	end
 	function FIX.introStop(f)
 		f = f or FIX.introNow
 		if not f or f.over then return end
 		f.over = true
-		if f.conn then f.conn:Disconnect() end
+		pcall(function() RunService:UnbindFromRenderStep("SkyprintFilm") end)
 		if f.click then f.click:Disconnect() end
+		pcall(FIX.introBack, f)
 		pcall(function() if gui then gui.Enabled = true end end)
+		pcall(FIX.introSong, f, f.skip or f.err or f.state ~= "leave")
 		pcall(function() f.gui:Destroy() end)
 		if FIX.introNow == f then FIX.introNow = nil end
 	end
@@ -13628,6 +14513,9 @@ do
 	function FIX.intro(again)
 		if FIX.introNow or not FIX.introCan() then return false end
 		if not again and (FIX.settings.intro == false or env.__PC_INTRO_SEEN) then return false end
+		-- (in a plane or in the middle of a run your screen is left alone)
+		local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+		if running or (hum and hum.SeatPart) then return false end
 		env.__PC_INTRO_SEEN = true
 		local f = FIX.introMake()
 		FIX.introNow = f
@@ -13646,14 +14534,31 @@ do
 		end
 		f.click = f.root.MouseButton1Down:Connect(function() f.skip = true end)
 		local shown = 0
-		f.conn = RunService.RenderStepped:Connect(guard(function()
+		RunService:BindToRenderStep("SkyprintFilm", Enum.RenderPriority.Last.Value + 10, guard(function()
 			local now = os.clock()
 			if FIX.dead then return FIX.introStop(f) end
 			if f.state == "load" then
 				-- the yellow line grows with what has come
-				shown = shown + (f.share * 0.3 - shown) * 0.2
+				shown = shown + (math.min(1, f.share) * 0.42 - shown) * 0.2
 				f.ruler.Size = UDim2.new(shown, 0, 0, 3)
 				f.share0 = shown
+				if f.skip then FIX.introStop(f) end
+			elseif f.state == "warm" then
+				-- every place once, behind the dark halves: so the game has it ready when the film gets there
+				local s = f.shots[math.floor(f.warm / 3) + 1]
+				if s then
+					if f.warm % 3 == 0 then light(f, s.look) end
+					s.fn((s.to - s.from) * 0.5, 0.5)
+					f.warm = f.warm + 1
+				else
+					for _, b in ipairs(f.sets) do FIX.filmHide(b) end
+					f.letters.hide()
+					FIX.filmPaint(f.cast.paint, 0)
+					FIX.filmClear(f)
+					f.now = nil
+					f.asked, f.state = now, "play"
+					f.sound:Play()
+				end
 				if f.skip then FIX.introStop(f) end
 			elseif f.state == "play" then
 				local heard = f.sound.TimePosition
@@ -13665,44 +14570,51 @@ do
 					f.from = f.from - (math.abs(off) > 0.09 and off or off * 0.08) -- (the picture follows the sound, without jumping)
 				end
 				f.at = now - f.from
-				f.frames, f.worst = (f.frames or 0) + 1, math.max(f.worst or 0, f.frames and f.frames > 0 and now - (f.last_ or now) or 0)
+				f.frames, f.worst = (f.frames or 0) + 1, math.max(f.worst or 0, f.last_ and now - f.last_ or 0)
 				f.last_ = now
-				if f.at >= I.END or f.skip then
-					f.state, f.left = "leave", now
+				if f.skip then return FIX.introStop(f) end
+				if f.at >= I.END then
 					FIX.introAt(f, I.END)
+					f.state, f.left = "leave", now
+					FIX.introBack(f) -- (the yellow sheet covers everything: the game comes back behind it)
 					return
 				end
 				FIX.introAt(f, math.max(0, f.at))
 			elseif f.state == "leave" then
 				local k = (now - f.left) / I.LEAVE
-				if f.skip then f.sound.Volume = I.VOLUME * math.max(0, 1 - k * 3) end
 				FIX.introLeave(f, math.min(k, 1))
 				if k >= 1 then
 					-- the window is under it now: it fades away over it
 					gui.Enabled = true
 					local fade = math.min(1, (k - 1) * I.LEAVE / 0.18)
-					f.root.BackgroundTransparency = 1
 					f.last.BackgroundTransparency, f.word1.ImageTransparency, f.word2.ImageTransparency = fade, fade, fade
 					if fade >= 1 then FIX.introStop(f) end
-				else
-					f.root.BackgroundTransparency, f.paper.Visible, f.view.Visible = 1, false, false
 				end
 			end
 		end))
 		task.spawn(guard(function()
-			if not FIX.introFiles(function(share) f.share = share end) then return FIX.introStop(f) end
+			if not FIX.introFiles(function(share) f.share = share * 0.5 end) then return FIX.introStop(f) end
 			if f.over then return end
-			FIX.introLoad(f)
+			if not FIX.introLoad(f) then return FIX.introStop(f) end
 			if f.over then return end
-			task.spawn(guard(function() FIX.introPlane(f) end))
-			f.asked = os.clock()
-			f.sound:Play()
-			f.state = "play"
+			local list, done = { f.sound, f.word1, f.word2 }, false
+			task.spawn(function()
+				pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
+				done = true
+			end)
+			local t0 = os.clock()
+			while not done and os.clock() - t0 < 2 do task.wait() end
+			if f.over then return end
+			local cam = workspace.CurrentCamera
+			f.camera = { type = cam.CameraType, subject = cam.CameraSubject, fov = cam.FieldOfView, cf = cam.CFrame }
+			FIX.introScreens(f)
+			f.share, f.warm, f.state = 1, 0, "warm"
 		end))
-		task.delay(I.WAIT + 14, function() FIX.introStop(f) end) -- (nothing may keep the window away)
+		task.delay(I.WAIT + 16, function() FIX.introStop(f) end) -- (nothing may keep the window away)
 		return true
 	end
 end
+FIX.introSetup()
 
 FIX.on.dismiss = function()
 	local job = FIX.pending
