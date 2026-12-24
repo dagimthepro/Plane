@@ -139,6 +139,7 @@ ul, ol { padding: 0; list-style: none; }
 .replay button:hover, .again:hover:not(:disabled) { background: var(--lift); }
 .again:disabled { opacity: .5; }
 .replay output { font-size: 15px; color: var(--haze); white-space: nowrap; min-width: 8.5em; text-align: right; }
+@media (max-width: 560px) { .replay { flex-wrap: wrap; } .replay input[type="range"] { order: 3; flex: 1 0 100%; } .replay output { flex: 1; } .tools { gap: 8px; } .seg button { padding: 0 11px; } }
 input[type="range"] { appearance: none; flex: 1; min-width: 60px; height: 24px; background: none; cursor: pointer; }
 input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--trace) var(--at), var(--rule) var(--at)); }
 input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--trace) var(--at), var(--rule) var(--at)); }

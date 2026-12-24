@@ -11,7 +11,7 @@ export async function shareCard(title: string, below: string, png: Buffer) {
   const paper = "linear-gradient(rgba(143,195,224,.2) 1px, transparent 1px), linear-gradient(90deg, rgba(143,195,224,.2) 1px, transparent 1px)";
   return new ImageResponse(
     <div style={{ width: "100%", height: "100%", display: "flex", position: "relative", backgroundColor: "#0e4166", backgroundImage: paper, backgroundSize: "70px 70px", color: "#eef7fc", fontFamily: "Titillium" }}>
-      <img alt="" src={`data:image/png;base64,${png.toString("base64")}`} width={760} height={570} style={{ position: "absolute", right: 10, top: 6 }} />
+      <img alt="" src={`data:image/png;base64,${png.toString("base64")}`} width={600} height={450} style={{ position: "absolute", right: 36, top: 5 }} />
       <div style={{ position: "absolute", left: 56, top: 44, display: "flex", fontSize: 40, fontWeight: 900, color: "#ffd54a" }}>Skyprint</div>
       <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 170, padding: "0 56px", display: "flex", flexDirection: "column", justifyContent: "center", backgroundColor: "#07243a", borderTop: "2px solid #3a7ba6" }}>
         <div style={{ display: "flex", fontSize: title.length > 26 ? 56 : 76, fontWeight: 900, lineHeight: 1.05, letterSpacing: "-0.02em" }}>{title}</div>

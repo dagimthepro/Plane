@@ -139,7 +139,7 @@ function Card({ item: e, eager, live }: { item: Item; eager: boolean; live: Live
         <div className="words">
           <h2><Link href={`/b/${e.id}`} prefetch={false}>{e.title}</Link></h2>
           <p>{number(e.blocks)} blocks</p>
-          <p className="dim">{e.size[0]} wide, {e.size[1]} high, {e.size[2]} long</p>
+          <p className="dim" title="wide × high × long, in blocks">{e.size.join(" × ")}</p>
           <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`}>Copy code</CopyButton>
         </div>
         <button type="button" className="mini" onClick={() => { turn(!turned); live.leave(); }} aria-label={`Show ${e.title}: ${other[1].toLowerCase()}`}>
