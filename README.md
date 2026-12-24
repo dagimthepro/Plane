@@ -14,6 +14,8 @@ It always loads the newest version in this repo.
 
 Builds to pick from, in 3D: **https://skyprint-builds.vercel.app**. Copy a code there, or open the **Website** tab in the script and pick one.
 
+Got a good one? Set the tick **Put it on the website** next to **Save to library**. The build is sent in, somebody looks at it, and then everyone can copy it. The link under your saved build says how far it is. Without the tick nothing is sent.
+
 ## Use it
 
 1. Pick a player, or a build from your library.
@@ -41,4 +43,4 @@ Builds to pick from, in 3D: **https://skyprint-builds.vercel.app**. Copy a code 
 - Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
 - The game takes one new sign text a minute, so a build with many different texts needs a while for those.
 
-Version 4.1, made for game version 7632.
+Version 4.2, made for game version 7632.

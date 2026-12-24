@@ -1,4 +1,4 @@
--- Skyprint 4.1, the auto-cloner for Plane Crazy.
+-- Skyprint 4.2, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,14 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.2
+--   * A tick next to Save: "Put it on the website". The build is sent in, somebody looks at it, and then it is on the website for everyone. The link under a
+--     saved build says how far it is, and a note tells you when it is taken. Without the tick nothing is sent.
+--   * For the owner of a website: the Discord button on the Website tab opens the page where a Discord bot is set up. New builds come to your channel with
+--     a picture and the buttons Allow and Decline.
+--   * A build that was saved again and again while it grew is in the Website tab only once, and its gallery has bigger pictures.
+--   * The intro shows your builds the way they look when they are spawned.
 --
 -- New in 4.1
 --   * A new intro: a short film, played live in the game with builds out of your own library. They take off, drive, put themselves together and get painted
@@ -2086,7 +2094,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.1"
+FIX.VERSION = "4.2"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -2992,6 +3000,7 @@ function FIX.settingsLoad()
 	if okJson and type(data) == "table" and type(data.see) == "boolean" then FIX.settings.see = data.see end
 	if okJson and type(data) == "table" and type(data.autoSets) == "boolean" then FIX.settings.autoSets = data.autoSets end
 	if okJson and type(data) == "table" and type(data.intro) == "boolean" then FIX.settings.intro = data.intro end
+	if okJson and type(data) == "table" and type(data.webSave) == "boolean" then FIX.settings.webSave = data.webSave end
 	if okJson and type(data) == "table" and type(data.scale) == "number" then FIX.settings.scale = math.clamp(data.scale, 0.6, 1.5) end
 end
 function FIX.settingsSave()
@@ -6522,8 +6531,9 @@ function FIX.buildUI()
 		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(222, 34) }, nil)
 	face(findBox, "regular")
 	findBox.Parent = findFrame
-	local mineL = label(pageO, "", 12, 375, 178, 12.5, "regular", C.haze, { Visible = false })
+	local mineL = label(pageO, "", 12, 375, 106, 12.5, "regular", C.haze, { Visible = false })
 	local mineB = button(pageO, "", 194, 370, 64, 24, 13, "small", { Visible = false })
+	local botB = button(pageO, "Discord", 122, 370, 66, 24, 13, "small", { Visible = false })
 
 	---- right side: the sheet
 	local pane = box(body, LEFT, 0, PW, PH, C.sheet, { Name = "Sheet" })
@@ -6598,9 +6608,19 @@ function FIX.buildUI()
 		if id then act(b, id) end
 		return b
 	end
-	local saveB, copyB, plotB = link(1, "Save to library", "save"), link(2, "Copy code", "copy"), link(3, "Show on plot", "ghost")
-	local listB, renameB, deleteB = link(4, "Block list"), link(5, "Rename"), link(6, "Delete", "delete")
-	local webB = link(7, "")
+	local saveB = link(1, "Save to library", "save")
+	-- a tick that goes with Save: this build is sent to the website too
+	local tickB = new("TextButton", { Name = "Tick", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromOffset(152, 22), LayoutOrder = 2, Visible = false }, links)
+	local tickBox = box(tickB, 1, 4, 14, 14, C.ink)
+	corner(tickBox, 3)
+	local tickEdge = stroke(tickBox, C.haze, 1.5)
+	local tickMark = box(tickBox, 0, 0, 14, 14, nil, { Visible = false })
+	box(tickMark, 4.5, 8.5, 2, 5, C.ink, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -45 })
+	box(tickMark, 8, 6.8, 2, 9, C.ink, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 38 })
+	label(tickB, "Put it on the website", 22, 3, 130, 13.5, "regular", C.paper)
+	local copyB, plotB = link(3, "Copy code", "copy"), link(4, "Show on plot", "ghost")
+	local listB, renameB, deleteB = link(5, "Block list"), link(6, "Rename"), link(7, "Delete", "delete")
+	local webB = link(8, "")
 	ui.deleteB, ui.plotB = deleteB, plotB
 	local sayL = label(main, "", 16, 465, BW - 66, 13, "regular", C.haze, { Name = "Message" })
 	local detailsB = button(main, "Details", PW - 16 - 50, 463, 50, 22, 13, "link", { TextXAlignment = Enum.TextXAlignment.Right })
@@ -6933,25 +6953,46 @@ function FIX.buildUI()
 		ui.kind = kind
 		ui.webLink()
 	end
-	-- The link that says whether this build is on your website, and changes that.
-	local WEB = { on = "On the website", waiting = "Going to the website", off = "Not on the website", refused = "Not on the website" }
+	-- The link that says whether this build is on the website, and changes that; and the tick next to Save.
+	local WEB = { on = "On the website", waiting = "Going to the website", look = "Waiting for a look", off = "Put it on the website", refused = "Not on the website" }
 	function ui.webLink()
-		local okW, state = pcall(FIX.webState, ui.kind == "library" and shown.x.id or nil)
+		local w, kind = FIX.web or {}, ui.kind -- (nothing is known yet while the window is being made)
+		local okW, state = pcall(FIX.webState, kind == "library" and shown.x.id or nil)
 		webB.Visible = okW and state ~= nil
 		webB.Text = okW and WEB[state] or ""
+		tickB.Visible = (kind == "player" or kind == "own") and (w.key ~= nil or w.open == true)
+		-- (there is no room for both)
+		plotB.Visible = plotB.Visible and not tickB.Visible
+		local okT, on = pcall(FIX.webTick)
+		on = okT and on
+		tickMark.Visible = on
+		tickBox.BackgroundColor3, tickEdge.Color = on and C.trace or C.ink, on and C.trace or C.haze
 	end
+	press(tickB, function()
+		FIX.settings.webSave = not FIX.webTick()
+		FIX.settingsSave()
+		ui.webLink()
+		ui.toast(not FIX.settings.webSave and "Builds you save stay with you" or FIX.web.key and "Builds you save go on the website too" or "Saved builds are sent in. Somebody looks at them first")
+	end)
 	press(webB, function()
 		if ui.kind ~= "library" then return end
-		local id = shown.x.id
+		local w, id = FIX.web, shown.x.id
 		local state = FIX.webState(id)
-		if state == "refused" then
-			ui.toast(FIX.web.no[id] and FIX.web.no[id].why or "The website does not take this build", "warn")
+		if state == "refused" and not (w.key and tostring(w.no[id] and w.no[id].why):find("no to this one", 1, true)) then
+			ui.toast(w.no[id] and w.no[id].why or "The website does not take this build", "warn")
 			return
 		end
-		local on = state == "off"
+		if state == "look" then ui.toast("It was sent. It is on the website when somebody looked at it") return end
+		if not w.key and state == "on" then
+			local put = setclipboard or toclipboard
+			if put then put(FIX.webUrl("/b/" .. id)) end
+			ui.toast(put and "Link copied" or "It is on " .. FIX.webUrl("/"):gsub("^https://", ""))
+			return
+		end
+		local on = state == "off" or state == "refused"
 		FIX.webSet(id, on)
 		ui.webLook()
-		ui.toast(on and "It goes on the website now" or "It is taken off the website", not on and "warn" or nil)
+		ui.toast(not on and (w.key and "It is taken off the website" or "It is not sent") or w.key and "It goes on the website now" or "It is sent in. Somebody looks at it first", not on and "warn" or nil)
 	end)
 	press(stops[1].button, function()
 		local job = ui.job
@@ -7260,7 +7301,7 @@ function FIX.buildUI()
 		if job and job.id == s.id then return ("Stopped at %s of %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0)), C.trace end
 		local colors, sets = FIX.colorCount(s) > 0, FIX.setCount(s) > 0
 		local okW, state = pcall(FIX.webState, s.id)
-		return (colors and sets and "Colors, settings" or colors and "Colors" or sets and "Settings" or "Blocks") .. (okW and state == "on" and ", online" or ""), C.haze
+		return (colors and sets and "Colors, settings" or colors and "Colors" or sets and "Settings" or "Blocks") .. (okW and (state == "on" and ", online" or state == "look" and ", sent in") or ""), C.haze
 	end
 	-- (settings were added to saved builds, or one was left unfinished: their rows say so, without building the list again)
 	function ui.libLook()
@@ -7335,7 +7376,7 @@ function FIX.buildUI()
 		ui.libLook()
 		ui.webLink()
 		local mine = FIX.web.key ~= nil
-		mineL.Visible, mineB.Visible = mine, mine
+		mineL.Visible, mineB.Visible, botB.Visible = mine, mine, mine
 		listO.Size = UDim2.fromOffset(LEFT, mine and 362 or 392)
 		if mine then
 			local on, all = 0, 0
@@ -7344,8 +7385,8 @@ function FIX.buildUI()
 				if st == "on" then on = on + 1 end
 				if st == "on" or st == "waiting" then all = all + 1 end
 			end
-			mineL.Text = FIX.web.on == false and "Your library stays here" or (FIX.web.say or "") ~= "" and FIX.web.say or on < all and ("%d of your %d builds sent"):format(on, all)
-				or ("%d of your builds are on it"):format(on)
+			mineL.Text = FIX.web.on == false and "Nothing is sent" or (FIX.web.say or "") ~= "" and FIX.web.say or on < all and ("%d of your %d sent"):format(on, all)
+				or ("%d of yours on it"):format(on)
 			mineB.Text = FIX.web.on == false and "Send it" or "Stop"
 		end
 	end
@@ -7356,6 +7397,19 @@ function FIX.buildUI()
 		FIX.webNow = true
 		ui.webLook()
 		ui.toast(FIX.web.on and "Your library goes to the website by itself" or "Nothing new goes to the website", not FIX.web.on and "warn" or nil)
+	end)
+	press(botB, function()
+		botB.Text = "Wait"
+		task.spawn(function()
+			local ok, url, why = pcall(FIX.webOwnerLink)
+			keepIdentity()
+			botB.Text = "Discord"
+			local put = setclipboard or toclipboard
+			if ok and url and put then put(url) end
+			out.Text = ok and url and "The link to your website's page for the Discord bot is copied. Open it in your browser within 15 minutes: there you connect the bot and pick the channel."
+				or ("The link could not be made: %s"):format(tostring(ok and why or url))
+			ui.toast(ok and url and "Link copied. Paste it in your browser" or "That did not work", not (ok and url) and "bad" or nil)
+		end)
 	end)
 	wakeWeb = FIX.drawInSight({ scroll = listO, rows = function() return webRows end, seen = function() return tab == "website" and win.Visible and not ui.galleryOn and gui.Parent ~= nil end,
 		many = function() return 6 end, draw = function(row)
@@ -9572,6 +9626,8 @@ FIX.on.save = guarded(function()
 	end
 	local entry, isNew, err, cols, sets = FIX.libSave(snap)
 	local news = FIX.savedNews(cols, sets)
+	local okW, web = pcall(FIX.webSaved, entry)
+	web = okW and web or ""
 	FIX.ui.refreshLibrary()
 	if news then
 		out.Text = ("\"%s\" is already in your library. The %s of its blocks are up to date now%s.%s"):format(entry.name, news,
@@ -9587,8 +9643,10 @@ FIX.on.save = guarded(function()
 	else
 		out.Text = ("Saved \"%s\": %d blocks%s. It is in your library and in the workspace folder %s/library.%s"):format(
 			entry.name, entry.count, FIX.colorNote(entry), FIX.ROOT, FIX.gapNote(entry))
-		FIX.ui.toast("Saved to your library")
+		FIX.ui.toast(web ~= "" and "Saved, and sent to the website" or "Saved to your library")
 	end
+	out.Text = out.Text .. web
+	pcall(FIX.ui.webLook)
 end)
 
 FIX.on.copy = guarded(function()
@@ -13324,11 +13382,14 @@ end
 ---------------------------------------------------------------- the website
 -- The builds on the website can be looked at in 3D there. In the window they are on the third tab: pick one and build it, no code to copy.
 -- The website belongs to the one who set it up: their file website.json has its key, and then every build in their library goes there by itself
--- (and leaves it when it is deleted). Without a key nothing is ever sent. The website's file store is free only up to 2,000 writes a month and one build
--- costs two, so a build that changed goes again AGAIN seconds after the last time at the earliest. (Its settings can change with every flight of its owner.)
+-- (and leaves it when it is deleted). Everybody else is asked: a tick next to Save sends that build in. It is looked at first, in the Discord of the
+-- website's owner, and is on the website when they allow it. Without that tick nothing is ever sent. The website's file store is free only up to 2,000
+-- writes a month and one build costs two, so a build of the owner that changed goes again AGAIN seconds after the last time at the earliest.
+-- (Its settings can change with every flight of its owner.)
 FIX.SITE = "https://skyprint-builds.vercel.app"
-FIX.WEB = { IDLE = 12, SOON = 1.5, RETRY = 90, BUSY = 25, LIST = 60, LEAST = 10, AGAIN = 7200 }
-FIX.web = { sent = {}, at = {}, off = {}, titles = {}, gone = {}, no = {} }
+FIX.WEB = { IDLE = 12, SOON = 1.5, RETRY = 90, BUSY = 25, LIST = 60, LEAST = 10, AGAIN = 7200, NEWS = 90 }
+-- wish: asked to go (without a key); look: sent, and somebody has to look at it first (its version there); force: put on although it had been taken off
+FIX.web = { sent = {}, at = {}, off = {}, titles = {}, gone = {}, no = {}, wish = {}, look = {}, force = {} }
 FIX.webCodes = {} -- [id] = { code, title, sum }: so that an unchanged build is not counted again
 
 -- Sends a request. Returns the status (0 when there was no answer) and the text of the answer.
@@ -13360,13 +13421,46 @@ function FIX.webList(again)
 	if not (data and type(data.builds) == "table") then
 		return nil, status == 0 and "The website did not answer." or (status == 404 or status == 401 or status == 200) and "The website is not online right now." or ("The website said %d."):format(status)
 	end
-	local list = {}
+	local list, known = {}, {}
 	for _, b in ipairs(data.builds) do
-		if type(b) == "table" and type(b.id) == "string" and b.id:match("^%x%x%x%x%x%x%x%x$") and type(b.title) == "string" and tonumber(b.blocks) then list[#list + 1] = b end
+		if type(b) == "table" and type(b.id) == "string" and b.id:match("^%x%x%x%x%x%x%x%x$") and type(b.title) == "string" and tonumber(b.blocks) then
+			known[b.id] = b
+			if type(b.newer) ~= "string" then list[#list + 1] = b end -- (of a build that was saved again and again only the newest is shown)
+		end
 	end
-	w.list, w.listAt, w.known = list, os.clock(), {}
-	for _, b in ipairs(list) do w.known[b.id] = b end
+	w.list, w.listAt, w.known = list, os.clock(), known
 	return list
+end
+
+-- Does the website take builds from others (w.open), and which ones got a no lately? Says what became of the ones you sent.
+function FIX.webNews()
+	local w = FIX.web
+	w.newsAt = os.clock()
+	local status, body = FIX.http({ url = FIX.webUrl("/api/send") })
+	local data = status == 200 and FIX.jsonOf(body)
+	if not data then return end
+	w.open, w.nos = data.open == true, {}
+	for _, k in ipairs(type(data.declined) == "table" and data.declined or {}) do w.nos[tostring(k)] = true end
+	if not next(w.look) or not FIX.webList(true) then return end
+	local changed
+	for id, rev in pairs(table.clone(w.look)) do
+		local snap = FIX.lib[id]
+		local name = snap and FIX.buildTitle(snap) or "Your build"
+		if w.known[id] then
+			w.look[id], changed = nil, true
+			if snap then FIX.ui.toast(("%s is on the website now"):format(name)) end
+		elseif FIX.webNo(id, rev) then
+			w.look[id], changed = nil, true
+			w.no[id] = { sum = snap and FIX.webSum(id, snap) or "", why = "It was looked at and not taken." }
+			if snap then FIX.ui.toast(("%s was not taken"):format(name), "warn") end
+		end
+	end
+	if changed then FIX.webSave() end
+	return changed
+end
+function FIX.webNo(id, rev)
+	local nos = FIX.web.nos
+	return nos ~= nil and (nos[id .. ":*"] or nos[id .. ":" .. tostring(rev)]) == true
 end
 
 -- A build from the website as a saved build that is not in the library yet, or nil and the reason.
@@ -13416,15 +13510,16 @@ function FIX.webLoad()
 	w.key = type(d.key) == "string" and #d.key >= 32 and d.key or nil
 	w.on = d.on ~= false
 	w.busy = type(d.busy) == "table" and d.busy or nil
-	for _, k in ipairs({ "sent", "at", "off", "titles", "gone", "no" }) do w[k] = type(d[k]) == "table" and d[k] or {} end
+	for _, k in ipairs({ "sent", "at", "off", "titles", "gone", "no", "wish", "look", "force" }) do w[k] = type(d[k]) == "table" and d[k] or {} end
 end
 function FIX.webSave()
-	if not FIX.canSave() or not FIX.web.key then return end
 	local w = FIX.web
+	if not FIX.canSave() or not (w.key or w.asked or next(w.wish) or next(w.look) or next(w.no)) then return end
+	w.asked = true
 	pcall(function()
 		FIX.ensureFolders()
 		writefile(FIX.webFile(), game:GetService("HttpService"):JSONEncode({ url = w.url, key = w.key, on = w.on ~= false, sent = w.sent, at = w.at, off = w.off, titles = w.titles,
-			gone = w.gone, no = w.no, busy = w.busy }))
+			gone = w.gone, no = w.no, wish = w.wish, look = w.look, force = w.force, busy = w.busy }))
 	end)
 end
 -- Makes a key for a website of your own. It stays in website.json; the website only knows its fingerprint (sha256, in its setting SKYPRINT_OWNER).
@@ -13446,6 +13541,7 @@ end
 function FIX.webWants(snap)
 	local off = FIX.web.off[snap.id]
 	if off ~= nil then return off == false end
+	if FIX.settings.webSave == false and FIX.web.sent[snap.id] == nil then return false end -- (the tick next to Save is off)
 	return snap.count >= FIX.WEB.LEAST and not tostring(snap.name):match("^My plot") and snap.source ~= "old script"
 end
 -- The name it gets there: the one you gave it, never the name of the player it was copied from. nil: the website makes one from what it is.
@@ -13466,13 +13562,22 @@ function FIX.webSum(id, snap)
 	end
 	return c.sum
 end
--- "on", "off", "waiting" (still to be sent), "refused" or nil (this is not your website)
+-- "on", "off", "waiting" (still to be sent), "look" (sent, somebody has to look at it), "refused", or nil (nothing can be sent)
 function FIX.webState(id)
 	local w, snap = FIX.web, FIX.lib[id]
-	if not w.key or not snap then return nil end
+	if not snap then return nil end
+	local there = w.known ~= nil and w.known[id] ~= nil
+	if not w.key then
+		if w.wish[id] then return "waiting" end
+		if there then return "on" end
+		if w.look[id] then return "look" end
+		if w.no[id] and w.no[id].sum == FIX.webSum(id, snap) then return "refused" end
+		return w.open and snap.count >= FIX.WEB.LEAST and "off" or nil
+	end
 	if not FIX.webWants(snap) then return "off" end
 	local sum = FIX.webSum(id, snap)
 	if w.no[id] and w.no[id].sum == sum then return "refused" end
+	if w.look[id] and not there then return "look" end
 	return (w.sent[id] == sum or FIX.webLater(id)) and "on" or "waiting"
 end
 -- It is on the website, and changed too soon after it was sent: it goes again later. (A new name goes at once.)
@@ -13485,7 +13590,8 @@ end
 function FIX.webStep()
 	FIX.webLoad() -- (another account on this computer may have sent some already)
 	local w = FIX.web
-	if not w.key or w.on == false then return false end
+	if not w.key then return FIX.webSendIn() end
+	if w.on == false then return false end
 	if w.busy and w.busy.who ~= lp.Name and os.time() - (tonumber(w.busy.at) or 0) < FIX.WEB.BUSY then return false end
 	local head = { ["x-skyprint-key"] = w.key, ["Content-Type"] = "text/plain" }
 	local function begin()
@@ -13525,9 +13631,13 @@ function FIX.webStep()
 			local sum, title = FIX.webSum(id, snap), FIX.webTitle(snap)
 			begin()
 			if title then head["x-skyprint-title"] = game:GetService("HttpService"):UrlEncode(title) end
+			if w.now and w.now[id] then head["x-skyprint-renamed"] = "1" end
+			if w.force[id] then head["x-skyprint-on"] = "1" end
 			local status, body = FIX.http({ url = FIX.webUrl("/api/builds"), method = "POST", headers = head, body = FIX.libCode[id] })
 			if status == 200 then
-				w.sent[id], w.at[id], w.no[id] = sum, os.time(), nil
+				local d = FIX.jsonOf(body)
+				w.sent[id], w.at[id], w.no[id], w.force[id] = sum, os.time(), nil, nil
+				w.look[id] = d and d.waiting and "*" or nil
 				if w.now then w.now[id] = nil end
 			elseif status == 400 or status == 413 or status == 422 then -- (it will not take this one: not tried again until it changes)
 				local d = FIX.jsonOf(body)
@@ -13539,15 +13649,72 @@ function FIX.webStep()
 	return false
 end
 
+-- Without a key: the builds you ticked go to be looked at. The same answers as webStep.
+function FIX.webSendIn()
+	local w = FIX.web
+	local id = next(w.wish)
+	if not id then return false end
+	local snap = FIX.lib[id]
+	if not snap then
+		w.wish[id] = nil
+		return true
+	end
+	local head, title = { ["Content-Type"] = "text/plain" }, FIX.webTitle(snap)
+	if title then head["x-skyprint-title"] = game:GetService("HttpService"):UrlEncode(title) end
+	local status, body = FIX.http({ url = FIX.webUrl("/api/send"), method = "POST", headers = head, body = FIX.libCode[id] or FIX.encode(snap) })
+	local d = FIX.jsonOf(body)
+	w.say = status == 200 and "" or d and d.error or (status == 0 and "The website did not answer." or ("The website said %d."):format(status))
+	if status == 200 and d then
+		w.wish[id], w.no[id] = nil, nil
+		if d.state == "on" then
+			w.known = w.known or {}
+			w.known[id] = w.known[id] or { id = id, title = d.title, rev = d.rev, blocks = snap.count }
+		else
+			w.look[id] = tostring(d.rev or "*")
+		end
+	elseif status >= 400 and status < 500 and status ~= 408 and status ~= 429 then
+		w.wish[id] = nil
+		w.no[id] = { sum = FIX.webSum(id, snap), why = w.say }
+		if status == 403 then w.open = false end
+	end
+	FIX.webSave()
+	return w.wish[id] == nil
+end
+-- Is the tick next to Save on? For the website's owner it is, until they take it out; for everybody else only when they set it.
+function FIX.webTick()
+	if FIX.settings.webSave ~= nil then return FIX.settings.webSave end
+	return FIX.web.key ~= nil
+end
+-- A build was saved with the button: it goes to the website when the tick is on. Gives a sentence for the message line, or "".
+function FIX.webSaved(snap)
+	local w = FIX.web
+	if snap.count < FIX.WEB.LEAST then return "" end
+	local state = FIX.webState(snap.id)
+	if not FIX.webTick() then
+		if w.key and state ~= "on" and w.off[snap.id] == nil then FIX.webSet(snap.id, false) end
+		return ""
+	end
+	if w.key then
+		if state == "off" then FIX.webSet(snap.id, true) end
+		return state == "refused" and "" or " It goes on the website too."
+	end
+	if state ~= "off" then return state == "look" and " The website has it already, it is waiting to be looked at." or "" end
+	FIX.webSet(snap.id, true)
+	return " It goes to the website too. Somebody looks at it first."
+end
+
 function FIX.webRun()
 	FIX.webLoad()
-	if not FIX.web.key then return end
 	task.spawn(function()
 		while not FIX.dead do
 			local ok, did, stop = nil, false, nil
-			if not running then
+			if not running and (FIX.web.key or next(FIX.web.wish)) then
 				ok, did, stop = pcall(FIX.webStep)
 				if ok and did then pcall(FIX.ui.webLook) end
+			end
+			if not running and next(FIX.web.look) and os.clock() - (FIX.web.newsAt or -1e9) > FIX.WEB.NEWS then
+				local okN, news = pcall(FIX.webNews)
+				if okN and news then pcall(FIX.ui.webLook) end
 			end
 			if ok and stop == "stop" then
 				pcall(FIX.ui.webLook)
@@ -13563,6 +13730,7 @@ end
 
 -- A build left the library: it leaves the website too.
 function FIX.webDrop(id)
+	FIX.web.wish[id], FIX.web.look[id] = nil, nil
 	if not FIX.web.key then return end
 	FIX.webLoad()
 	if FIX.web.sent[id] then
@@ -13571,12 +13739,16 @@ function FIX.webDrop(id)
 		FIX.webNow = true
 	end
 end
--- Puts a saved build on the website or takes it off (the link under its picture).
+-- Puts a saved build on the website or takes it off (the link under its picture, and the tick next to Save).
 function FIX.webSet(id, on)
-	if not FIX.web.key then return end
 	FIX.webLoad()
-	FIX.web.off[id] = not on
 	FIX.web.no[id] = nil
+	if not FIX.web.key then
+		FIX.web.wish[id] = on or nil
+	else
+		FIX.web.off[id] = not on
+		FIX.web.force[id] = on or nil
+	end
 	FIX.webSave()
 	FIX.webNow = true
 end
@@ -13589,6 +13761,14 @@ function FIX.webRename(id, name)
 	FIX.web.now[id] = true
 	FIX.webSave()
 	FIX.webNow = true
+end
+-- For the website's owner: a link to the page where the Discord bot is set up. It works for a quarter of an hour. nil and the reason when there is none.
+function FIX.webOwnerLink()
+	if not FIX.web.key then return nil, "This is not your website." end
+	local status, body = FIX.http({ url = FIX.webUrl("/api/owner"), method = "POST", headers = { ["x-skyprint-key"] = FIX.web.key, ["Content-Type"] = "application/json" }, body = '{"do":"link"}' })
+	local d = FIX.jsonOf(body)
+	if status == 200 and d and type(d.link) == "string" then return d.link end
+	return nil, d and d.error or (status == 0 and "The website did not answer." or ("The website said %d."):format(status))
 end
 
 ---------------------------------------------------------------- the intro
@@ -13754,8 +13934,9 @@ function FIX.introSetup() -- (a function of its own: one function may only have 
 	end
 	local MIDDLE = Vector2.new(0.5, 0.5)
 
-	-- A build as loose parts, a few at a time so that nothing stutters. Its own directions: its pilot looks to -z, y is up, and 0,0,0 is the middle of
-	-- its underside. P: the parts, H: where each belongs, O: its turn in line, R: a chance number, C: its color, S: its state.
+	-- A build as loose parts, a few at a time so that nothing stutters; the way it looks spawned when that is known. Its own directions: its pilot looks
+	-- to -z, y is up, and 0,0,0 is the middle of its underside. P: the parts, H: where each belongs, O: its turn in line, R: a chance number, C: its color,
+	-- S: its state.
 	function FIX.filmSet(f, snap)
 		local cat = loadCatalog()
 		local s = { P = {}, H = {}, O = {}, R = {}, C = {}, S = {}, to = {}, wheels = {}, props = {}, flames = {}, name = snap.name, count = #snap.records, model = Instance.new("Model") }
@@ -13771,6 +13952,8 @@ function FIX.introSetup() -- (a function of its own: one function may only have 
 		local home = CFrame.lookAt(Vector3.zero, ahead):Inverse()
 		local lo, hi = V3(1e9, 1e9, 1e9), V3(-1e9, -1e9, -1e9)
 		local engines, clock = {}, os.clock()
+		local pose, moves = FIX.poseRead(snap), {}
+		for i, m in ipairs(pose and pose.moves or {}) do moves[i] = pose.seat * m * pose.seat:Inverse() end
 		for i, r in ipairs(snap.records) do
 			local t = cat.byName[r.name]
 			local shape = t and FIX.partsOf(r.name)
@@ -13789,8 +13972,11 @@ function FIX.introSetup() -- (a function of its own: one function may only have 
 				local pivot, chance, first = home * r.rel, (i * 7919 % 101) / 101, #s.P + 1
 				for k, w in ipairs(shape) do
 					local src = own[k]
-					if src then
+					local g = pose and pose.group[pose.first[i] + k] or 0 -- (0: where it was, 1: gone, more: moved)
+					if g > 1 then pivot = home * moves[g - 1] * r.rel end
+					if src and g ~= 1 then
 						local p = src:Clone()
+						if pose and pose.size[pose.first[i] + k] then p.Size = pose.size[pose.first[i] + k] end
 						for _, ch in ipairs(p:GetChildren()) do
 							if not (ch:IsA("DataModelMesh") or ch:IsA("Decal") or ch:IsA("SurfaceAppearance")) then ch:Destroy() end
 						end
@@ -14928,12 +15114,13 @@ pcall(FIX.popupGuard)
 pcall(FIX.stuckWatch)
 pcall(FIX.webRun)
 pcall(FIX.intro)
--- (the website knows good names for saved builds: they show in the library)
+-- (the website knows good names for saved builds: they show in the library. And it says whether it takes builds from others.)
 task.delay(2, function()
-	if FIX.dead or not next(FIX.lib) then return end
-	pcall(FIX.webList)
+	if FIX.dead then return end
+	pcall(FIX.webNews)
+	if next(FIX.lib) then pcall(FIX.webList) end
 	keepIdentity()
-	pcall(FIX.ui.libLook)
+	pcall(FIX.ui.webLook)
 end)
 if not FIX.canSave() then
 	out.Text = out.Text .. "\nYour executor cannot save files, so builds are only kept until you leave. Use Copy code to keep one."
