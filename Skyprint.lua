@@ -1,4 +1,4 @@
--- Skyprint 4.0.1, the auto-cloner for Plane Crazy.
+-- Skyprint 4.0.2, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,10 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.0.2
+--   * Messages about something that went well no longer look like warnings.
+--   * The intro's files come from the website when GitHub does not answer.
 --
 -- New in 4.0.1
 --   * The website is online: https://skyprint-builds.vercel.app. Its builds are on the third tab, to look at and to build without a code.
@@ -2072,7 +2076,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.0.1"
+FIX.VERSION = "4.0.2"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -4856,6 +4860,26 @@ function FIX.audit(items, upTo)
 	return back
 end
 
+-- For the last resorts, when everything else is done: a block that missed is put back as "nothing to attach to" (it gets a tower or a short path of
+-- scaffold and is tried slowly), and one that nothing reached so far starts over the way a new run would (pressing Build once more used to place most
+-- of those). Returns how many.
+function FIX.putBack(items)
+	local back = 0
+	for _, it in ipairs(items) do
+		if it.state == "missed" and not it.free and not FIX.refusedOnly(it) then
+			it.state, it.tries, it.attempts, it.failContacts = nil, 0, 0, nil
+			it.bridged, it.pathTries, it.deferrals = nil, nil, 0
+			it.nested, it.nestedAt, it.careful = true, stats.placed + stats.scaffold, true
+			back = back + 1
+		elseif not it.state and not it.free then
+			it.tries, it.attempts, it.failContacts, it.failed, it.bridged, it.pathTries = 0, 0, nil, nil, nil, nil
+			it.nested, it.nestedAt, it.bare, it.bareRelaxed, it.deferrals = nil, nil, nil, nil, 0
+			back = back + 1
+		end
+	end
+	return back
+end
+
 ---------------------------------------------------------------- the game's exact placement rule
 -- Read from the game's block table (BlockDef) and checked against 2,196 blocks in other players' builds (every
 -- anchor on the plot's grid, no two blocks ever share a cell):
@@ -6288,7 +6312,7 @@ function FIX.buildUI()
 			FIX.settings[key] = not (FIX.settings[key] ~= false)
 			FIX.settingsSave()
 			look()
-			ui.toast(FIX.settings[key] and onText or offText, FIX.settings[key] and nil or "warn")
+			ui.toast(FIX.settings[key] and onText or offText, not FIX.settings[key] and "warn" or nil)
 		end)
 		return b, look
 	end
@@ -8875,23 +8899,9 @@ local function run()
 				if gone > 0 then FIX.lastResortAt = -1 end -- there is room again
 			end
 			if again == 0 and (FIX.lastResorts or 0) < CFG.LAST_RESORTS and stats.placed > (FIX.lastResortAt or -1) then
-				-- A block that ended up missed (or that nothing could reach) was never given a scaffold (bridge only looks at open blocks), so put each one back
-				-- once more as "nothing to attach to": bridge builds a tower or a short path for it, and it is tried again, slowly.
+				-- A block that ended up missed was never given a scaffold (bridge only looks at open blocks): one more go for all that are left.
 				-- (A second round only when the first one placed something.)
-				local back = 0
-				for _, other in ipairs(items) do
-					if other.state == "missed" and not other.free and not FIX.refusedOnly(other) then
-						other.state, other.tries, other.attempts, other.failContacts = nil, 0, 0, nil
-						other.bridged, other.pathTries, other.deferrals = nil, nil, 0
-						other.nested, other.nestedAt, other.careful = true, stats.placed + stats.scaffold, true
-						back = back + 1
-					elseif not other.state and not other.free then
-						-- (one that nothing reached so far starts over the way a new run would: pressing Build once more used to place most of those)
-						other.tries, other.attempts, other.failContacts, other.failed, other.bridged, other.pathTries = 0, 0, nil, nil, nil, nil
-						other.nested, other.nestedAt, other.bare, other.bareRelaxed, other.deferrals = nil, nil, nil, nil, 0
-						back = back + 1
-					end
-				end
+				local back = FIX.putBack(items)
 				if back > 0 then
 					FIX.lastResorts = (FIX.lastResorts or 0) + 1
 					FIX.lastResortAt = stats.placed
@@ -9265,7 +9275,7 @@ FIX.on.import = guarded(function()
 		entry.name, entry.count,
 		(news and (" (it was in your library already; its %s are up to date now)"):format(news) or FIX.colorNote(entry)) .. (err and (" (not written to a file: " .. err .. ")") or ""),
 		FIX.gapNote(entry))
-	FIX.ui.toast(news and news:sub(1, 1):upper() .. news:sub(2) .. " updated" or isNew and "Build imported" or "Already in your library", isNew and nil or "warn")
+	FIX.ui.toast(news and news:sub(1, 1):upper() .. news:sub(2) .. " updated" or isNew and "Build imported" or "Already in your library", not (isNew or news) and "warn" or nil)
 end)
 
 -- Delete asks twice: the first click turns the button into "Click again to delete" for three seconds.
@@ -12358,7 +12368,7 @@ FIX.on.settings = guarded(function(given, auto)
 				tally.right == 1 and "" or "s", tally.right == 1 and "has" or "have",
 				tally.absent > 0 and ((" %d are not on your plot yet."):format(tally.absent)) or "")
 		end
-		FIX.ui.toast("Nothing to set", tally.right > 0 and nil or "warn")
+		FIX.ui.toast("Nothing to set", tally.right == 0 and "warn" or nil)
 		FIX.ui.restudy()
 		return
 	end
@@ -12998,7 +13008,7 @@ end
 function FIX.webPicture(b)
 	if type(env.getcustomasset) ~= "function" or not FIX.canSave() then return nil end
 	local folder = FIX.ROOT .. "/pictures"
-	local path = ("%s/%s-%s.png"):format(folder, b.id, tostring(b.rev):gsub("[^%w]", ""))
+	local path = ("%s/%s-%s.png"):format(folder, b.id, (tostring(b.rev):gsub("[^%w]", "")))
 	if not isfile(path) then
 		local status, body = FIX.http({ url = FIX.webUrl(("/pic/%s-%s-%s.png"):format(b.id, b.rev, b.spawned and "s" or "a")) })
 		if status ~= 200 or body:sub(2, 4) ~= "PNG" then return nil end
@@ -13258,7 +13268,8 @@ do
 				task.spawn(function()
 					for _, from in ipairs({ I.FROM, FIX.webUrl("/intro/game/") }) do
 						local status, body = FIX.http({ url = from .. name })
-						if status == 200 and #body >= size then pcall(writefile, FIX.introPath(name), body) break end
+						if status == 200 and #body >= size then pcall(writefile, FIX.introPath(name), body) end
+						if FIX.introFile(name) then break end
 					end
 					if FIX.introFile(name) then
 						have = have + 1
