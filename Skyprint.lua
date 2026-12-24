@@ -5779,6 +5779,12 @@ function FIX.buildTitle(s)
 	local there = FIX.web.known and FIX.web.known[s.id]
 	return there and there.title or who, there and who or nil
 end
+-- The same for a sentence ("Building ..."): there it says whose build it is when it has no other name.
+function FIX.titleIn(x)
+	if type(x) ~= "table" then return x.Name end
+	local title, who = FIX.buildTitle(x)
+	return (who or title == x.name) and title or x.name
+end
 -- Are all words of `words` in `text` (lower case)?
 function FIX.hasWords(text, words)
 	for w in words:lower():gmatch("%S+") do
@@ -8946,7 +8952,7 @@ local function run()
 	lastUnknown = unknown
 	if #items == 0 then out.Text = "No block in that build could be identified. Copy report (under Details) says more." return end
 	local capturedUnknown = type(src) == "table" and src.unknown or 0
-	local title = type(src) == "table" and src.name or src.Name
+	local title = FIX.titleIn(src)
 
 	local plan = supportPlan(items, anchor, mineRef)
 	activeZone = anchor.zone
@@ -10268,7 +10274,7 @@ FIX.on.paint = guarded(function(how, force)
 		return
 	end
 	local groups = FIX.paintGroups(jobs)
-	local total, title = #jobs, snap.name
+	local total, title = #jobs, FIX.titleIn(snap)
 	local res = { force = force or nil, painted = 0, right = 0, hidden = 0, failed = 0, skipped = 0, gone = 0, why = {}, hiddenBy = {}, failedBy = {}, notes = {},
 		unreachable = {}, failedPart = {}, skippedPart = {}, given = {}, keyOk = {}, recoveries = 0, rounds = 1,
 		paintedPart = {}, roundLog = {}, reverted = 0 }
@@ -12738,7 +12744,7 @@ FIX.on.settings = guarded(function(given, auto)
 		FIX.ui.restudy()
 		return
 	end
-	local total, title = #jobs, snap.name
+	local total, title = #jobs, FIX.titleIn(snap)
 	local res = { typed = 0, pasted = 0, failed = 0, gone = 0, groups = 0, why = {}, failedBy = {}, rounds = 0 }
 	cancel, skip = false, false
 	stats = { placed = 0, scaffold = 0 }
@@ -14912,6 +14918,13 @@ pcall(FIX.popupGuard)
 pcall(FIX.stuckWatch)
 pcall(FIX.webRun)
 pcall(FIX.intro)
+-- (the website knows good names for saved builds: they show in the library)
+task.delay(2, function()
+	if FIX.dead or not next(FIX.lib) then return end
+	pcall(FIX.webList)
+	keepIdentity()
+	pcall(FIX.ui.libLook)
+end)
 if not FIX.canSave() then
 	out.Text = out.Text .. "\nYour executor cannot save files, so builds are only kept until you leave. Use Copy code to keep one."
 end
