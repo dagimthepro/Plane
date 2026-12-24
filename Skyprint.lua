@@ -1,4 +1,4 @@
--- Skyprint 3.3, the auto-cloner for Plane Crazy.
+-- Skyprint 4.0, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,17 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.0 (made for game version 7632)
+--   * The game's update hid many settings of other players' planes, and version 3.3 took what was left for real: lights, pistons and trails got wrong values.
+--     Every reader is rewritten and was checked with two accounts, one flying random settings, the other reading them. What does not show is left at the
+--     game's standard and named, never guessed. New: texts with font, outline and size, lights, small parts, smoke, wheels, conveyors, piston reach and speed.
+--   * Copy settings: one paste per block carries all its numbers, switches, texts, keys and Logic Board circuits. Every block is checked after its paste.
+--   * A build saved from your own plot is complete: every setting, key and circuit comes back when you build it, for you or for someone with the code.
+--   * Saving a build also keeps the texts, signs and displays of a parked build. Saving it again brings its colors and settings up to date.
+--   * Two pictures of every build in the library: parked, and spawned.
+--   * Two accounts on one computer no longer write over each other's unfinished build.
+--   * A Website tab for builds on skyprint-builds.vercel.app, and an intro when the script opens (a click ends it).
 --
 -- New in 3.3 (settings, after the game's update 104)
 --   * Copy settings: a switch pressed too soon after its block's menu had opened never reached the game's server. The block showed it, but the
@@ -64,7 +75,7 @@ local env = getgenv and getgenv() or _G
 
 -- Names read from the live game, place 166986752.
 local GAME = {
-	PLACE_VERSION = 7630, -- the version the last full test ran on; the window says so when the game is newer
+	PLACE_VERSION = 7632, -- the version the last full test ran on; the window says so when the game is newer
 	BUILDS = "^P[Il]ayerAircraft$", -- workspace folder, one Model per player name
 	ZONES = "BuildingZones", -- workspace model, one Part per plot, with an ObjectValue "Owner" (Player)
 	TEMPLATES = "BlockModeIs", -- ReplicatedStorage folder, one Model per block type
@@ -158,6 +169,7 @@ local BIND = "PC_AutoCloner_Cam"
 do
 	local old = env.__PC_AUTO_API and env.__PC_AUTO_API.fix
 	if type(old) == "table" then
+		if type(old.bookFlush) == "function" then pcall(old.bookFlush) end -- (what it has not put away yet)
 		old.dead = true
 		for _, k in ipairs({ "bookPut", "bookSave", "readPlane", "bookApply" }) do
 			if type(old[k]) == "function" then old[k] = function() return nil end end
@@ -715,6 +727,10 @@ function FIX.cylAxis(name)
 	return axis or nil
 end
 
+-- Blocks that their owner aims with the configure tool: a Camera turns to whatever is clicked next. The way it looks says nothing about how it was
+-- built, so one that stands in its spot is that block, whichever way it looks.
+FIX.AIMED = { Camera = true }
+
 local function anyRotation(name)
 	if CFG.ANY_ROTATION[name] then return true end
 	for _, word in ipairs(CFG.KEEP_ROTATION) do
@@ -1068,8 +1084,16 @@ local function mapBuild(src, from)
 				local okCols, got = pcall(FIX.blockColors, m, name)
 				cols = okCols and got or nil
 			end
+			local set
+			if FIX.wantSets then -- (your own plot, when it is saved)
+				local okSet, got, all = pcall(FIX.ownSet, m, name)
+				set = okSet and got or nil
+				if not (okSet and all) then FIX.wantSets = "gaps" end
+			elseif FIX.wantLook then -- (somebody else's: what shows of it while it is parked)
+				set = FIX.parkedSet(m, name)
+			end
 			items[#items + 1] = {
-				name = name, others = others, size = size, tries = 0, off = off, cols = cols,
+				name = name, others = others, size = size, tries = 0, off = off, cols = cols, set = set,
 				dims = halfExtent(off, size) * 2, -- size along the block's own axes
 				anyRot = anyRotation(name),
 				rel = from:ToObjectSpace(pivot), box = from:ToObjectSpace(boxCF),
@@ -1263,7 +1287,7 @@ local function existsLinear(list, it, tol)
 	for _, p in ipairs(list) do
 		if sameRot(p.cf, it.target) then
 			if (p.cf.Position - it.target.Position).Magnitude < tol then return true end
-		elseif it.anyRot and rotOk(it, p.cf) and (p.center - it.center).Magnitude < tol then
+		elseif (FIX.AIMED[it.name] or it.anyRot and rotOk(it, p.cf)) and (p.center - it.center).Magnitude < tol then
 			return true
 		end
 	end
@@ -1341,10 +1365,11 @@ local function exists(snap, it)
 	end) then
 		return true
 	end
-	if it.anyRot then
+	local aimed = FIX.AIMED[it.name]
+	if it.anyRot or aimed then
 		local centre = it.center
 		return fileFind(f.center, centre, reach, function(p)
-			return not sameRot(p.cf, target) and rotOk(it, p.cf) and (p.center - centre).Magnitude < tol
+			return not sameRot(p.cf, target) and (aimed or rotOk(it, p.cf)) and (p.center - centre).Magnitude < tol
 		end)
 	end
 	return false
@@ -2043,7 +2068,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "3.3"
+FIX.VERSION = "4.0"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -2172,37 +2197,67 @@ function FIX.previewPick(records, cap)
 end
 
 -- The parts of the picture: each picked block's main part, copied from the game's own block (or a plain 2.5 cube for a block the
--- game no longer has), placed where the build has it and given its saved colour. Yields now and then (many blocks).
-function FIX.previewModel(snap, cap)
+-- game no longer has), placed where the build has it and given its saved colour. `spawned`: where they are once it is spawned (nil when the
+-- build has no spawned shape). Yields now and then (many blocks).
+function FIX.previewModel(snap, cap, spawned)
+	local pose = spawned and FIX.poseRead(snap) or nil
+	if spawned and not pose then return nil end
 	local c = loadCatalog()
 	local model = Instance.new("Model")
 	model.Name = "Preview"
-	local offsets = {}
+	local offsets, home, moves = {}, pose and pose.seat, {}
+	for i, m in ipairs(pose and pose.moves or {}) do moves[i] = home * m * home:Inverse() end
 	for n, i in ipairs(FIX.previewPick(snap.records, cap or FIX.PREVIEW.ROW)) do
 		local r = snap.records[i]
 		local t = c.byName[r.name]
-		local p
+		local p, off, which = nil, CFrame.new(), 1
 		if t and t.part then
-			local off = offsets[r.name]
-			if not off then
-				local okO, o = pcall(function() return t.model:GetPivot():ToObjectSpace(t.part.CFrame) end)
-				off = okO and o or CFrame.new()
-				offsets[r.name] = off
+			local o = offsets[r.name]
+			if not o then
+				o = { off = CFrame.new(), which = 1 }
+				for k, q in ipairs(FIX.partsOf(r.name) or {}) do
+					if q.main then o.off, o.which = q.off, k end
+				end
+				offsets[r.name] = o
 			end
-			p = t.part:Clone()
-			for _, ch in ipairs(p:GetChildren()) do ch:Destroy() end
-			p.CFrame = r.rel * off
-		else
-			p = Instance.new("Part")
-			p.Size = Vector3.new(2.5, 2.5, 2.5)
-			p.CFrame = r.rel
+			off, which = o.off, o.which
 		end
-		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
-		if r.cols and r.cols[1] then p.Color = Color3.fromRGB(FIX.colRGB(r.cols[1])) end
-		p.Parent = model
+		local at = pose and pose.first[i] + which
+		local g = at and pose.group[at] or 0
+		if g ~= 1 then
+			local size = at and pose.size[at]
+			local plain = not (t and t.part)
+			if pose and r.name == "CompressionBlock" and pose.group[pose.first[i] + 1] == 1 then plain, size = true, size or Vector3.new(2.5, 2.5, 2.5) end -- (squeezed: a box)
+			if plain then
+				p = Instance.new("Part")
+				p.Size = Vector3.new(2.5, 2.5, 2.5)
+				if t and t.part then p.Color = t.part.Color end
+			else
+				p = t.part:Clone()
+				for _, ch in ipairs(p:GetChildren()) do ch:Destroy() end
+			end
+			if size then p.Size = size end
+			p.CFrame = g > 1 and moves[g - 1] * r.rel * off or r.rel * off
+			p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+			local color = r.cols and (r.cols[which] or r.cols[1])
+			if color then p.Color = Color3.fromRGB(FIX.colRGB(color)) end
+			p.Parent = model
+		end
 		if n % FIX.PREVIEW.YIELD == 0 then task.wait() end
 	end
 	return model
+end
+
+-- Do two saves of the same blocks have the same colours?
+function FIX.colorSame(a, b)
+	for i, r in ipairs(a.records) do
+		local x, y = r.cols, b.records[i] and b.records[i].cols
+		if (x == nil) ~= (y == nil) or (x and #x ~= #y) then return false end
+		for k, c in ipairs(x or {}) do
+			if c ~= y[k] then return false end
+		end
+	end
+	return true
 end
 
 -- How many blocks of a saved build have colours saved.
@@ -2547,8 +2602,11 @@ function FIX.encode(snap)
 	end
 	local geoBytes = geo.bytes()
 	local cols, sets = FIX.encodeColors(snap.records), FIX.encodeSettings(snap.records)
-	if sets ~= "" and cols == "" then cols = string.char(0, 0) end -- (an empty colour section, so that the settings come after it)
-	local body = meta.bytes() .. geoBytes .. cols .. sets
+	-- (the mark 0xA7 and 1, then 1: these settings are complete, and what is not among them is as on a fresh block, see FIX.FRESH)
+	if snap.full then sets = sets .. string.char(0xA7, 1, 1) end
+	local pose = snap.pose or ""
+	if sets .. pose ~= "" and cols == "" then cols = string.char(0, 0) end -- (an empty colour section, so that the rest comes after it)
+	local body = meta.bytes() .. geoBytes .. cols .. sets .. pose
 	local sum = FIX.adler(body)
 	local tail = string.char(math.floor(sum / 16777216) % 256, math.floor(sum / 65536) % 256, math.floor(sum / 256) % 256, sum % 256)
 	return "PCB1:" .. FIX.b64.encode(body .. tail), FIX.hash(geoBytes)
@@ -2590,24 +2648,35 @@ function FIX.decode(text)
 				loose = flags % 64 >= 32 or nil, painted = flags % 128 >= 64 or nil, guess = flags >= 128 or nil,
 			}
 		end
-		local geoEnd = r.pos()
+		local geoEnd, pose, full = r.pos(), nil, nil
 		if geoEnd <= #body then
 			-- (a code from 2.14 on carries the colours here; damaged colours cost the colours, never the build)
 			local okCols, got = pcall(FIX.decodeColors, r, count)
 			if okCols then
 				for at, cols in pairs(got) do records[at].cols = cols end
-				if r.pos() <= #body then
+				if body:byte(r.pos()) == 0xA5 then
 					-- (a code from 2.23 on can carry block settings after the colours)
 					local okSets, sets = pcall(FIX.decodeSettings, r, count)
 					if okSets then
 						for at, set in pairs(sets) do records[at].set = set end
 					end
 				end
+				if body:byte(r.pos()) == 0xA7 then
+					r.byte()
+					full = r.byte() == 1 and r.varint() % 2 == 1 or nil
+				end
+				if not full then
+					for _, rec in ipairs(records) do
+						if rec.name == "Trail" and rec.set then FIX.setMendTrail(rec.set) end
+					end
+				end
+				-- (and from 4.0 on the shape it has when it is spawned: kept as it is until a picture needs it, see FIX.poseRead)
+				if body:byte(r.pos()) == 0xA6 then pose = body:sub(r.pos()) end
 			end
 		end
 		return {
 			saved = true, name = name ~= "" and name or "Imported build", source = source, mode = mode, stamp = stamp,
-			version = version, unknown = unknown, records = records, count = #records, id = FIX.hash(body:sub(geoStart, geoEnd - 1)),
+			version = version, unknown = unknown, records = records, count = #records, id = FIX.hash(body:sub(geoStart, geoEnd - 1)), pose = pose, full = full,
 		}
 	end)
 	if not ok then return nil, "That code could not be read: " .. tostring(snap) end
@@ -2629,8 +2698,11 @@ function FIX.capture(src)
 	local only = FIX.only -- (a test window is for building, never for saving)
 	FIX.only = nil
 	FIX.wantColors = true -- (a save also reads the colour of every part)
+	local own = FIX.isMine(src)
+	FIX.wantSets, FIX.wantLook = own or nil, mode == 0 and not own or nil -- (and of your own plot every setting, of another one those that show)
 	local ok, items, unknown = pcall(mapBuild, src, from)
-	FIX.wantColors = nil
+	local full = FIX.wantSets == true or nil
+	FIX.wantColors, FIX.wantSets, FIX.wantLook = nil, nil, nil
 	FIX.only = only
 	if not ok then return nil, tostring(items) end
 	if #items == 0 then return nil, "No block in that build could be identified." end
@@ -2640,7 +2712,7 @@ function FIX.capture(src)
 		local p = it.rel.Position
 		records[#records + 1] = {
 			name = it.name, rel = CFrame.new(p) * snapped, loose = score < 2.99 or nil, painted = it.painted or nil,
-			guess = it.others ~= nil or nil, cols = it.cols,
+			guess = it.others ~= nil or nil, cols = it.cols, set = it.set, look = not own and it.set and FIX.setCopy(it.set) or nil,
 			k1 = math.floor(p.Y * 100 + 0.5), k2 = math.floor(p.X * 100 + 0.5), k3 = math.floor(p.Z * 100 + 0.5),
 		}
 	end
@@ -2651,11 +2723,10 @@ function FIX.capture(src)
 		return a.name < b.name
 	end)
 	local source = src.Name:gsub(" Aircraft$", "")
-	local own = FIX.isMine(src)
 	return {
 		saved = true, name = own and ("My plot, " .. os.date("%b %d %I:%M %p")) or (source .. "'s build"), source = source,
 		mode = mode, stamp = os.time(), version = game.PlaceVersion,
-		unknown = #unknown, records = records, count = #records,
+		unknown = #unknown, records = records, count = #records, full = full,
 	}
 end
 
@@ -2717,7 +2788,7 @@ function FIX.restore(snap, from)
 				end
 				items[#items + 1] = {
 					name = rec.name, others = rec.guess and "?" or nil, size = c.size, tries = 0, off = c.off, dims = c.dims,
-					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set,
+					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set, full = snap.full,
 				}
 			end
 		end
@@ -2746,47 +2817,66 @@ function FIX.ensureFolders()
 	if not isfolder(FIX.ROOT .. "/library") then makefolder(FIX.ROOT .. "/library") end
 end
 
--- Puts a saved build in the library (memory and file). Returns the library's entry for it (an older one when the same
--- blocks were saved before), whether it is new, and an error text when the file could not be written.
-function FIX.libSave(snap)
-	pcall(FIX.bookApply, snap, nil, true) -- (settings read off the owner's plane go with it, and the types it shows)
-	local code, id = FIX.encode(snap)
-	local have = FIX.lib[id]
-	if have then
-		-- The same blocks were saved before. When that copy has no colours and this one does, the colours are added to it (its
-		-- name and date stay). A fourth value says that this happened. Settings this one has and that copy lacks are added the same
-		-- way (a fifth value says so).
-		local cols = #have.records == #snap.records and FIX.colorCount(snap) > 0 and FIX.colorCount(have) == 0
-		local sets = false
-		if #have.records == #snap.records then
-			for i, r in ipairs(snap.records) do
-				if r.set and not FIX.setSame(r.set, have.records[i].set) then sets = true end
-			end
-		end
-		if cols or sets then
-			for i, r in ipairs(snap.records) do
-				if cols then have.records[i].cols = r.cols end
-				if sets and r.set then have.records[i].set = FIX.setCopy(r.set) end
-			end
-			local merged = FIX.encode(have)
-			FIX.libCode[id] = merged
-			if not FIX.canSave() then return have, false, "this executor cannot write files", cols, sets end
-			local okFile, errFile = pcall(function()
-				FIX.ensureFolders()
-				writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", merged)
-			end)
-			return have, false, (not okFile) and tostring(errFile) or nil, cols, sets
-		end
-		return have, false
-	end
-	snap.id = id
-	FIX.lib[id], FIX.libCode[id] = snap, code
-	if not FIX.canSave() then return snap, true, "this executor cannot write files" end
+-- Writes a saved build to its file (`code`: when it was worked out already). Returns true, or false and why it could not: then it is only kept
+-- until you leave.
+FIX.libOnlyHere = {} -- [id] = true: those
+function FIX.libWrite(id, code)
+	code = code or FIX.encode(FIX.lib[id])
+	FIX.libCode[id] = code
+	if not FIX.canSave() then return false, "this executor cannot write files" end
 	local ok, err = pcall(function()
 		FIX.ensureFolders()
 		writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", code)
 	end)
-	return snap, true, (not ok) and tostring(err) or nil
+	FIX.libOnlyHere[id] = not ok or nil
+	return ok, not ok and tostring(err) or nil
+end
+
+-- Puts a saved build in the library (memory and file). Returns the library's entry for it (an older one when the same
+-- blocks were saved before), whether it is new, and an error text when the file could not be written.
+function FIX.libSave(snap)
+	pcall(FIX.bookApply, snap, nil, true) -- (settings read off the owner's plane go with it, and the types it shows)
+	pcall(FIX.poseApply, snap) -- (and the shape it had when it was spawned)
+	local code, id = FIX.encode(snap)
+	pcall(FIX.libFresh, id) -- (another account on this computer may have changed the file since)
+	local have = FIX.lib[id]
+	if have then
+		-- The same blocks were saved before. Colours that this copy has and that one has not, or that were painted over since, are taken over (its
+		-- name and date stay). A fourth value says that this happened. Settings this one has and that copy lacks are added the same way (a fifth
+		-- value says so), and the spawned shape when that copy has none.
+		local cols = #have.records == #snap.records and FIX.colorCount(snap) > 0 and not FIX.colorSame(have, snap)
+		-- (your own plot over an older save of it: what was set back to the standard since is standard again)
+		local again = snap.full and have.source == snap.source
+		local sets = false
+		if #have.records == #snap.records then
+			for i, r in ipairs(snap.records) do
+				if (r.set or again) and not FIX.setSame(r.set, have.records[i].set) then sets = true end
+			end
+		end
+		local pose = snap.pose ~= nil and have.pose == nil
+		local full = again and not have.full
+		if cols or sets or pose or full then
+			for i, r in ipairs(snap.records) do
+				if cols then have.records[i].cols = r.cols end
+				if sets and again then
+					have.records[i].set = r.set
+				elseif sets and r.set then
+					local all = FIX.setCopy(have.records[i].set) -- (what only an earlier flight showed stays)
+					for k, v in pairs(r.set) do all[k] = v end
+					have.records[i].set = all
+				end
+			end
+			if full then have.full = true end
+			if pose then have.pose = snap.pose end
+			local _, err = FIX.libWrite(id)
+			return have, false, err, cols, sets
+		end
+		return have, false
+	end
+	snap.id = id
+	FIX.lib[id] = snap
+	local _, err = FIX.libWrite(id, code)
+	return snap, true, err
 end
 
 -- Reads every file of the library again. Returns how many files could not be read.
@@ -2825,39 +2915,41 @@ function FIX.libRename(id, name)
 	local snap = FIX.lib[id]
 	name = tostring(name or ""):gsub("%c", " "):gsub("^%s+", ""):sub(1, 80):gsub("%s+$", "")
 	if not snap or name == "" or name == snap.name then return false end
+	pcall(FIX.libFresh, id)
 	snap.name = name
-	FIX.libCode[id] = FIX.encode(snap)
-	if FIX.canSave() then
-		pcall(function()
-			FIX.ensureFolders()
-			writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", FIX.libCode[id])
-		end)
-	end
+	pcall(FIX.webRename, id, name)
+	FIX.libWrite(id)
 	return true
 end
 
 function FIX.libRemove(id)
-	FIX.lib[id], FIX.libCode[id] = nil, nil
+	FIX.lib[id], FIX.libCode[id], FIX.libOnlyHere[id] = nil, nil, nil
+	pcall(FIX.webDrop, id)
 	if FIX.canSave() and type(delfile) == "function" then pcall(delfile, FIX.ROOT .. "/library/" .. id .. ".pcb") end
 end
 
----- the unfinished-build note (job.json): which saved build is being built and how far it got
+---- the unfinished-build note: which saved build is being built and how far it got. One file for each account (two accounts on one computer
+---- share the folder); the job.json of older versions is still read as long as an account has no note of its own.
+function FIX.jobFile() return ("%s/job_%s.json"):format(FIX.ROOT, tostring(lp.Name)) end
 function FIX.jobRead()
 	if not FIX.canSave() then return nil end
-	local path = FIX.ROOT .. "/job.json"
-	local okFile, there = pcall(isfile, path)
-	if not (okFile and there) then return nil end
-	local okRead, text = pcall(readfile, path)
-	if not okRead then return nil end
-	local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
-	if okJson and type(data) == "table" and type(data.id) == "string" then return data end
+	for _, path in ipairs({ FIX.jobFile(), FIX.ROOT .. "/job.json" }) do
+		local okFile, there = pcall(isfile, path)
+		if okFile and there then
+			local okRead, text = pcall(readfile, path)
+			if not okRead then return nil end
+			local okJson, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
+			return okJson and type(data) == "table" and type(data.id) == "string" and data or nil
+		end
+	end
+	return nil
 end
 
 function FIX.jobWrite(data)
 	if not FIX.canSave() then return end
 	pcall(function()
 		FIX.ensureFolders()
-		writefile(FIX.ROOT .. "/job.json", game:GetService("HttpService"):JSONEncode(data))
+		writefile(FIX.jobFile(), game:GetService("HttpService"):JSONEncode(data))
 	end)
 end
 
@@ -2881,6 +2973,7 @@ function FIX.settingsLoad()
 	if okJson and type(data) == "table" and type(data.tidy) == "boolean" then FIX.settings.tidy = data.tidy end
 	if okJson and type(data) == "table" and type(data.see) == "boolean" then FIX.settings.see = data.see end
 	if okJson and type(data) == "table" and type(data.autoSets) == "boolean" then FIX.settings.autoSets = data.autoSets end
+	if okJson and type(data) == "table" and type(data.intro) == "boolean" then FIX.settings.intro = data.intro end
 	if okJson and type(data) == "table" and type(data.scale) == "number" then FIX.settings.scale = math.clamp(data.scale, 0.6, 1.5) end
 end
 function FIX.settingsSave()
@@ -3059,7 +3152,12 @@ end
 -- No click of this script may ever cost you Robux. Two things can come up in the middle of the screen, right where most clicks go: Roblox's buy
 -- window (MEASURED: a Subspace Mine opens it just by being picked when you own none), and offers of the game that have a Buy button. While the buy
 -- window is open nothing is clicked at all, and closing it is up to you. The offers are closed during a run the way their own No button does it.
-FIX.OFFERS = { "FailurePopup", "WarningPopup", "DeleteFasterWarning", "RunFasterWarning", "BuyMoreWarning", "FreecamWarning", "Popup" } -- (in PlayerGui.BuildGUI2)
+-- The windows in BuildGui come up after a flight with a weapon ("Weapons only work in PVP servers", MEASURED on 7632) or a fuel tank, and stay over the
+-- middle of the screen until somebody presses "Stay in server" or "Ok", which only hides them.
+FIX.OFFERS = {
+	BuildGUI2 = { "FailurePopup", "WarningPopup", "DeleteFasterWarning", "RunFasterWarning", "BuyMoreWarning", "FreecamWarning", "Popup" },
+	BuildGui = { "PVPWarning", "InfFuelWarning", "FuelWarning" },
+}
 FIX.SHOP = "a buy window was open, so nothing was clicked"
 FIX.OVERLAID = "a button of the game lies over that spot"
 FIX.shopFor = {} -- tile ID -> 2 or more when it was that tile that opened the buy window (it then counts as locked for the rest of the run)
@@ -3076,20 +3174,22 @@ function FIX.shopOpen()
 	return ok and open
 end
 
--- Closes the game's offers while a build, a colour run or a settings run is going (out of a run they are left alone). True when it closed one.
+-- Closes the game's offers and notices while a build, a colour run or a settings run is going (out of a run they are left alone). True when it closed one.
 function FIX.upsellShut()
 	if not running then return false end
 	local ok, shut = pcall(function()
-		local screen = lp.PlayerGui:FindFirstChild("BuildGUI2")
 		local any = false
-		for _, name in ipairs(FIX.OFFERS) do
-			local frame = screen and screen:FindFirstChild(name)
-			if frame and frame.Visible then
-				frame.Visible = false
-				any = true
-				FIX.trace("  closed the game's offer " .. name)
-				-- (these two say something you should know: the report has it)
-				if name == "FailurePopup" then FIX.saveSpace = "full" elseif name == "WarningPopup" then FIX.saveSpace = FIX.saveSpace or "low" end
+		for where, names in pairs(FIX.OFFERS) do
+			local screen = lp.PlayerGui:FindFirstChild(where)
+			for _, name in ipairs(names) do
+				local frame = screen and screen:FindFirstChild(name)
+				if frame and frame.Visible then
+					frame.Visible = false
+					any = true
+					FIX.trace("  closed the game's window " .. name)
+					-- (these two say something you should know: the report has it)
+					if name == "FailurePopup" then FIX.saveSpace = "full" elseif name == "WarningPopup" then FIX.saveSpace = FIX.saveSpace or "low" end
+				end
 			end
 		end
 		return any
@@ -3388,6 +3488,15 @@ function FIX.def(name)
 	end)
 	FIX.defs[name] = found
 	return found or nil
+end
+
+-- What the block table says about a block's settings: { Sliders, Toggles, Texts, Keybinds, ... }, each a list of { ID, Name, Value, Range }. nil when
+-- it is not in there.
+function FIX.configsOf(name)
+	loadDefs()
+	local r = routes[name]
+	local d = r and blockDefs[r.id]
+	return d and type(d.Configs) == "table" and d.Configs or nil
 end
 
 -- A cylinder block with its pivot off-centre along its axis (a plate sits at one end of its cell) is not the same
@@ -5635,7 +5744,7 @@ function FIX.route(kind, s, job, read)
 		blocks.fact, colors.fact, sets.fact = "Every block, floor by floor", "Every painted part", "Motors, texts and more"
 		return route
 	elseif kind == "own" then
-		blocks.fact, colors.fact, sets.fact = "This is your own plot", "Nothing to copy", "Nothing to copy"
+		blocks.fact, colors.fact, sets.fact = "This is your own plot", "Saved with it", "Saved with it"
 		return route
 	end
 	blocks.button, colors.button, sets.button = "Build", "Paint fast", "Copy settings"
@@ -5669,14 +5778,14 @@ function FIX.route(kind, s, job, read)
 		if kind == "player" and read and read.total > 0 then
 			sets.fact = ("%d of %d read"):format(read.done, read.total)
 		else
-			sets.fact = kind == "player" and "Read when they fly" or "None saved"
+			sets.fact = kind == "player" and "Read when they fly" or s.snap and s.snap.full and "All standard" or "None saved"
 		end
 	elseif s.have == 0 then
 		sets.fact = plural(s.sets, "block") .. " to set"
 	elseif s.setTodo > 0 then
 		sets.fact = plural(s.setTodo, "block") .. " to set"
 	elseif s.setRight > 0 then
-		sets.state, sets.fact = "done", ("All %d set"):format(s.setRight)
+		sets.state, sets.fact = "done", (s.texts or 0) > 0 and ("%s on the way"):format(plural(s.texts, "text")) or ("All %d set"):format(s.setRight)
 	else
 		sets.fact = plural(s.sets, "block") .. " to set"
 	end
@@ -5699,6 +5808,7 @@ function FIX.study(x)
 		if not snap then return nil, why end
 	end
 	pcall(FIX.bookApply, snap)
+	if type(x) ~= "table" then pcall(FIX.poseApply, snap) end
 	local s = { snap = snap, blocks = snap.count, sets = FIX.setCount(snap), colored = 0, colors = 0, total = snap.count, have = 0, high = 0, locked = 0,
 		paint = 0, setTodo = 0, setRight = 0 }
 	local seen = {}
@@ -5735,7 +5845,7 @@ function FIX.study(x)
 		local okP, jobs = pcall(FIX.paintJobs, items, mine)
 		if okP then s.paint = #jobs end
 		local okS, todo, tally = pcall(FIX.setJobs, items, mine)
-		if okS then s.setTodo, s.setRight = #todo, tally.right end
+		if okS then s.setTodo, s.setRight, s.texts = #todo, tally.right, FIX.textWaiting() end
 	end
 	return s
 end
@@ -5937,7 +6047,7 @@ function FIX.buildUI()
 	---- header: name, speed, options
 	local header = box(win, 0, 0, W, HEAD, nil, { Name = "Header", Active = true })
 	plane(header, 13, 11, 24, 45, C.trace)
-	label(header, "Skyprint", 46, 12, 80, 16.5, "bold")
+	ui.nameTag = label(header, "Skyprint", 46, 12, 80, 16.5, "bold") -- (the last word of the intro lands on it)
 	label(header, FIX.VERSION, 117, 15, 60, 12.5, "regular", C.haze)
 	label(header, "Speed", 330, 14, 44, 13, "regular", C.haze)
 	local speedB = {}
@@ -5970,19 +6080,20 @@ function FIX.buildUI()
 	---- left side: Players and Library
 	local left = box(body, 0, 0, LEFT, PH, nil, { Name = "List" })
 	local tabB, tabLine = {}, {}
-	for i, name in ipairs({ "players", "library" }) do
-		local x = i == 1 and 14 or 118
-		tabB[name] = button(left, "", x, 6, 92, 28, 15, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
+	for i, name in ipairs({ "players", "library", "website" }) do
+		local x = ({ 14, 98, 182 })[i]
+		tabB[name] = button(left, "", x, 6, 84, 28, 15, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
 		styleOf[tabB[name]] = STYLE.quiet
-		tabLine[name] = box(left, x, 35, 76, 2, C.paper, { Visible = false })
+		tabLine[name] = box(left, x, 35, 70, 2, C.paper, { Visible = false })
 	end
 	box(left, 0, 36, LEFT, 1, C.ink2)
-	local counted = { players = 0, library = 0 }
+	local counted = { players = 0, library = 0, website = "" }
+	local TABS = { players = "Players", library = "Library", website = "Website" }
 	local tab = "players"
 	local function tabLook()
 		for name, b in pairs(tabB) do
 			local on = name == tab
-			b.Text = ("%s <font size=\"%d\" color=\"%s\">%d</font>"):format(name == "players" and "Players" or "Library", px(13), HAZE, counted[name])
+			b.Text = ("%s <font size=\"%d\" color=\"%s\">%s</font>"):format(TABS[name], px(13), HAZE, tostring(counted[name]))
 			face(b, on and "bold" or "semi")
 			b.TextColor3 = on and C.paper or C.haze
 			tabLine[name].Visible = on
@@ -5990,9 +6101,11 @@ function FIX.buildUI()
 	end
 	local pageP = box(left, 0, 44, LEFT, PH - 50, nil, { Name = "Players" })
 	local pageL = box(left, 0, 44, LEFT, PH - 50, nil, { Name = "Library", Visible = false })
+	local pageO = box(left, 0, 44, LEFT, PH - 50, nil, { Name = "Website", Visible = false })
 	local listP = scroller(pageP, 0, 0, LEFT, PH - 54)
 	local listL = scroller(pageL, 0, 0, LEFT, 392)
-	for _, l in ipairs({ listP, listL }) do new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, l) end
+	local listO = scroller(pageO, 0, 0, LEFT, 392)
+	for _, l in ipairs({ listP, listL, listO }) do new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, l) end
 	box(pageL, 0, 394, LEFT, 1, C.ink2)
 	local importFrame = box(pageL, 12, 405, 246, 34, C.ink)
 	corner(importFrame, 4)
@@ -6008,6 +6121,18 @@ function FIX.buildUI()
 		if enter then keepIdentity() if FIX.on.import then FIX.on.import() end end
 	end)
 	ui.importBox = importBox
+	-- the website: search it, and (when it is yours) whether your library goes there
+	box(pageO, 0, 394, LEFT, 1, C.ink2)
+	local findFrame = box(pageO, 12, 405, 246, 34, C.ink)
+	corner(findFrame, 4)
+	stroke(findFrame, C.rule, 1)
+	local findBox = new("TextBox", { Text = "", PlaceholderText = "Search the website", PlaceholderColor3 = rgb(0x7FA6BE), ClearTextOnFocus = false,
+		TextSize = px(13.5), TextColor3 = C.paper, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
+		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(222, 34) }, nil)
+	face(findBox, "regular")
+	findBox.Parent = findFrame
+	local mineL = label(pageO, "", 12, 375, 178, 12.5, "regular", C.haze, { Visible = false })
+	local mineB = button(pageO, "", 194, 370, 64, 24, 13, "small", { Visible = false })
 
 	---- right side: the sheet
 	local pane = box(body, LEFT, 0, PW, PH, C.sheet, { Name = "Sheet" })
@@ -6020,12 +6145,24 @@ function FIX.buildUI()
 	stroke(board, C.line, 1.5)
 	for x = 22, BW - 1, 22 do box(board, x, 0, 1, PICH, C.faint) end
 	for y = 22, PICH - 1, 22 do box(board, 0, y, BW, 1, C.faint) end
-	local pic = new("ViewportFrame", { Name = "Picture", Size = UDim2.fromOffset(BW, PICH), BackgroundTransparency = 1, BorderSizePixel = 0,
-		Ambient = Color3.fromRGB(158, 164, 174), LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, board)
+	local function picture(name)
+		return new("ViewportFrame", { Name = name, Size = UDim2.fromOffset(BW, PICH), BackgroundTransparency = 1, BorderSizePixel = 0,
+			Ambient = Color3.fromRGB(158, 164, 174), LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, board)
+	end
+	-- (a build that was seen spawned has two pictures side by side: parked and spawned)
+	local pic, pic2 = picture("Picture"), picture("Spawned")
+	pic2.Position, pic2.Size, pic2.Visible = UDim2.fromOffset(BW / 2, 0), UDim2.fromOffset(BW / 2, PICH), false
+	local split = box(board, BW / 2 - 0.75, 0, 1.5, PICH, C.line, { Visible = false })
+	local function tag(str, x, w) -- (on a small sheet of its own: the picture runs under it)
+		local o = label(board, str, x, 7, w, 13, "semi", C.paper, { Visible = false, BackgroundTransparency = 0.25, BackgroundColor3 = C.ink2, Size = UDim2.fromOffset(w, 21), TextXAlignment = Enum.TextXAlignment.Center })
+		corner(o, 3)
+		return o
+	end
+	local tagP, tagS = tag("Parked", 7, 58), tag("Spawned", BW / 2 + 7, 68)
 	local hint = label(board, "", 60, 90, BW - 120, 14, "regular", C.haze, { Name = "Hint", TextXAlignment = Enum.TextXAlignment.Center })
 	local turner = new("TextButton", { Name = "Turn", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(BW, PICH) }, board)
 	box(board, 0, PICH, BW, 1.5, C.line)
-	local nameL = label(board, "", 14, PICH + 5, 236, 19, "bold")
+	local nameL = label(board, "", 14, PICH + 5, 236, 19, "bold", nil, { Name = "BuildName" })
 	local subL = label(board, "", 14, PICH + 29, 236, 12.5, "regular", C.haze)
 	local nameBox = new("TextBox", { Name = "Rename", Text = "", ClearTextOnFocus = false, TextSize = px(19), TextColor3 = C.paper, BackgroundColor3 = C.ink, BorderSizePixel = 0,
 		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true, Position = UDim2.fromOffset(10, PICH + 4), Size = UDim2.fromOffset(238, 26), Visible = false, ZIndex = 5 }, board)
@@ -6072,6 +6209,7 @@ function FIX.buildUI()
 	end
 	local saveB, copyB, plotB = link(1, "Save to library", "save"), link(2, "Copy code", "copy"), link(3, "Show on plot", "ghost")
 	local listB, renameB, deleteB = link(4, "Block list"), link(5, "Rename"), link(6, "Delete", "delete")
+	local webB = link(7, "")
 	ui.deleteB, ui.plotB = deleteB, plotB
 	local sayL = label(main, "", 16, 465, BW - 66, 13, "regular", C.haze, { Name = "Message" })
 	local detailsB = button(main, "Details", PW - 16 - 50, 463, 50, 22, 13, "link", { TextXAlignment = Enum.TextXAlignment.Right })
@@ -6121,16 +6259,16 @@ function FIX.buildUI()
 	local rowY = 10
 	local function option(title, note)
 		local y = rowY
-		rowY = rowY + 55
-		label(options, title, 20, note and y + 7 or y + 17, 260, 14.5, "semi")
-		if note then label(options, note, 20, y + 27, 420, 12.5, "regular", C.haze) end
-		box(options, 20, y + 54, PW - 40, 1, rgb(0x2C6890))
+		rowY = rowY + 49
+		label(options, title, 20, note and y + 4 or y + 14, 260, 14.5, "semi")
+		if note then label(options, note, 20, y + 24, 420, 12.5, "regular", C.haze) end
+		box(options, 20, y + 48, PW - 40, 1, rgb(0x2C6890))
 		return y
 	end
 	-- a switch for one entry of settings.json that is on unless it was switched off
 	local function switch(title, note, key, onText, offText)
 		local y = option(title, note)
-		local b = new("TextButton", { Text = "", AutoButtonColor = false, BorderSizePixel = 0, Position = UDim2.fromOffset(490, y + 16), Size = UDim2.fromOffset(40, 22) }, options)
+		local b = new("TextButton", { Text = "", AutoButtonColor = false, BorderSizePixel = 0, Position = UDim2.fromOffset(490, y + 13), Size = UDim2.fromOffset(40, 22) }, options)
 		corner(b, 4)
 		local edge, knob = stroke(b, C.rule, 1), box(b, 3, 3, 16, 16, C.haze)
 		corner(knob, 2)
@@ -6157,14 +6295,15 @@ function FIX.buildUI()
 	ui.seeB, ui.seeLook = switch("Paint covered parts too", "Blocks in front turn click-through for a moment, only on your screen.", "see",
 		"Covered parts are painted too", "Covered parts are left alone")
 	ui.soundB = switch("Sound when it finishes", "Plays once when a build, paint or settings run ends.", "sound", "Finish sound on", "Finish sound off")
+	switch("Intro with sound at the start", "Six seconds. A click ends it at once.", "intro", "The intro plays when you start it", "No intro any more")
 	-- build height limit
 	do
 		local y = option("Build height limit", "Blocks above it are left out.")
-		local note = label(options, "Blocks above it are left out.", 20, y + 27, 300, 12.5, "regular", C.haze)
+		local note = label(options, "Blocks above it are left out.", 20, y + 24, 300, 12.5, "regular", C.haze)
 		note.BackgroundTransparency, note.BackgroundColor3 = 0, C.sheet
-		local auto = button(options, "From the game", 344, y + 14, 100, 27, 13, "pick")
+		local auto = button(options, "From the game", 344, y + 11, 100, 27, 13, "pick")
 		local field = new("TextBox", { Text = "", PlaceholderText = "studs", PlaceholderColor3 = rgb(0x7FB0CC), ClearTextOnFocus = false, TextSize = px(13),
-			TextColor3 = C.paper, BackgroundColor3 = C.sheet, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(452, y + 14), Size = UDim2.fromOffset(78, 27) }, options)
+			TextColor3 = C.paper, BackgroundColor3 = C.sheet, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(452, y + 11), Size = UDim2.fromOffset(78, 27) }, options)
 		face(field, "regular")
 		corner(field, 3)
 		stroke(field, C.rule, 1)
@@ -6173,8 +6312,8 @@ function FIX.buildUI()
 			local ok, cap = pcall(function() return FIX.heightCap(findZone(lp.Name)) end)
 			style(auto, set == nil and "pick" or "line")
 			field.Text = type(set) == "number" and ("%g"):format(set) or ""
-			note.Text = type(set) == "number" and ("Blocks above it are left out. Now %g studs, your number."):format(set)
-				or ok and cap and ("Blocks above it are left out. The game allows %d studs."):format(math.floor(cap.over + 0.5))
+			note.Text = type(set) == "number" and ("Your number: %g studs. Higher blocks are left out."):format(set)
+				or ok and cap and ("The game allows %d studs. Higher blocks are left out."):format(math.floor(cap.over + 0.5))
 				or "Blocks above it are left out."
 		end
 		looks[#looks + 1] = function() pcall(look) end
@@ -6205,7 +6344,7 @@ function FIX.buildUI()
 			for i, v in ipairs(SIZES) do style(sizeB[i], math.abs(v - (FIX.settings.scale or 1)) < 0.01 and "pick" or "line") end
 		end
 		for i, v in ipairs(SIZES) do
-			sizeB[i] = button(options, ("%d%%"):format(v * 100), 318 + (i - 1) * 54, y + 14, 50, 27, 13, "line")
+			sizeB[i] = button(options, ("%d%%"):format(v * 100), 318 + (i - 1) * 54, y + 11, 50, 27, 13, "line")
 			press(sizeB[i], function() ui.setScale(v) end)
 		end
 		look()
@@ -6237,17 +6376,17 @@ function FIX.buildUI()
 	-- tools, keys, version
 	do
 		local y = option("Tools")
-		press(button(options, "Check setup", 210, y + 12, 104, 30, 13.5, "line"), function()
+		press(button(options, "Check setup", 210, y + 9, 104, 30, 13.5, "line"), function()
 			if FIX.on.checkSetup then FIX.on.checkSetup() end
 			ui.page("details")
 		end)
-		press(button(options, "Remove scaffold", 322, y + 12, 124, 30, 13.5, "line"), function()
+		press(button(options, "Remove scaffold", 322, y + 9, 124, 30, 13.5, "line"), function()
 			ui.page("build")
 			if FIX.on.cleanup then FIX.on.cleanup() end
 		end)
-		act(button(options, "Reset size", 454, y + 12, 76, 30, 13.5, "line"), "resetWindow")
+		act(button(options, "Reset size", 454, y + 9, 76, 30, 13.5, "line"), "resetWindow")
 		local function key(k, does) return ("<b>%s</b> <font color=\"%s\">%s</font>"):format(k, HAZE, does) end
-		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide this window") }, "     "),
+		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide") }, "     "),
 			20, rowY + 12, PW - 40, 12.5, "regular", C.paper, { RichText = true })
 		local about = label(options, "", 20, rowY + 36, PW - 40, 12.5, "regular", C.haze)
 		looks[#looks + 1] = function()
@@ -6278,18 +6417,26 @@ function FIX.buildUI()
 	end)
 
 	---- the picture on the sheet: drag it to turn it
-	local cam = new("Camera", { FieldOfView = 30 }, pic)
-	pic.CurrentCamera = cam
+	local cam, cam2 = new("Camera", { FieldOfView = 30 }, pic), new("Camera", { FieldOfView = 30 }, pic2)
+	pic.CurrentCamera, pic2.CurrentCamera = cam, cam2
 	local YAW, PITCH = math.rad(38), math.rad(22)
 	local view3 = { yaw = YAW, pitch = PITCH }
 	local function aimPicture()
-		if view3.points then cam.CFrame = FIX.orbitCamera(view3.points, cam.FieldOfView, BW / PICH, view3.yaw, view3.pitch) end
+		local wide = view3.points2 and BW / 2 or BW
+		if view3.points then cam.CFrame = FIX.orbitCamera(view3.points, cam.FieldOfView, wide / PICH, view3.yaw, view3.pitch) end
+		if view3.points2 then cam2.CFrame = FIX.orbitCamera(view3.points2, cam2.FieldOfView, wide / PICH, view3.yaw, view3.pitch) end
+	end
+	local function twoPictures(on)
+		pic.Size = UDim2.fromOffset(on and BW / 2 or BW, PICH)
+		pic2.Visible, split.Visible, tagP.Visible, tagS.Visible = on, on, on, on
 	end
 	local pictureGen = 0
 	local function clearPicture()
 		pictureGen = pictureGen + 1
 		if view3.model then view3.model:Destroy() end
-		view3.model, view3.points = nil, nil
+		if view3.model2 then view3.model2:Destroy() end
+		view3.model, view3.points, view3.model2, view3.points2 = nil, nil, nil, nil
+		twoPictures(false)
 	end
 	local function drawPicture(snap)
 		clearPicture()
@@ -6306,6 +6453,16 @@ function FIX.buildUI()
 			aimPicture()
 			model.Parent = pic
 			hint.Text = ""
+			view3.drawn = snap.pose
+			local ok2, second = pcall(FIX.previewModel, snap, FIX.PREVIEW.SHEET, true)
+			if not ok2 or not second then return end
+			keepIdentity()
+			if gen ~= pictureGen or #second:GetChildren() == 0 then second:Destroy() return end
+			view3.points2 = FIX.outlineOf(second, 72)
+			view3.model2 = second
+			twoPictures(true)
+			aimPicture()
+			second.Parent = pic2
 		end)
 	end
 
@@ -6317,23 +6474,25 @@ function FIX.buildUI()
 		local other = x ~= shown.x
 		shown.x, shown.s = x, s or (not other and shown.s or nil)
 		s = shown.s
-		local kind = x == nil and "none" or type(x) == "table" and "library" or FIX.isMine(x) and "own" or "player"
+		local kind = x == nil and "none" or type(x) == "table" and (FIX.lib[x.id] == x and "library" or "online") or FIX.isMine(x) and "own" or "player"
 		local owner = kind == "player" and FIX.ownerOf(x) or nil
 		local job = kind == "library" and ui.job and ui.job.id == x.id and ui.job or nil
 		if other then
 			clearPicture()
 			hint.Text = kind == "none" and "Pick a build on the left" or "Drawing it"
-			if kind == "library" then drawPicture(x) end
+			if type(x) == "table" then drawPicture(x) end
 		end
-		if s and s.snap and kind ~= "library" and not view3.model and shown.drawn ~= s.snap then
+		if s and s.snap and type(x) ~= "table" and not view3.model and shown.drawn ~= s.snap then
 			shown.drawn = s.snap
 			drawPicture(s.snap)
 		end
 		nameL.Text = kind == "none" and "No build picked" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or x.name
 		if kind == "none" then
-			subL.Text = "Players in this server, or your library"
+			subL.Text = "Players in this server, your library or the website"
 		elseif kind == "library" then
 			subL.Text = job and ("Stopped at %s of %s, %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0), FIX.ago(job.updated)) or "Saved " .. os.date("%b %d, %I:%M %p", x.stamp)
+		elseif kind == "online" then
+			subL.Text = "From the website"
 		else
 			subL.Text = kind == "own" and "Save it to keep a copy" or "On their plot now"
 		end
@@ -6359,13 +6518,34 @@ function FIX.buildUI()
 		end
 		altB.Visible = route[2].button ~= nil
 		laterB.Visible = job ~= nil
-		saveB.Visible = kind == "player" or kind == "own"
+		saveB.Visible = kind == "player" or kind == "own" or kind == "online"
 		copyB.Visible = kind ~= "none"
-		plotB.Visible = kind == "player" or kind == "library"
+		plotB.Visible = kind == "player" or type(x) == "table"
 		listB.Visible, renameB.Visible, deleteB.Visible = plotB.Visible, kind == "library", kind == "library"
 		if other then nameBox.Visible = false end
 		ui.kind = kind
+		ui.webLink()
 	end
+	-- The link that says whether this build is on your website, and changes that.
+	local WEB = { on = "On the website", waiting = "Going to the website", off = "Not on the website", refused = "Not on the website" }
+	function ui.webLink()
+		local okW, state = pcall(FIX.webState, ui.kind == "library" and shown.x.id or nil)
+		webB.Visible = okW and state ~= nil
+		webB.Text = okW and WEB[state] or ""
+	end
+	press(webB, function()
+		if ui.kind ~= "library" then return end
+		local id = shown.x.id
+		local state = FIX.webState(id)
+		if state == "refused" then
+			ui.toast(FIX.web.no[id] and FIX.web.no[id].why or "The website does not take this build", "warn")
+			return
+		end
+		local on = state == "off"
+		FIX.webSet(id, on)
+		ui.webLook()
+		ui.toast(on and "It goes on the website now" or "It is taken off the website", not on and "warn" or nil)
+	end)
 	press(stops[1].button, function()
 		local job = ui.job
 		if job and type(selected) == "table" and job.id == selected.id and FIX.on.resume then FIX.on.resume() elseif FIX.on.build then FIX.on.build() end
@@ -6480,7 +6660,7 @@ function FIX.buildUI()
 	end
 
 	---- rows
-	local playerRows, libRows, ownRow = {}, {}, nil
+	local playerRows, libRows, webRows, ownRow = {}, {}, {}, nil
 	local function rowLook(row)
 		row.card.BackgroundColor3 = row.on and C.sheet or C.ink
 		row.card.BackgroundTransparency = row.on and 0 or 1
@@ -6515,6 +6695,10 @@ function FIX.buildUI()
 				row.on = row.key ~= nil and row.key == selected
 				rowLook(row)
 			end
+		end
+		for _, row in ipairs(webRows) do
+			row.on = type(selected) == "table" and selected.id == row.id
+			rowLook(row)
 		end
 	end
 
@@ -6672,7 +6856,9 @@ function FIX.buildUI()
 		local job = ui.job
 		if job and job.id == s.id then return ("Stopped at %s of %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0)), C.trace end
 		local colors, sets = FIX.colorCount(s) > 0, FIX.setCount(s) > 0
-		return colors and sets and "Colors and settings saved" or colors and "Colors saved" or sets and "Settings saved" or "Blocks saved", C.haze
+		local okW, state = pcall(FIX.webState, s.id)
+		return (colors and sets and "Colors and settings saved" or colors and "Colors saved" or sets and "Settings saved" or "Blocks saved")
+			.. (okW and state == "on" and ", on the website" or ""), C.haze
 	end
 	-- (settings were added to saved builds, or one was left unfinished: their rows say so, without building the list again)
 	function ui.libLook()
@@ -6706,7 +6892,8 @@ function FIX.buildUI()
 				if ui.libDrawing ~= drawing then return end -- (the list was built again meanwhile)
 				local vf = row.pic
 				if vf.Parent and row.snap.records then
-					local okM, model = pcall(FIX.previewModel, row.snap)
+					local okM, model = pcall(FIX.previewModel, row.snap, nil, true) -- (spawned, when it was seen that way)
+					if not (okM and model) then okM, model = pcall(FIX.previewModel, row.snap) end
 					if okM and model and vf.Parent and ui.libDrawing == drawing then
 						keepIdentity()
 						local c = Instance.new("Camera")
@@ -6729,6 +6916,113 @@ function FIX.buildUI()
 		ui.refreshPlayers()
 		ui.refreshLibrary()
 	end
+	-- The build on the sheet was seen spawned: its second picture is added.
+	function ui.poseLook()
+		keepIdentity()
+		local snap = type(shown.x) == "table" and shown.x or shown.s and shown.s.snap
+		if snap and type(shown.x) ~= "table" then pcall(FIX.poseApply, snap) end
+		if snap and snap.pose and snap.pose ~= view3.drawn and view3.model then drawPicture(snap) end
+	end
+
+	---- the website's builds
+	local KINDS = { plane = "Plane", helicopter = "Helicopter", car = "Car or truck", tank = "Tank", mech = "Mech", boat = "Boat", train = "Train", building = "Building" }
+	local webWords = ""
+	local function webFilter()
+		local n = 0
+		for _, row in ipairs(webRows) do
+			local on = true
+			for w in webWords:gmatch("%S+") do
+				if not row.words:find(w, 1, true) then on = false break end
+			end
+			row.card.Visible = on
+			if on then n = n + 1 end
+		end
+		return n
+	end
+	findBox:GetPropertyChangedSignal("Text"):Connect(function()
+		keepIdentity()
+		webWords = findBox.Text:lower()
+		webFilter()
+	end)
+	-- What is known about your own builds there.
+	function ui.webLook()
+		keepIdentity()
+		ui.libLook()
+		ui.webLink()
+		local mine = FIX.web.key ~= nil
+		mineL.Visible, mineB.Visible = mine, mine
+		listO.Size = UDim2.fromOffset(LEFT, mine and 362 or 392)
+		if mine then
+			local on, all = 0, 0
+			for id in pairs(FIX.lib) do
+				local st = FIX.webState(id)
+				if st == "on" then on = on + 1 end
+				if st == "on" or st == "waiting" then all = all + 1 end
+			end
+			mineL.Text = FIX.web.on == false and "Your library stays here" or (FIX.web.say or "") ~= "" and FIX.web.say or on < all and ("%d of your %d builds sent"):format(on, all)
+				or ("%d of your builds are on it"):format(on)
+			mineB.Text = FIX.web.on == false and "Send it" or "Stop"
+		end
+	end
+	press(mineB, function()
+		FIX.webLoad()
+		FIX.web.on = FIX.web.on == false
+		FIX.webSave()
+		FIX.webNow = true
+		ui.webLook()
+		ui.toast(FIX.web.on and "Your library goes to the website by itself" or "Nothing new goes to the website", not FIX.web.on and "warn" or nil)
+	end)
+	local webGen = 0
+	function ui.refreshWebsite(again)
+		webGen = webGen + 1
+		local gen = webGen
+		keepIdentity()
+		ui.webLook()
+		if #webRows == 0 then
+			clear(listO)
+			empty(listO, "Loading the builds")
+		end
+		task.spawn(function()
+			local list, why = FIX.webList(again)
+			keepIdentity()
+			if gen ~= webGen or not listO.Parent then return end
+			if not list then
+				if #webRows == 0 then
+					clear(listO)
+					empty(listO, why .. "\nOpen this tab again to try once more.")
+				end
+				return
+			end
+			if webRows.list == list then return end
+			clear(listO)
+			webRows = { list = list }
+			counted.website = #list
+			tabLook()
+			for i, b in ipairs(list) do
+				local row = makeRow(listO, b.title, function() FIX.pickOnline(b) end)
+				row.id, row.words = b.id, (b.title .. " " .. (KINDS[b.type] or "") .. " " .. b.id):lower()
+				row.card.LayoutOrder = i
+				row.number.Text = FIX.commas(tonumber(b.blocks) or 0)
+				local with = {}
+				if (tonumber(b.colored) or 0) > 0 then with[#with + 1] = "colors" end
+				if (tonumber(b.settings) or 0) > 0 then with[#with + 1] = "settings" end
+				row.sub.Text = (KINDS[b.type] or "Build") .. (#with > 0 and " with " .. table.concat(with, " and ") or "")
+				webRows[i] = row
+			end
+			if #list == 0 then empty(listO, "There are no builds on it yet.") end
+			webFilter()
+			ui.highlight()
+			for i, b in ipairs(list) do
+				if gen ~= webGen or FIX.dead then return end
+				local okP, asset = pcall(FIX.webPicture, b)
+				local row = webRows[i]
+				if okP and asset and row and row.card.Parent then
+					keepIdentity()
+					corner(new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, row.picture), 3)
+				end
+			end
+		end)
+	end
 
 	---- tabs, the unfinished build, size, dragging
 	local small = false
@@ -6741,21 +7035,31 @@ function FIX.buildUI()
 	function ui.tab(name)
 		keepIdentity()
 		tab = name
-		pageP.Visible, pageL.Visible = name == "players", name == "library"
+		pageP.Visible, pageL.Visible, pageO.Visible = name == "players", name == "library", name == "website"
 		tabLook()
 		if name == "players" and not small then ui.look() end
+		if name == "library" then
+			task.spawn(function()
+				local okS, n = pcall(FIX.libSync) -- (what another account on this computer saved)
+				if okS and n > 0 then ui.refreshLibrary() end
+			end)
+		elseif name == "website" then
+			ui.refreshWebsite()
+		end
 	end
 	press(tabB.players, function() ui.tab("players") end)
 	press(tabB.library, function() ui.tab("library") end)
+	press(tabB.website, function() ui.tab("website") end)
 	function ui.currentTab() return tab, small end
 
 	-- The note of an unfinished build (nil when there is none): it is picked by itself, with Resume build as the next thing to do.
+	-- (After a run it is picked already: picking it again would wipe out what the run has just said.)
 	function ui.banner(job)
 		keepIdentity()
 		ui.job = job
 		ui.libLook()
 		local snap = job and FIX.lib[job.id]
-		if snap and (selected == nil or selected == snap) then
+		if snap and selected == nil then
 			ui.tab("library")
 			FIX.pick(snap)
 		elseif shown.x ~= nil then
@@ -6863,11 +7167,34 @@ function FIX.studyText(x, s)
 	if (s.snap.unknown or 0) > 0 then lines[#lines + 1] = FIX.gapNote(s.snap):gsub("^ ", "") end
 	local okS, line = pcall(function() return type(x) == "table" and FIX.setsSavedText(x) or type(x) ~= "table" and FIX.setStateText(FIX.ownerOf(x)) or nil end)
 	if okS and line then lines[#lines + 1] = line end
+	if type(x) == "table" and not x.online and not x.pose then
+		local who = tostring(x.source or "")
+		lines[#lines + 1] = ("No picture of it spawned yet. It comes when %s flies it while you are here, or when you build it and fly your copy."):format(#who > 2 and who ~= "old script" and who ~= lp.Name and who or "its owner")
+	end
 	return table.concat(lines, "\n")
 end
 
--- Picks a build (a Model of another player, or a saved build), marks it in the list and puts it on the sheet.
+-- Gets a build from the website and picks it (the one in your library, when it is there already).
+function FIX.pickOnline(b)
+	local have = FIX.lib[b.id]
+	if have then FIX.pick(have) return end
+	FIX.webWish = b.id
+	FIX.ui.toast("Getting " .. b.title)
+	task.spawn(function()
+		local ok, snap, why = pcall(FIX.webGet, b.id, b.rev)
+		keepIdentity()
+		if FIX.webWish ~= b.id then return end
+		if not ok or not snap then
+			FIX.ui.toast(ok and why or "Could not get that build", "bad")
+			return
+		end
+		FIX.pick(snap)
+	end)
+end
+
+-- Picks a build (a Model of another player, a saved build or one from the website), marks it in the list and puts it on the sheet.
 function FIX.pick(x, count)
+	FIX.webWish = nil
 	selected = x
 	FIX.showPlanOff()
 	FIX.ui.highlight()
@@ -8055,10 +8382,11 @@ function FIX.paintFind(index, it, used)
 		return false
 	end)
 	if best then return best end
-	if it.anyRot then
+	local aimed = FIX.AIMED[it.name]
+	if it.anyRot or aimed then
 		local centre = it.center
 		fileFind(g.center, centre, reach, function(p)
-			if not used[p.m] and not sameRot(p.cf, target) and rotOk(it, p.cf) then
+			if not used[p.m] and not sameRot(p.cf, target) and (aimed or rotOk(it, p.cf)) then
 				local d = (p.center - centre).Magnitude
 				if d < tol and d < bestD then best, bestD = p, d end
 			end
@@ -8543,7 +8871,7 @@ local function run()
 				if gone > 0 then FIX.lastResortAt = -1 end -- there is room again
 			end
 			if again == 0 and (FIX.lastResorts or 0) < CFG.LAST_RESORTS and stats.placed > (FIX.lastResortAt or -1) then
-				-- A block that ended up missed was never given a scaffold (bridge only looks at open blocks), so put each one back
+				-- A block that ended up missed (or that nothing could reach) was never given a scaffold (bridge only looks at open blocks), so put each one back
 				-- once more as "nothing to attach to": bridge builds a tower or a short path for it, and it is tried again, slowly.
 				-- (A second round only when the first one placed something.)
 				local back = 0
@@ -8553,11 +8881,17 @@ local function run()
 						other.bridged, other.pathTries, other.deferrals = nil, nil, 0
 						other.nested, other.nestedAt, other.careful = true, stats.placed + stats.scaffold, true
 						back = back + 1
+					elseif not other.state and not other.free then
+						-- (one that nothing reached so far starts over the way a new run would: pressing Build once more used to place most of those)
+						other.tries, other.attempts, other.failContacts, other.failed, other.bridged, other.pathTries = 0, 0, nil, nil, nil, nil
+						other.nested, other.nestedAt, other.bare, other.bareRelaxed, other.deferrals = nil, nil, nil, nil, 0
+						back = back + 1
 					end
 				end
 				if back > 0 then
 					FIX.lastResorts = (FIX.lastResorts or 0) + 1
 					FIX.lastResortAt = stats.placed
+					FIX.badStart = {}
 					report[#report + 1] = ("last resort %d of %d: %d missed block(s) put back with fresh support, for one more go"):format(
 						FIX.lastResorts, CFG.LAST_RESORTS, back)
 					swept = false
@@ -8801,7 +9135,18 @@ function FIX.floorShares(items)
 end
 
 FIX.on.map = guarded(summary)
-FIX.on.build = guarded(run)
+-- A build from the website is kept in the library before anything is done with it (a build that stops goes on from there).
+function FIX.keepOnline()
+	local s = selected
+	if type(s) ~= "table" or FIX.lib[s.id] == s or not s.records then return end
+	local entry = FIX.libSave(s)
+	FIX.ui.refreshLibrary()
+	FIX.pick(entry)
+end
+FIX.on.build = guarded(function()
+	FIX.keepOnline()
+	run()
+end)
 FIX.on.report = guarded(copyReport)
 FIX.on.checkSetup = guarded(function()
 	local lines, bad, warn = FIX.checkSetup()
@@ -8814,8 +9159,18 @@ FIX.on.skipType = function() skip = true end
 FIX.on.stop = function() cancel = true end
 FIX.on.pause = togglePause
 
+-- What it brought to save a build that was in the library already: "colors", "settings", both, or nil.
+function FIX.savedNews(cols, sets)
+	return cols and sets and "colors and settings" or cols and "colors" or sets and "settings" or nil
+end
 FIX.on.save = guarded(function()
-	if type(selected) == "table" then out.Text = "That build is already in your library." return end
+	if type(selected) == "table" then
+		if FIX.lib[selected.id] == selected then out.Text = "That build is already in your library." return end
+		FIX.keepOnline()
+		out.Text = ("Saved \"%s\" from the website: %d blocks%s."):format(selected.name, selected.count, FIX.colorNote(selected))
+		FIX.ui.toast("Saved to your library")
+		return
+	end
 	if not FIX.alive(selected) then out.Text = "Click a player's name in the list first." return end
 	local snap, why = FIX.capture(selected)
 	if not snap then
@@ -8823,12 +9178,13 @@ FIX.on.save = guarded(function()
 		FIX.ui.toast("Could not save", "bad")
 		return
 	end
-	local entry, isNew, err, merged = FIX.libSave(snap)
+	local entry, isNew, err, cols, sets = FIX.libSave(snap)
+	local news = FIX.savedNews(cols, sets)
 	FIX.ui.refreshLibrary()
-	if merged then
-		out.Text = ("\"%s\" was already in your library without colors. The colors of its blocks are saved now (%d of %d blocks have one). Paint fast puts them onto your build.%s"):format(
-			entry.name, FIX.colorCount(entry), entry.count, err and (" (not written to a file: " .. err .. ")") or "")
-		FIX.ui.toast("Colors saved with the build")
+	if news then
+		out.Text = ("\"%s\" is already in your library. The %s of its blocks are up to date now%s.%s"):format(entry.name, news,
+			cols and (" (%d of %d have a color)"):format(FIX.colorCount(entry), entry.count) or "", err and (" (not written to a file: " .. err .. ")") or "")
+		FIX.ui.toast(news:sub(1, 1):upper() .. news:sub(2) .. " updated")
 	elseif not isNew then
 		out.Text = ("\"%s\" is already in your library (the same blocks, saved %s)."):format(entry.name, FIX.ago(entry.stamp))
 		FIX.ui.toast("Already saved", "warn")
@@ -8885,23 +9241,27 @@ FIX.on.import = guarded(function()
 			return
 		end
 	end
-	local snap, why = FIX.decode(text)
+	-- a link to a build on the website (or just its number) works as well as its code
+	local snap, why
+	local id = FIX.webId(text)
+	if id then snap, why = FIX.webGet(id) else snap, why = FIX.decode(text) end
 	if not snap then
 		out.Text = why
 		FIX.ui.toast("Could not import that code", "bad")
 		return
 	end
-	local entry, isNew, err, merged = FIX.libSave(snap)
+	local entry, isNew, err, cols, sets = FIX.libSave(snap)
+	local news = FIX.savedNews(cols, sets)
 	if not fromFile then box.Text = "" end
 	FIX.ui.refreshLibrary()
 	FIX.pick(entry)
-	if merged then isNew = true end -- (the code brought something new: the colors)
+	if news then isNew = true end -- (the code brought something new)
 	out.Text = (isNew and "Imported \"%s\": %d blocks%s. Press Build to build it.%s"
 		or "\"%s\" (%d blocks) was already in your library%s. Press Build to build it.%s"):format(
 		entry.name, entry.count,
-		(merged and " (its colors are saved now)" or FIX.colorNote(entry)) .. (err and (" (not written to a file: " .. err .. ")") or ""),
+		(news and (" (it was in your library already; its %s are up to date now)"):format(news) or FIX.colorNote(entry)) .. (err and (" (not written to a file: " .. err .. ")") or ""),
 		FIX.gapNote(entry))
-	FIX.ui.toast(merged and "Colors saved with the build" or isNew and "Build imported" or "Already in your library", isNew and nil or "warn")
+	FIX.ui.toast(news and news:sub(1, 1):upper() .. news:sub(2) .. " updated" or isNew and "Build imported" or "Already in your library", isNew and nil or "warn")
 end)
 
 -- Delete asks twice: the first click turns the button into "Click again to delete" for three seconds.
@@ -9659,22 +10019,25 @@ FIX.on.paint = guarded(function(how, force)
 end)
 
 ---------------------------------------------------------------- copying block settings
--- Measured live (7624): another player's settings never reach your game while their build is parked (its Configuration folders come
--- empty), and while they fly the Configuration values are placeholders (-99, false) and every key is blank. But the game sets up the
--- moving parts of a flying plane from the real settings, and those parts are the same in every player's game:
---   MotorBlock:  HingeConstraint.MotorMaxTorque = MaxTorque x 1,000,000; Main.CanCollide = Collision; AngularVelocity = +-Speed while its
---				key is held (0 otherwise)
---   MotorBlock2 (as a servo): ServoMaxTorque = MaxTorque x 10,000,000; AngularSpeed = Speed; UpperAngle = MaxAngle once one of its keys
---				was used (0 before)
---   HingeBlock:  UpperAngle = MaxAngle (its friction is set later by the pilot's own game, so others never see it)
---   PistonStd:   the enabled constraint says Legacy; the new one (Prismatic2) has Speed and ServoMaxForce = MaxForce x 1000
+-- Another player's settings never come to your game as such: their Configuration folders are empty while their build is parked, and hold placeholders
+-- (-99, false) while they fly; every key is blank. But the game sets up the parts of a flying plane from the real settings, and those parts are the
+-- same in every player's game. MEASURED on 7632: 26 flights of one account with other random settings on 169 blocks of 80 kinds each time, the other
+-- account looking on, and every value that followed a setting in all of them is read here.
+--   At spawn: a motor's torque, lock and collision, a servo motor's angle, sizes, texts, signs, fonts and outlines, springs, ropes, friction, trails, smoke, horns,
+--		laser gates, zone sensors, pistons (old or new kind), third person cameras.
+--   0.65 s later, or when its key is used: compress blocks, angle locks, lights.
+--   While it is used: a motor's speed, a servo motor's speed, a conveyor's speed, whether an engine only knows on and off.
+--   In how its parts move (71_usage.lua): a piston's speed and distance, a wheel's speed, a parachute's size and length, a spring's length.
+--   Never: friction and strength of joints, a hinge's angle, a servo motor's torque, a piston's force, gyros, magnets, thrusters, tanks, seats, explosives, sensors'
+--		"who counts", logic boards.
+-- A parked build shows its texts, fonts, outlines and whether a laser is visible (FIX.parkedSet).
 -- Your own blocks show their real Configuration values, and the configure tool (hotbar key 3) edits them: a click on a block opens its
 -- menu; a number is a TextBox (focus, text, enter); an on/off is a button that reacts to the mouse going down. The game then sends the
 -- change itself (UpdateValue, with its own security code), the same as when you do it by hand.
 FIX.SET = { WAIT = 30, AGAIN = 3, MATCH = 0.35, SWEEPS = 2, KEEP = 40,
-	WATCH = 600, EVERY = 5, TICK = 0.25, BATCH = 1.5, SPAWN_DONE = 2, SAME = 0.5, SHELF = 5 } -- (a flying plane is looked at again every EVERY s for WATCH s, and a block the moment a key changes it; what comes in is put away every BATCH s)
--- (SPAWN_DONE: a compress block or an angle lock that is told to act up to this many seconds after its plane has loaded is Powered; see
--- FIX.setNote. Later it was a key press.)
+	WATCH = 600, EVERY = 5, TICK = 0.25, BATCH = 1.5, SAVE = 10, SPAWN_DONE = 2, SPAWN_ON = 1.3, SAME = 0.5, SHELF = 5 } -- (a flying plane is looked at again every EVERY s for WATCH s, and a block the moment a key changes it; what comes in is put away every BATCH s)
+-- (SPAWN_DONE: a compress block or an angle lock that is told to act up to this many seconds after its plane has loaded is Powered; see FIX.setNote. Later
+-- it was a key press. SPAWN_ON is the same for lights, trails and smoke: those go on all together after 0.65 s, and a pilot is quick with their keys.)
 FIX.setsLive = FIX.setsLive or {} -- [player] = their plane, while it flies and is being watched
 FIX.SET_READ = {}
 FIX.book = FIX.book or {} -- [player] = { at = os.time(), list = { { name, at = Vector3 from their seat, set } } }: the plane they flew last
@@ -9713,93 +10076,260 @@ function FIX.setText(v)
 	return (("%.3f"):format(v):gsub("0+$", ""):gsub("%.$", ""))
 end
 
--- Both motors: Collision is their base's CanCollide; Invisible (new in 7629) makes both of their parts fully see-through.
-function FIX.setReadShell(b, s)
+---- your own blocks: they show everything, so a save of your own plot is complete
+-- What a block has when it was just placed: the game's own table, but for these. MEASURED on 7632 with 78 kinds of blocks nobody had touched. A save
+-- of your own plot keeps only what differs from this, and what it does not have is read as this again. So nothing here may change any more once codes
+-- are out there: another list needs another number (the mark 0xA7 in a code, see FIX.encode).
+FIX.FRESH = {
+	AngleLock = { Legacy = false }, PistonStd = { Legacy = false }, HalfPistonStd = { Legacy = false }, CompressionBlock = { ["New Logic"] = true },
+	SuspensionBlock = { ["Length Limit"] = true }, HoverThruster = { ["Wider Detection"] = true },
+	Light = { Shadows = false }, HalfLight = { Shadows = false }, SpotLight = { Shadows = false }, WingLight = { Shadows = false },
+	Gyro = { ["Events/Toggle/PadKeyBind"] = "ButtonL3" }, UniversalJoint = { ["Events/Left/PadKeyBind"] = "ButtonL3", ["Events/Right/PadKeyBind"] = "" },
+}
+for _, name in ipairs({ "Sign1x1", "Sign1x2", "Sign1x3", "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3" }) do FIX.FRESH[name] = { TextScaled = true } end
+FIX.FRESH_PADS = { -- the gamepad button of a key, by the key's name
+	["Decrease Power"] = "ButtonL2", ["Increase Power"] = "ButtonR2", ["Anti-Clockwise"] = "ButtonL2", Clockwise = "ButtonR2", Left = "Thumbstick1", Right = "Thumbstick1",
+	OnOff = "DPadRight", Anchor = "DPadDown", Toggle = "DPadDown", Backward = "DPadDown", Forward = "DPadUp", Explode = "DPadDown", Extend = "DPadDown", Attract = "DPadUp",
+	Repel = "DPadDown", Release = "DPadDown", Fire = "DPadDown", ["Decrease Length"] = "DPadDown", ["Increase Length"] = "DPadUp", ["Open/Close"] = "DPadDown",
+	Float = "DPadUp", Sink = "DPadDown", Compress = "ButtonL3", Disconnect = "ButtonL3", Retract = "ButtonL3", Use = "ButtonL3",
+}
+FIX.freshSets = {} -- [block] = what FIX.freshOf found
+function FIX.freshOf(name)
+	local set = FIX.freshSets[name]
+	if set then return set end
+	set = {}
+	local rec = loadCatalog().byName[name]
+	local base = rec and rec.model:FindFirstChild("Configuration")
+	for _, v in ipairs(base and base:GetChildren() or {}) do
+		if v:IsA("ValueBase") then set[v.Name] = v.Value end
+	end
+	local okC, configs = pcall(FIX.configsOf, name)
+	for _, e in pairs(okC and configs and configs.Keybinds or {}) do
+		set["Events/" .. e.Name .. "/KeyBind"] = tostring(e.Value or "")
+		set["Events/" .. e.Name .. "/PadKeyBind"] = FIX.FRESH_PADS[e.Name] or ""
+	end
+	for k, v in pairs(FIX.FRESH[name] or {}) do set[k] = v end
+	if set.Board then set.Board = "" end
+	FIX.freshSets[name] = set
+	return set
+end
+
+-- Everything one of your own blocks has that a fresh one has not: numbers, switches, texts, a circuit and the keys. Returns the settings (nil when there
+-- are none), and whether they could be read.
+function FIX.ownSet(m, name)
+	local cfg, keys, fresh = m:FindFirstChild("Configuration"), m:FindFirstChild("Events"), FIX.freshOf(name)
+	if not (cfg or keys) then return nil, next(fresh) == nil end
+	local set, text = {}, FIX.texts[m]
+	local function take(k, x)
+		local kind, was = type(x), fresh[k]
+		if kind == "number" then x = FIX.setNum(x) end
+		if type(was) == "number" then was = FIX.setNum(was) end
+		if k == "Board" and x == "1||" then x = "" end -- (both are an empty circuit)
+		if (kind == "number" or kind == "boolean" or kind == "string") and x ~= was then set[k] = x end
+	end
+	for _, v in ipairs(cfg and cfg:GetChildren() or {}) do
+		if v:IsA("ValueBase") then take(v.Name, v.Name == "Text" and text and text.state == "waiting" and text.want or v.Value) end -- (see FIX.textSent)
+	end
+	for _, e in ipairs(keys and keys:GetChildren() or {}) do
+		for _, field in ipairs({ "KeyBind", "PadKeyBind" }) do
+			local v = e:FindFirstChild(field)
+			if v then take("Events/" .. e.Name .. "/" .. field, v.Value) end
+		end
+		-- (the key for phones is the same one, unless somebody chose another; see FIX.setJobs)
+		local key, phone = e:FindFirstChild("KeyBind"), e:FindFirstChild("MobileKey")
+		if key and phone and phone.Value ~= key.Value then set["Events/" .. e.Name .. "/MobileKey"] = phone.Value end
+	end
+	return next(set) ~= nil and set or nil, true
+end
+
+-- The first part of that class in the game's own model of a block: what it shows before anybody has told it anything.
+FIX.setModels = {}
+function FIX.setModel(name, class)
+	local key = name .. "/" .. class
+	local d = FIX.setModels[key]
+	if d == nil then
+		local ok, c = pcall(loadCatalog)
+		local rec = ok and c.byName[name]
+		d = rec and rec.model and rec.model:FindFirstChildWhichIsA(class, true) or false
+		FIX.setModels[key] = d
+	end
+	return d or nil
+end
+-- A value that the game's model has as well says nothing (the game may not have set it): only another one counts.
+function FIX.setNews(x, model, prop)
+	x = tonumber(x)
+	if not (x and model) then return x end
+	local ok, was = pcall(function() return model[prop] end)
+	if ok and type(was) == "number" and math.abs(x - was) <= 1e-4 * math.max(1, math.abs(was)) then return nil end
+	return x
+end
+
+-- Both motors: Collision is their base's CanCollide; Invisible makes both of their parts fully see-through (but not while a motor is locked).
+function FIX.setReadShell(b, s, locked)
 	local main, other = FIX.setChild(b, "Main", "BasePart"), FIX.setChild(b, "Other", "BasePart")
 	local function gone(p) return (tonumber(p.Transparency) or 0) > 0.99 end
 	if main then
 		s.Collision = main.CanCollide
-		s.Invisible = gone(main) and (other == nil or gone(other))
+		local unseen = gone(main) and (other == nil or gone(other))
+		if unseen or not locked then s.Invisible = unseen end
 	end
 	return s
 end
+-- A motor turns at its speed while its key is held; let go of, it holds its angle as a servo with that same speed. A locked one is welded: its weld comes
+-- on in the moment after its plane has loaded (MEASURED: mostly within 0.1 s, but not always), and goes off when it is used for the first time. So it is
+-- noted from the start whether the weld was ever on.
+FIX.setDrove = setmetatable({}, { __mode = "k" }) -- [motor] = true: it has been used since it was spawned
+FIX.setWelds = setmetatable({}, { __mode = "k" }) -- [motor] = { t0 = when its plane had loaded, on = true once its weld was seen on }
+function FIX.setWeldNote(b)
+	local weld = FIX.setChild(b, "WeldConstraint", "WeldConstraint")
+	if not weld or FIX.setWelds[b] then return end
+	local note = { t0 = os.clock(), on = weld.Enabled == true or nil }
+	FIX.setWelds[b] = note
+	if note.on then return end
+	local conn
+	conn = weld:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if weld.Enabled then
+			note.on = true
+			conn:Disconnect()
+		end
+	end)
+end
 FIX.SET_READ.MotorBlock = function(b)
 	local s = {}
-	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
-	if h and h.ActuatorType == Enum.ActuatorType.Motor then
+	local h, weld = FIX.setChild(b, "HingeConstraint", "HingeConstraint"), FIX.setChild(b, "WeldConstraint", "WeldConstraint")
+	local note = FIX.setWelds[b]
+	local early = note ~= nil and os.clock() - note.t0 < 1
+	local locked = weld ~= nil and weld.Enabled == true or note ~= nil and note.on == true
+	local servo = h and h.ActuatorType == Enum.ActuatorType.Servo
+	if h and (servo or h.ActuatorType == Enum.ActuatorType.Motor) then
 		if h.MotorMaxTorque > 0 then s.MaxTorque = FIX.setNum(h.MotorMaxTorque / 1e6) end
-		local av = tonumber(h.AngularVelocity) or 0
-		if av ~= 0 then s.Speed = FIX.setNum(math.abs(av)) end
+		local v = math.abs(tonumber(h.AngularVelocity) or 0)
+		if v == 0 and servo then v = math.abs(tonumber(h.AngularSpeed) or 0) end
+		if v > 0 then s.Speed = FIX.setNum(v) end
+		if v > 0 or servo then FIX.setDrove[b] = true end
+		if weld and (locked or note and not early or not note and not FIX.setDrove[b]) then s.Lock = locked end
 	end
-	return FIX.setReadShell(b, s)
+	return FIX.setUsedOn(b, FIX.setReadShell(b, s, locked or early or note == nil and FIX.setDrove[b] == true))
 end
+-- A servo motor shows its angle from the start. The angle can only be typed in with the servo on, so one that has an angle is taken for a servo. Its
+-- speed is there once its key was used: until then it has the 1 of the game's model.
 FIX.SET_READ.MotorBlock2 = function(b)
 	local s = {}
 	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
 	if h and h.ActuatorType == Enum.ActuatorType.Servo then
-		local smt, speed, up = tonumber(h.ServoMaxTorque) or 0, tonumber(h.AngularSpeed) or 0, tonumber(h.UpperAngle) or 0
-		if smt >= 1e7 then s.MaxTorque = FIX.setNum(smt / 1e7) end
-		if speed > 0 then s.Speed = FIX.setNum(speed) end
-		if h.LimitsEnabled and up > 0 then
+		local torque, speed, up = tonumber(h.ServoMaxTorque) or 0, tonumber(h.AngularSpeed) or 0, tonumber(h.UpperAngle) or 0
+		if torque >= 1e7 then s.MaxTorque = FIX.setNum(torque / 1e7) end -- (not shown any more since 7632)
+		if h.LimitsEnabled then
 			s[".MaxAngle"] = FIX.setNum(up)
-			s.Servo = true -- (its angle only shows in servo mode, and its menu shows the angle only then)
+			s.Servo = up > 0
+		end
+		local used = (tonumber(h.TargetAngle) or 0) ~= 0
+		if speed > 0 and (used or FIX.setNews(speed, FIX.setModel("MotorBlock2", "HingeConstraint"), "AngularSpeed")) then
+			s.Speed, s.Servo = FIX.setNum(speed), true
 		end
 	end
-	return FIX.setReadShell(b, s)
+	return FIX.setUsedOn(b, FIX.setReadShell(b, s))
 end
+-- (Since 7632 every hinge shows the 130 degrees of the game's model.)
 FIX.SET_READ.HingeBlock = function(b)
 	local h = FIX.setChild(b, "HingeConstraint", "HingeConstraint")
-	if h and h.LimitsEnabled then return { MaxAngle = FIX.setNum(h.UpperAngle) } end
-	return {}
+	local up = h and h.LimitsEnabled and FIX.setNews(h.UpperAngle, FIX.setModel("HingeBlock", "HingeConstraint"), "UpperAngle")
+	return up and { MaxAngle = FIX.setNum(up) } or {}
 end
+-- A piston: which of its two constraints is on says Legacy. Locked, its weld comes on when it has come to rest. Its speed and its force stopped
+-- showing with 7632 (all have the 5 and the 500000 of the game's model); its speed and distance are measured while it moves.
 function FIX.setReadPiston(b)
-	local old = FIX.setChild(b, "Prismatic", "PrismaticConstraint")
-	local new = b:FindFirstChild("Prismatic2")
+	local old, new, weld = FIX.setChild(b, "Prismatic", "PrismaticConstraint"), b:FindFirstChild("Prismatic2"), FIX.setChild(b, "WeldConstraint", "WeldConstraint")
 	if new and not (new:IsA("PrismaticConstraint") or new:IsA("CylindricalConstraint")) then new = nil end
+	local s = {}
 	if new and new.Enabled then
-		return { Legacy = false, Speed = FIX.setNum(new.Speed), MaxForce = FIX.setNum(new.ServoMaxForce / 1000) }
+		s.Legacy = false
+		local model = FIX.setModel(b.Name, "CylindricalConstraint")
+		local speed, force = FIX.setNews(new.Speed, model, "Speed"), FIX.setNews(new.ServoMaxForce, model, "ServoMaxForce")
+		if speed then s.Speed = FIX.setNum(speed) end
+		if force then s.MaxForce = FIX.setNum(force / 1000) end
 	elseif old and old.Enabled then
-		return { Legacy = true }
+		s.Legacy = true
 	end
-	return {}
+	if weld and weld.Enabled then s.Lock = true end
+	return FIX.setUsedOn(b, s)
 end
 FIX.SET_READ.PistonStd = FIX.setReadPiston
+FIX.SET_READ.HalfPistonStd = FIX.setReadPiston
 
--- All of the following were measured on a flying plane against the values set in its owner's menu (another player's settings list
--- shows -99; the parts, lights and springs carry the real values).
+-- What was found out about a block while it was used (71_usage.lua) goes with what it shows.
+FIX.setUsed = setmetatable({}, { __mode = "k" }) -- [block] = { [setting] = value }
+function FIX.setUsedOn(b, s)
+	for k, v in pairs(FIX.setUsed[b] or {}) do s[k] = v end
+	return s
+end
+
 -- A small part's Size X/Y/Z is its part's size / 2.5.
 function FIX.setReadSize(b)
 	local p = FIX.setChild(b, "SPart", "BasePart")
 	if not p then return {} end
-	return { ["Size X"] = FIX.setNum(p.Size.X / 2.5), ["Size Y"] = FIX.setNum(p.Size.Y / 2.5), ["Size Z"] = FIX.setNum(p.Size.Z / 2.5) }
+	return { ["Size X"] = FIX.setNum(p.Size.X / 2.5), ["Size Y"] = FIX.setNum(p.Size.Y / 2.5), ["Size Z"] = FIX.setNum(p.Size.Z / 2.5), Collision = p.CanCollide == true }
 end
 FIX.SET_READ.SmallPart = FIX.setReadSize
 FIX.SET_READ.SmallWedge = FIX.setReadSize
 FIX.SET_READ.SmallCylinder = FIX.setReadSize
 
--- A text block: its label shows the text, size and scaling, the font's weight and style (Bold, Italic) and the outline's thickness.
--- An empty text shows as "Configure to edit" and is left out.
-function FIX.setReadText(b)
-	local label = b:FindFirstChildWhichIsA("TextLabel", true)
-	if not label then return {} end
-	local s = { TextSize = FIX.setNum(label.TextSize), TextScaled = label.TextScaled == true }
-	local text = label.Text
-	if type(text) == "string" and text ~= "" and text ~= "Configure to edit" then s.Text = text end
+-- The game's fonts and outline colours: a sign keeps their numbers. { byFamily = { ["sourcesanspro.json"] = { Id, Weight, BoldWeight } }, colors = { ["dc2828"] = 4 },
+-- custom = the number that stands for a colour typed in as a hex code }, or nil when the game's list cannot be read.
+function FIX.setFonts()
+	if FIX.fontList ~= nil then return FIX.fontList or nil end
+	FIX.fontList = false
+	pcall(function()
+		local folder = game:GetService("ReplicatedStorage"):FindFirstChild(GAME.MODULES)
+		local list = folder and folder:FindFirstChild("SignFonts") and require(folder.SignFonts)
+		if type(list) ~= "table" or type(list.List) ~= "table" then return end
+		local got = { byFamily = {}, colors = {} }
+		for _, f in pairs(list.List) do
+			local file = tostring(f.Family):match("[^/]*$"):lower()
+			if tonumber(f.Id) and got.byFamily[file] == nil then got.byFamily[file] = f end
+		end
+		for i, c in pairs(list.OutlineColors or {}) do
+			if c.Custom then got.custom = i elseif typeof(c.Color) == "Color3" then got.colors[c.Color:ToHex():lower()] = i end
+		end
+		FIX.fontList = got
+	end)
+	return FIX.fontList or nil
+end
+-- The style of a label: its font, Bold and Italic, its outline and the outline's colour.
+function FIX.setReadStyle(label, s)
+	local fonts = FIX.setFonts()
 	local okF, face = pcall(function() return label.FontFace end)
 	if okF and face then
-		s.Bold = face.Weight == Enum.FontWeight.Bold
+		local f = fonts and fonts.byFamily[tostring(face.Family):match("[^/]*$"):lower()]
+		if f then s.Font = f.Id end
+		local bold = f and f.BoldWeight or Enum.FontWeight.Bold
+		if not (f and f.Weight == f.BoldWeight) then s.Bold = face.Weight == bold end
 		s.Italic = face.Style == Enum.FontStyle.Italic
 	end
 	local stroke = label:FindFirstChildWhichIsA("UIStroke")
 	s.Outline = (stroke and stroke.Enabled) and FIX.setNum(stroke.Thickness) or 0
+	if s.Outline > 0 and fonts and typeof(stroke.Color) == "Color3" then
+		local hex = stroke.Color:ToHex()
+		s.OutlineColor = fonts.colors[hex:lower()] or fonts.custom
+		if s.OutlineColor ~= nil and s.OutlineColor == fonts.custom then s.OutlineHex = hex:upper() end
+	end
 	return s
 end
-for _, n in ipairs({ "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3" }) do FIX.SET_READ[n] = FIX.setReadText end
+-- A text block or a sign. An empty one shows as "Configure to edit" and is left out. (With an outline the label shows # for +, the Configuration has the real text.)
+function FIX.setReadText(b)
+	local label = b:FindFirstChildWhichIsA("TextLabel", true)
+	if not label then return {} end
+	local s = { TextSize = FIX.setNum(label.TextSize), TextScaled = label.TextScaled == true }
+	local text, cfg = label.Text, b:FindFirstChild("Configuration")
+	local kept = cfg and cfg:FindFirstChild("Text")
+	if kept and kept:IsA("StringValue") and kept.Value ~= "" then text = kept.Value end
+	if type(text) == "string" and text ~= "" and text ~= "Configure to edit" then s.Text = text end
+	return FIX.setReadStyle(label, s)
+end
+for _, n in ipairs({ "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3", "Sign1x1", "Sign1x2", "Sign1x3" }) do FIX.SET_READ[n] = FIX.setReadText end
 
--- Logic blocks (new in 7629, measured the same way). A laser gate carries its range as an attribute, and its beam is off when it is set not to
--- be visible; the box of a zone sensor is 2.5 studs high for each step of its range, less 0.3, carries its angle and shows only when it is set to
--- be visible; a number display has the outline and the style of a text. What is on a Logic Board, a player detector's range, a pressure plate's
--- weight, a button's time and whom a sensor reacts to never show.
+-- Logic blocks. A laser gate carries its range as an attribute, and its beam is off when it is set not to be visible; the box of a zone sensor is 2.5
+-- studs high for each step of its range, less 0.3, carries its angle and shows only when it is set to be visible; a number display has the style of a text.
 FIX.SET_READ.LaserGate = function(b)
 	local r = tonumber(b:GetAttribute("Range"))
 	if not r then return {} end
@@ -9812,27 +10342,88 @@ FIX.SET_READ.ZoneSensor = function(b)
 	return { Range = FIX.setNum((z.Size.Y + 0.3) / 2.5), Angle = FIX.setNum(tonumber(z:GetAttribute("Angle")) or 0), Visible = z.Visible == true }
 end
 FIX.SET_READ.NumberDisplay = function(b)
-	local s = FIX.setReadText(b)
-	return s.Outline and { Outline = s.Outline, Bold = s.Bold, Italic = s.Italic } or {}
+	local label = b:FindFirstChildWhichIsA("TextLabel", true)
+	return label and FIX.setReadStyle(label, {}) or {}
 end
 
--- A light block: its light's range, brightness and shadows (and a spotlight's angle).
-function FIX.setReadLight(b)
+-- What a PARKED build of another player shows already (its parts have no names of their own there): the text blocks, signs and number displays all but
+-- nothing left out, and whether a laser gate's beam is to be seen.
+FIX.SET_PARKED = { NumberDisplay = FIX.SET_READ.NumberDisplay, LaserGate = function(b)
+	local beam = b:FindFirstChildWhichIsA("Beam", true)
+	return beam and { Visible = beam.Enabled } or {}
+end }
+for _, n in ipairs({ "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3", "Sign1x1", "Sign1x2", "Sign1x3" }) do FIX.SET_PARKED[n] = FIX.setReadText end
+function FIX.parkedSet(m, name)
+	local read = FIX.SET_PARKED[name]
+	if not read then return nil end
+	local ok, set = pcall(read, m)
+	return ok and type(set) == "table" and next(set) ~= nil and set or nil
+end
+
+-- A light has the range, brightness and shadows (and a spotlight the angle) of the game's model until the game gives it its own. MEASURED (all four
+-- combinations): with Toggle on it gets them 0.5 s after the plane has loaded, and goes on at that moment if it is Powered; with Toggle off nothing
+-- happens until its key is held, and Powered makes no difference.
+function FIX.setLit(b)
 	local l = b:FindFirstChildWhichIsA("Light", true)
-	if not l then return {} end
-	local s = { Range = FIX.setNum(l.Range), Brightness = FIX.setNum(l.Brightness), Shadows = l.Shadows == true }
-	if l:IsA("SpotLight") then s.Angle = FIX.setNum(l.Angle) end
+	if not l then return false end
+	local model = FIX.setModel(b.Name, "Light")
+	local lit = l.Enabled == true
+	if model and not lit then
+		lit = l.Shadows ~= model.Shadows or FIX.setNews(l.Range, model, "Range") ~= nil or FIX.setNews(l.Brightness, model, "Brightness") ~= nil
+	end
+	return lit, l
+end
+function FIX.setReadLight(b)
+	local s, how = {}, FIX.setDoneHow(b)
+	local lit, l = FIX.setLit(b)
+	if how then
+		s.Toggle = how == "spawn"
+		if s.Toggle and l then s.Powered = l.Enabled == true or FIX.setSeen[b].on == true end -- (one that flickers is off now and then)
+	end
+	if lit then
+		s.Range, s.Brightness, s.Shadows = FIX.setNum(l.Range), FIX.setNum(l.Brightness), l.Shadows == true
+		if l:IsA("SpotLight") then s.Angle = FIX.setNum(l.Angle) end
+	end
 	return s
 end
 for _, n in ipairs({ "Light", "HalfLight", "SpotLight", "WingLight" }) do FIX.SET_READ[n] = FIX.setReadLight end
 
--- Suspension: its spring's stiffness (x1000), damping, coils, thickness and length limit. (Free length came out close but not exact, so
--- it is left out.)
+-- A trail and a smoke emitter show everything from the start. By the game's own scripts a trail that is on right away has Toggle on (whatever Powered says,
+-- which never shows), and smoke that is on right away is Powered (whatever Toggle says).
+FIX.SET_READ.Trail = function(b)
+	local s, how, t = {}, FIX.setDoneHow(b), b:FindFirstChildWhichIsA("Trail", true)
+	if how then s.Toggle = how == "spawn" end
+	if t then s.Lifetime, s.Transparency = FIX.setNum(t.Lifetime), FIX.setNum(t.Transparency.Keypoints[1].Value) end
+	return s
+end
+FIX.SET_READ.SmokeEmitter = function(b)
+	local s, e = FIX.setReadAct(b), b:FindFirstChildWhichIsA("ParticleEmitter", true)
+	if not e then return s end
+	local sizes = e.Size.Keypoints
+	s.Length, s.Size, s.Spread = FIX.setNum(e.Lifetime.Min), FIX.setNum(sizes[#sizes].Value), FIX.setNum(e.SpreadAngle.X)
+	s.Transparency, s.Locked = FIX.setNum(e.Transparency.Keypoints[1].Value), e.LockedToPart == true
+	-- (once it smokes, the game changes these two together)
+	local model = FIX.setModel("SmokeEmitter", "ParticleEmitter")
+	if model and math.abs(e.RotSpeed.Max - model.RotSpeed.Max) < 0.01 then s.Fixed = e.VelocityInheritance < 0.1 end
+	return s
+end
+FIX.SET_READ.Horn = function(b)
+	local sound = b:FindFirstChildWhichIsA("Sound", true)
+	return sound and { Pitch = FIX.setNum(sound.PlaybackSpeed) } or {}
+end
+-- (the one switch of all that comes over as it is)
+FIX.SET_READ.Camera = function(b)
+	local cfg = b:FindFirstChild("Configuration")
+	local v = cfg and cfg:FindFirstChild("3rd Person")
+	return v and v:IsA("BoolValue") and { ["3rd Person"] = v.Value } or {}
+end
+
+-- Suspension: its spring's stiffness (x1000), damping, coils, thickness and free length. (Every one has its length limit on, whatever its owner chose.)
 FIX.SET_READ.SuspensionBlock = function(b)
 	local sp = FIX.setChild(b, "Spring", "SpringConstraint")
 	if not sp then return {} end
 	return { Stiffness = FIX.setNum(sp.Stiffness / 1000), Damping = FIX.setNum(sp.Damping), Coils = FIX.setNum(sp.Coils),
-		Thickness = FIX.setNum(sp.Thickness), ["Length Limit"] = sp.LimitsEnabled == true }
+		Thickness = FIX.setNum(sp.Thickness), ["Free Length"] = FIX.setNum(sp.FreeLength) }
 end
 FIX.SET_READ.Rope = function(b)
 	local r = FIX.setChild(b, "Rope", "RopeConstraint")
@@ -9854,25 +10445,63 @@ function FIX.setReadFriction(partName)
 	return function(b)
 		local p = FIX.setChild(b, partName, "BasePart")
 		local okP, props = pcall(function() return p and p.CurrentPhysicalProperties end)
-		if not (okP and props) then return {} end
-		return { Friction = FIX.setNum(props.Friction) }
+		local s = okP and props and { Friction = FIX.setNum(props.Friction) } or {}
+		-- (a wheel that collides is steered by a hinge, the others by an old motor joint)
+		local steer = b.Name == "Wheel" and b:FindFirstChild("SteerMotor")
+		if steer then s.Collision = steer:IsA("HingeConstraint") end
+		return FIX.setUsedOn(b, s)
 	end
 end
 FIX.SET_READ.Wheel = FIX.setReadFriction("Wheel")
 FIX.SET_READ.FrictionBlock = FIX.setReadFriction("BlockStd")
 
+-- A conveyor: while it runs, the pattern on its belt moves at 3 x its speed.
+function FIX.setReadBelt(b)
+	local s, beam = {}, b:FindFirstChildWhichIsA("Beam", true)
+	local v = beam and math.abs(tonumber(beam.TextureSpeed) or 0) or 0
+	if v > 0 and b:GetAttribute("Moving") == true then s.Speed = FIX.setNum(v / 3) end
+	return s
+end
+FIX.SET_READ.Conveyor = FIX.setReadBelt
+FIX.SET_READ.ConveyorWedge = FIX.setReadBelt
+
+-- These show nothing until they are used (see 71_usage.lua).
+function FIX.setReadUsed(b) return FIX.setUsedOn(b, {}) end
+FIX.SET_ENGINES = { "SmallProp", "Propeller", "WaterPropeller1x2", "WaterPropeller2", "WaterPropeller2x2", "SmallJet", "LargeJet", "RocketEngine", "LargeRocketEngine", "OPRocketEngine" }
+for _, n in ipairs(FIX.SET_ENGINES) do FIX.SET_READ[n] = FIX.setReadUsed end
+for _, n in ipairs({ "TrainWheel2", "ParachuteBlock2ElectricBoogaloo", "SpringBlock" }) do FIX.SET_READ[n] = FIX.setReadUsed end
+
 -- Compress blocks and angle locks act once (squeeze, lock). MEASURED (7629): the game marks a compress block Started when it is told to act, and
 -- compress blocks and angle locks Done when they have acted. All powered ones are told together, 0.6 s after the plane has loaded, but compress
 -- blocks then squeeze one after another, some 55 a second: the last of 222 was done 4 s after it had been told. So on a big plane it counts when a
 -- block was told, not when it acted. The others are told when their key is pressed.
+-- Lights, trails and smoke emitters are switched on together with them (7632: 0.65 s after the plane has loaded), or by their key.
 FIX.SET_ACTS = { CompressionBlock = "Distance", AngleLock = "Angle" } -- (and the setting that shows only once they have acted)
 FIX.SET_MARKS = { "Started", "Done" }
+FIX.SET_SWITCH = { Light = "Light", HalfLight = "Light", SpotLight = "Light", WingLight = "Light", Trail = "Trail", SmokeEmitter = "ParticleEmitter" } -- (the part that goes on)
 FIX.setSeen = FIX.setSeen or setmetatable({}, { __mode = "k" })
 function FIX.setTold(b)
+	local class = FIX.SET_SWITCH[b.Name]
+	if class == "Light" then return (FIX.setLit(b)) end
+	if class then
+		local d = b:FindFirstChildWhichIsA(class, true)
+		return d ~= nil and d.Enabled == true
+	end
 	for _, mark in ipairs(FIX.SET_MARKS) do
 		if b:GetAttribute(mark) == true then return true end
 	end
 	return false
+end
+-- The signals that say that a block may have been told: { signal, ... }.
+function FIX.setTells(b)
+	local out, class = {}, FIX.SET_SWITCH[b.Name]
+	local d = class and b:FindFirstChildWhichIsA(class, true)
+	if d then
+		out[1] = d:GetPropertyChangedSignal("Enabled")
+		for _, p in ipairs(class == "Light" and { "Range", "Brightness", "Shadows" } or {}) do out[#out + 1] = d:GetPropertyChangedSignal(p) end
+	end
+	for _, mark in ipairs(class and {} or FIX.SET_MARKS) do out[#out + 1] = b:GetAttributeChangedSignal(mark) end
+	return out
 end
 
 -- Notes when a block is told to act. `fresh`: its plane is just coming in, so it cannot have been told by a key yet, and its time counts from
@@ -9886,21 +10515,29 @@ function FIX.setNote(b, fresh)
 	if not told then
 		pcall(function()
 			local conns = {}
-			for _, mark in ipairs(FIX.SET_MARKS) do
-				conns[#conns + 1] = b:GetAttributeChangedSignal(mark):Connect(function()
-					if seen.at == nil and FIX.setTold(b) then seen.at = os.clock() end
-					if seen.at ~= nil then
-						for _, c in ipairs(conns) do c:Disconnect() end
+			local light = FIX.SET_SWITCH[b.Name] == "Light" and b:FindFirstChildWhichIsA("Light", true)
+			local function letGo()
+				for i, c in pairs(conns) do conns[i] = nil c:Disconnect() end
+			end
+			for _, signal in ipairs(FIX.setTells(b)) do
+				conns[#conns + 1] = signal:Connect(function()
+					if seen.at == nil and FIX.setTold(b) then
+						seen.at = os.clock()
+						if light then task.delay(0.5, letGo) else letGo() end
 					end
+					-- (its values and whether it is on come one after the other)
+					if light and light.Enabled and seen.on == nil then seen.on = os.clock() - (seen.at or 0) < 0.4 end
 				end)
 			end
 		end)
 	end
 	return seen
 end
-function FIX.setLoaded(plane)
+function FIX.setLoaded(plane, late)
 	local now = os.clock()
 	for _, b in ipairs(plane:GetChildren()) do
+		if FIX.SET_SWITCH[b.Name] and b:IsA("Model") then FIX.setNote(b, true) end -- (only now all its parts are there for certain)
+		if b.Name == "MotorBlock" and not late then pcall(FIX.setWeldNote, b) end
 		local seen = FIX.setSeen[b]
 		if seen and seen.t0 == nil then seen.t0 = now end
 	end
@@ -9913,14 +10550,17 @@ function FIX.setDoneHow(b)
 	if seen.was then return nil end
 	local told = seen.at ~= nil or FIX.setTold(b)
 	local after = seen.t0 and (seen.at or os.clock()) - seen.t0 or 0
-	if told then return after <= FIX.SET.SPAWN_DONE and "spawn" or "key" end
-	return after > FIX.SET.SPAWN_DONE and "waiting" or nil
+	local limit = FIX.SET_SWITCH[b.Name] and FIX.SET.SPAWN_ON or FIX.SET.SPAWN_DONE
+	if told then return after <= limit and "spawn" or "key" end
+	return after > limit and "waiting" or nil
 end
--- { Powered } as far as it is known, and whether what it did shows by now.
+-- { Powered } as far as it is known, and whether what it did shows by now. A compress block or an angle lock that is not Powered brings the key that sets
+-- it off, the others have none (MEASURED: right in 90 of 90 looks, and from the first moment on). When it acted says it for the rest.
 function FIX.setReadAct(b)
-	local how = FIX.setDoneHow(b)
+	local how, keys = FIX.setDoneHow(b), b:FindFirstChild("Events")
 	local s = {}
-	if how then s.Powered = how == "spawn" end
+	if keys and FIX.SET_ACTS[b.Name] and keys:FindFirstChild("Compress") then s.Powered = false
+	elseif how then s.Powered = how == "spawn" end
 	return s, b:GetAttribute("Done") == true
 end
 -- A compress block: squeezed, its part is 2.5 x (1 + Distance) tall (measured: Distance 1 -> 5, 0.5 -> 3.75).
@@ -9930,6 +10570,7 @@ FIX.SET_READ.CompressionBlock = function(b)
 	if c then
 		local d = c.Size.Y / 2.5 - 1
 		if d >= -0.55 and d <= 1.05 then s.Distance = FIX.setNum(math.clamp(d, -0.5, 1)) end
+		s["Can Collide"], s.Transparent = c.CanCollide == true, (tonumber(c.Transparency) or 0) > 0.99
 	end
 	return s
 end
@@ -9942,6 +10583,7 @@ FIX.SET_READ.AngleLock = function(b)
 		local _, _, z = m.CFrame:ToObjectSpace(o.CFrame):ToEulerAnglesXYZ()
 		local a = math.deg(z) + 90
 		if a >= -90.5 and a <= 90.5 then s.Angle = FIX.setNum(math.clamp(a, -90, 90)) end
+		s["Can Collide"], s.Transparent = m.CanCollide == true, (tonumber(m.Transparency) or 0) > 0.99
 	end
 	return s
 end
@@ -9950,13 +10592,18 @@ end
 -- MEASURED (7630): all blocks are there within a tenth of a second, standing where they were built, but the plane says that it has loaded only 1
 -- to 3 s after that, and by then a compress block that acts at spawn has moved everything behind it. (Up to 7626 it acted later than that.)
 -- From the same moment on it is noted when a compress block or an angle lock is told to act.
-function FIX.placesOf(plane, places)
+-- `born` gets their turn as well (for the picture of the spawned build, see FIX.poseTake).
+function FIX.placesOf(plane, places, born)
 	local seat = plane:FindFirstChild(GAME.SEAT)
 	local frame = seat and seat:IsA("Model") and seat:GetPivot()
 	for _, b in ipairs(plane:GetChildren()) do
 		if places[b] == nil and b:IsA("Model") then
 			if FIX.SET_ACTS[b.Name] then FIX.setNote(b, true) end
-			if frame then places[b] = frame:PointToObjectSpace(b:GetPivot().Position) end
+			if frame then
+				local at = frame:ToObjectSpace(b:GetPivot())
+				places[b] = at.Position
+				if born then born[b] = at end
+			end
 		end
 	end
 	return places
@@ -9967,7 +10614,7 @@ function FIX.readBlock(b, frame)
 	local read = b:IsA("Model") and FIX.SET_READ[b.Name]
 	if not read then return nil end
 	local ok, set = pcall(read, b)
-	if not (ok and type(set) == "table" and (next(set) ~= nil or FIX.SET_ACTS[b.Name])) then return nil end -- (those show theirs a little later)
+	if not (ok and type(set) == "table" and (next(set) ~= nil or FIX.setLater(b.Name))) then return nil end
 	local okAt, at = pcall(function() return frame:PointToObjectSpace(b:GetPivot().Position) end)
 	if not okAt then return nil end
 	return { name = b.Name, at = at, set = set, inst = b }
@@ -10010,48 +10657,76 @@ function FIX.setMerge(list, more)
 end
 
 ---- how far the settings of a plane or a build are
--- What a block's settings still miss that only shows later: "speed" (a motor's speed shows only while its key is held), "angle" (a servo motor's
--- angle shows once its key was used) or "act" (a powered compress block or angle lock that has not had its turn yet). nil when everything
--- that can show for it has shown.
+-- The setting of a block that shows only when it is used, and what is missing until then.
+FIX.SET_NEED = { MotorBlock = { "Speed", "speed" }, PistonStd = { "Distance", "piston" }, HalfPistonStd = { "Distance", "piston" }, Wheel = { "Speed", "wheel" }, TrainWheel2 = { "Speed", "wheel" },
+	Conveyor = { "Speed", "belt" }, ConveyorWedge = { "Speed", "belt" }, ParachuteBlock2ElectricBoogaloo = { "Size", "chute" } }
+for name, class in pairs(FIX.SET_SWITCH) do
+	if class == "Light" then FIX.SET_NEED[name] = { "Brightness", "light" } end
+end
+FIX.SET_EXTRA = { SpringBlock = true } -- (what these show is a bonus: with nothing read they are not counted as unfinished)
+for _, name in ipairs(FIX.SET_ENGINES) do FIX.SET_EXTRA[name] = true end
+FIX.MISSING = { { "speed", "the speed of %d motor%s" }, { "angle", "the angle of %d servo motor%s" }, { "act", "the size of %d compress block%s or angle lock%s" },
+	{ "piston", "the reach of %d piston%s" }, { "wheel", "the speed of %d wheel%s" }, { "belt", "the speed of %d conveyor%s" }, { "light", "the brightness of %d light%s" },
+	{ "chute", "the size of %d parachute%s" } }
+
+-- What a block's settings still miss that only shows later (one of FIX.MISSING), or nil when everything that can show for it has shown.
 function FIX.setNeed(name, set)
 	set = set or {}
-	if name == "MotorBlock" and set.Speed == nil then return "speed" end
-	if name == "MotorBlock2" and set.Speed ~= nil and set[".MaxAngle"] == nil then return "angle" end
-	local shows = FIX.SET_ACTS[name]
+	local need, shows = FIX.SET_NEED[name], FIX.SET_ACTS[name]
+	if need and set[need[1]] == nil then return need[2] end
+	if name == "MotorBlock2" then
+		if set[".MaxAngle"] == nil then return set.Speed ~= nil and "angle" or nil end -- (read by an older version)
+		return set.Servo == true and set.Speed == nil and "speed" or nil
+	end
 	if shows and set.Powered ~= false and set[shows] == nil then return "act" end
 	return nil
 end
--- Are there compress blocks or angle locks in the list that a key can still set off? (What they do shows then.)
+-- Can a block of this kind show more once it is used, or a moment after it has spawned?
+function FIX.setLater(name) return (FIX.SET_NEED[name] or FIX.SET_ACTS[name] or FIX.SET_USE[name] or FIX.SET_SWITCH[name]) ~= nil end
+-- Is there a block in the list that can still show something? (A compress block that a key can still set off, a wheel that may yet go faster.)
 function FIX.setCanAct(list)
 	for _, b in ipairs(list) do
 		local shows = FIX.SET_ACTS[b.name]
-		if shows and b.set[shows] == nil then return true end
+		local use = FIX.SET_USE[b.name] -- (what motors show in use comes along with what they lack until then: see FIX.setNeed)
+		if use and use ~= "spin" and use ~= "aim" or shows and b.set[shows] == nil then return true end
 	end
 	return false
 end
+-- Counts blocks with settings by how far they are: { total (or cap), done, and one number for each of FIX.MISSING }.
+function FIX.setCounter()
+	local t = { total = 0, done = 0 }
+	for _, m in ipairs(FIX.MISSING) do t[m[1]] = 0 end
+	return t
+end
+function FIX.setCountIn(t, name, set)
+	if FIX.SET_EXTRA[name] and next(set) == nil then return end
+	local need = FIX.setNeed(name, set)
+	t.total = t.total + 1
+	if need then t[need] = t[need] + 1 else t.done = t.done + 1 end
+end
 
--- How far the settings read off a player's plane are: nil when nothing was read, else { total, done, speed, angle, act (blocks still waiting
--- for those), ready, live (their plane is up and being watched), late (read while it was already flying), at }.
+-- How far the settings read off a player's plane are: nil when nothing was read, else { total, done, what is missing (see FIX.setCounter), ready,
+-- live (their plane is up and being watched), late (read while it was already flying), at }.
 function FIX.setState(owner)
 	local e = owner and FIX.book[owner]
 	if not e then return nil end
-	local st = { total = #e.list, done = 0, speed = 0, angle = 0, act = 0, at = e.at, late = e.late or nil, live = FIX.setsLive[owner] ~= nil }
-	for _, b in ipairs(e.list) do
-		local need = FIX.setNeed(b.name, b.set)
-		if need then st[need] = st[need] + 1 else st.done = st.done + 1 end
-	end
+	local st = FIX.setCounter()
+	st.at, st.late, st.live = e.at, e.late or nil, FIX.setsLive[owner] ~= nil
+	for _, b in ipairs(e.list) do FIX.setCountIn(st, b.name, b.set) end
 	st.complete = st.total > 0 and st.done == st.total
 	st.ready = st.complete and not st.late -- (a look taken mid-flight may be off where parts had moved: never called ready)
 	return st
 end
 
--- "the speed of 3 motors and the angle of 1 servo motor". `t`: { speed, angle, act } as FIX.setState and FIX.setTally count them.
+-- "the speed of 3 motors, the reach of 2 pistons and the angle of 1 servo motor". `t`: as FIX.setState and FIX.setTally count them.
 function FIX.setMissText(t)
 	local parts = {}
-	if t.speed > 0 then parts[#parts + 1] = ("the speed of %d motor%s"):format(t.speed, t.speed == 1 and "" or "s") end
-	if t.angle > 0 then parts[#parts + 1] = ("the angle of %d servo motor%s"):format(t.angle, t.angle == 1 and "" or "s") end
-	if t.act > 0 then parts[#parts + 1] = ("the size of %d compress block%s or angle lock%s"):format(t.act, t.act == 1 and "" or "s", t.act == 1 and "" or "s") end
-	return table.concat(parts, " and ")
+	for _, m in ipairs(FIX.MISSING) do
+		local n = t[m[1]] or 0
+		if n > 0 then parts[#parts + 1] = m[2]:format(n, n == 1 and "" or "s", n == 1 and "" or "s") end
+	end
+	local last = table.remove(parts)
+	return #parts > 0 and table.concat(parts, ", ") .. " and " .. last or last or ""
 end
 
 -- The Settings line of a player's build you picked.
@@ -10065,32 +10740,32 @@ function FIX.setStateText(owner)
 		text = ("Settings: ready. All %d blocks with settings were read off their plane (%s)."):format(st.total, FIX.ago(st.at))
 	elseif st.complete then
 		text = ("Settings: %d blocks read (%s), but mid-flight: their plane was already flying when the script started, so blocks on parts that had moved may not line up with their build. When they spawn again while you are here, a full read replaces it."):format(st.total, FIX.ago(st.at))
-		return text .. " Copy settings sets what lines up; keys are never copied."
+		return text .. " Copy settings sets what lines up; another player's keys never show."
 	else
 		text = ("Settings: %d of %d blocks complete (%s). Still missing %s."):format(st.done, st.total, FIX.ago(st.at), FIX.setMissText(st))
-		if st.speed + st.angle > 0 then text = text .. " Motors show theirs only when they use those keys." end
+		if st.done + st.act < st.total then text = text .. " That shows only while they use it." end
 		text = text .. (st.live and " Their plane is up and being watched."
 			or " They come in the next time this player flies and uses them while you are here.")
 	end
 	if st.late then
 		text = text .. " (Read while their plane was already flying, so blocks on moving parts may not line up. A fresh spawn gives a full read.)"
 	end
-	return text .. " Copy settings sets what is there; keys are never copied."
+	return text .. " Copy settings sets what is there; another player's keys never show."
 end
 
 -- How many blocks of a saved build can have settings (cap), have some (with), and have all that can show (done).
 -- MEASURED (7629): a text block without a text is not on the flying plane at all. So once settings were read, one that had nothing does not count.
 function FIX.setTally(snap)
-	local t, blank = { cap = 0, with = 0, done = 0, speed = 0, angle = 0, act = 0 }, 0
+	local t, blank = FIX.setCounter(), 0
+	t.cap, t.with = 0, 0
 	for _, r in ipairs(snap and snap.records or {}) do
 		if FIX.SET_READ[r.name] then
-			t.cap = t.cap + 1
 			if r.set and next(r.set) ~= nil then
-				t.with = t.with + 1
-				local need = FIX.setNeed(r.name, r.set)
-				if need then t[need] = t[need] + 1 else t.done = t.done + 1 end
-			elseif FIX.SET_READ[r.name] == FIX.setReadText then
-				blank = blank + 1
+				t.cap, t.with = t.cap + 1, t.with + 1
+				FIX.setCountIn(t, r.name, r.set)
+			elseif not FIX.SET_EXTRA[r.name] then
+				t.cap = t.cap + 1
+				if FIX.SET_READ[r.name] == FIX.setReadText then blank = blank + 1 end
 			end
 		end
 	end
@@ -10100,17 +10775,22 @@ end
 
 -- The Settings line of a saved build you picked (nil when it has none).
 function FIX.setsSavedText(snap)
+	if snap.full then
+		local n = FIX.setCount(snap)
+		if n == 0 then return "Settings: every block has the game's standard ones, so there is nothing to copy." end
+		return ("Settings: complete. %d block%s with settings of %s own, keys included: this was saved from the builder's own plot."):format(n, n == 1 and "" or "s", n == 1 and "its" or "their")
+	end
 	local t = FIX.setTally(snap)
 	if t.with == 0 then return nil end
 	if t.done == t.cap then
-		return ("Settings: ready. All %d blocks with settings have theirs; Copy settings sets them on your copy (keys are not included)."):format(t.cap)
+		return ("Settings: ready. All %d blocks with settings have theirs; Copy settings sets them on your copy (another player's keys never show)."):format(t.cap)
 			.. FIX.retypeNote(snap)
 	end
 	local bits = {}
-	if t.speed + t.angle + t.act > 0 then bits[#bits + 1] = "still missing " .. FIX.setMissText(t) end
+	if t.done < t.with then bits[#bits + 1] = "still missing " .. FIX.setMissText(t) end
 	if t.cap > t.with then bits[#bits + 1] = ("%d block%s had nothing read"):format(t.cap - t.with, t.cap - t.with == 1 and "" or "s") end
 	local who = (snap.source and snap.source ~= "") and snap.source or "its owner"
-	return ("Settings: %d of %d blocks complete (%s). The rest come in when %s flies and uses those keys while you are here. Copy settings sets what is there (keys are not included)."):format(
+	return ("Settings: %d of %d blocks complete (%s). The rest comes in when %s flies and uses them while you are here. Copy settings sets what is there (another player's keys never show)."):format(
 		t.done, t.cap, table.concat(bits, "; "), who) .. FIX.retypeNote(snap)
 end
 
@@ -10120,6 +10800,28 @@ function FIX.retypeNote(snap)
 	if n <= 0 then return "" end
 	return (" Their plane showed which type %d look-alike block%s really %s (a parked servo motor looks just like a motor); this copy uses those."):format(
 		n, n == 1 and "" or "s", n == 1 and "is" or "are")
+end
+
+-- Things by the place where they are, for a quick "what is within MATCH of here" (a plane can have thousands of blocks, and comparing each with
+-- each took long enough to be felt). `add(place, thing)`; `near(place, look)` calls look(thing) for all that may be close enough.
+function FIX.placeIndex()
+	local cells, floor, R = {}, math.floor, FIX.SET.MATCH
+	local function key(x, y, z) return x * 73856093 + y * 19349663 + z * 83492791 end
+	local function add(p, thing)
+		local k = key(floor(p.X), floor(p.Y), floor(p.Z))
+		local c = cells[k]
+		if c then c[#c + 1] = thing else cells[k] = { thing } end
+	end
+	local function near(p, look)
+		for x = floor(p.X - R), floor(p.X + R) do
+			for y = floor(p.Y - R), floor(p.Y + R) do
+				for z = floor(p.Z - R), floor(p.Z + R) do
+					for _, thing in ipairs(cells[key(x, y, z)] or {}) do look(thing) end
+				end
+			end
+		end
+	end
+	return add, near
 end
 
 -- Puts `line` in place of the Settings line of a status text, or adds it.
@@ -10208,6 +10910,19 @@ function FIX.likeness(a, b)
 	return both / math.max(#a, #b, 1)
 end
 
+-- What was read before 4.0 has only the kinds of blocks that could be read then, so it is compared by those alone.
+FIX.SET_V4 = {}
+for _, n in ipairs({ "MotorBlock", "MotorBlock2", "HingeBlock", "PistonStd", "SmallPart", "SmallWedge", "SmallCylinder", "Text1x1", "Text1x2", "Text1x3", "Text2x2", "Text3x3",
+	"LaserGate", "ZoneSensor", "NumberDisplay", "Light", "HalfLight", "SpotLight", "WingLight", "SuspensionBlock", "Rope", "Rope2", "Wheel", "FrictionBlock", "CompressionBlock", "AngleLock" }) do FIX.SET_V4[n] = true end
+function FIX.setKnown(entry, blocks)
+	if not entry.v4 then return blocks end
+	local out = {}
+	for _, b in ipairs(blocks) do
+		if FIX.SET_V4[b.name] then out[#out + 1] = b end
+	end
+	return out
+end
+
 -- The flight of `owner` that was this build, or nil. One player flies many planes. MEASURED: another plane of the same player had a third of the
 -- blocks in common with a saved one, 13 of them in the very same spots, and it used to write its own values into those.
 function FIX.flightOf(owner, snap)
@@ -10217,7 +10932,7 @@ function FIX.flightOf(owner, snap)
 	end
 	local best, score = nil, 0
 	local function try(e)
-		local like = e and FIX.likeness(e.list, blocks) or 0
+		local like = e and FIX.likeness(e.list, FIX.setKnown(e, blocks)) or 0
 		if like > score then best, score = e, like end -- (just as much alike: the newer one stays)
 	end
 	try(FIX.book[owner])
@@ -10258,6 +10973,7 @@ end
 -- takes the type the plane shows in that spot: a parked servo motor looks just like a motor, a flying one says what it is.
 -- Returns how many blocks got settings, and how many changed type.
 function FIX.bookApply(snap, owner, fixTypes)
+	if snap and snap.full then return 0, 0 end -- (saved from its owner's own plot: complete, and what they flew before or after is not in it)
 	owner = owner or (snap and snap.source)
 	local entry = owner and snap and snap.records and FIX.flightOf(owner, snap)
 	if not entry then return 0, 0 end
@@ -10284,19 +11000,19 @@ function FIX.bookApply(snap, owner, fixTypes)
 	-- every pair that is close enough, the closest pairs first: a block always gets the reading taken right on it, even when another
 	-- reading (of a part that had moved, say) comes earlier in the list
 	local cands = {}
+	local add, near = FIX.placeIndex()
+	for _, list in pairs(byName) do
+		for _, r in ipairs(list) do add(r.rel.Position, r) end
+	end
 	for i, b in ipairs(entry.list) do
 		local want = seat.rel:PointToWorldSpace(b.at)
-		for name, list in pairs(byName) do
-			local same = name == b.name
-			if same or (fixTypes and FIX.sameShape(name, b.name)) then
-				for _, r in ipairs(list) do
-					if same or r.guess then
-						local d = (r.rel.Position - want).Magnitude
-						if d <= FIX.SET.MATCH then cands[#cands + 1] = { b = b, r = r, d = d, i = i, retype = not same } end
-					end
-				end
+		near(want, function(r)
+			local same = r.name == b.name
+			if same or (fixTypes and r.guess and FIX.sameShape(r.name, b.name)) then
+				local d = (r.rel.Position - want).Magnitude
+				if d <= FIX.SET.MATCH then cands[#cands + 1] = { b = b, r = r, d = d, i = i, retype = not same } end
 			end
-		end
+		end)
 	end
 	table.sort(cands, function(x, y)
 		if x.d ~= y.d then return x.d < y.d end
@@ -10317,6 +11033,10 @@ function FIX.bookApply(snap, owner, fixTypes)
 			for k, v in pairs(not c.retype and c.r.set or {}) do
 				if set[k] == nil then set[k] = v end
 			end
+			-- (and what the parked build showed when it was saved is newer than a flight before that)
+			if c.r.look and (snap.stamp or 0) >= (entry.at or 0) then
+				for k, v in pairs(c.r.look) do set[k] = v end
+			end
 			c.r.set = next(set) ~= nil and set or nil
 			if next(c.b.set) ~= nil then n = n + 1 end
 		end
@@ -10326,6 +11046,25 @@ function FIX.bookApply(snap, owner, fixTypes)
 end
 
 function FIX.bookFile() return FIX.ROOT .. "/settings_book.json" end
+-- What a flying plane still shows comes in many times a second. The file, and the saved builds of that player, get it together: SAVE s after the
+-- first piece of news at the latest, and when the plane is gone.
+FIX.bookNews = {} -- [player] = true: there is something to put away
+function FIX.bookLater(owner)
+	FIX.bookNews[owner] = true
+	if FIX.bookTimer then return end
+	FIX.bookTimer = true
+	task.delay(FIX.SET.SAVE, function()
+		FIX.bookTimer = nil
+		if not FIX.dead then pcall(FIX.bookFlush) end
+	end)
+end
+function FIX.bookFlush()
+	if next(FIX.bookNews) == nil then return end
+	local who = FIX.bookNews
+	FIX.bookNews = {}
+	FIX.bookSave()
+	for owner in pairs(who) do FIX.bookGive(owner) end
+end
 function FIX.bookSave()
 	if FIX.dead or not FIX.canSave() then return end
 	local data = {}
@@ -10334,12 +11073,43 @@ function FIX.bookSave()
 		for _, b in ipairs(e.list) do
 			rows[#rows + 1] = { n = b.name, p = { FIX.setNum(b.at.X), FIX.setNum(b.at.Y), FIX.setNum(b.at.Z) }, s = b.set }
 		end
-		data[who] = { at = e.at, list = rows, v = 4, late = e.late or nil }
+		data[who] = { at = e.at, list = rows, v = e.v4 and 4 or 5, late = e.late or nil }
 	end
 	pcall(function()
 		FIX.ensureFolders()
-		writefile(FIX.bookFile(), game:GetService("HttpService"):JSONEncode(data))
+		-- (another account on this computer writes here too: what it read since stays)
+		local okT, there = pcall(function() return isfile(FIX.bookFile()) and readfile(FIX.bookFile()) or nil end)
+		if okT and there and there ~= FIX.bookText then
+			local n = 0
+			for _ in pairs(data) do n = n + 1 end
+			for who, e in pairs(FIX.jsonOf(there) or {}) do
+				if type(e) == "table" and (e.v == 4 or e.v == 5) and (data[who] and (tonumber(e.at) or 0) > (data[who].at or 0) or data[who] == nil and n < FIX.SET.KEEP) then
+					if data[who] == nil then n = n + 1 end
+					data[who] = e
+				end
+			end
+		end
+		FIX.bookText = game:GetService("HttpService"):JSONEncode(data)
+		writefile(FIX.bookFile(), FIX.bookText)
 	end)
+end
+-- (Up to 3.3 a trail that was on right away was taken for Powered. It is Toggle.)
+function FIX.setMendTrail(set)
+	if set.Powered ~= nil and set.Toggle == nil then set.Toggle, set.Powered = set.Powered, nil end
+end
+-- Version 3.3 took what the game's models show for settings once 7632 was out: a light that was off, a piston's speed and force. Those are taken out again.
+function FIX.setMend(name, set)
+	if FIX.SET_SWITCH[name] == "Light" then
+		local model = FIX.setModel(name, "Light")
+		if model and set.Shadows == model.Shadows and FIX.setEqual(set.Brightness, FIX.setNum(model.Brightness)) and FIX.setEqual(set.Range, FIX.setNum(model.Range)) then
+			set.Shadows, set.Brightness, set.Range, set.Angle = nil, nil, nil, nil
+		end
+	elseif name == "Trail" then
+		FIX.setMendTrail(set)
+	elseif name == "PistonStd" and set.Speed == 5 and set.MaxForce == 500 then
+		set.Speed, set.MaxForce = nil, nil
+	end
+	return set
 end
 function FIX.bookLoad()
 	local ok, text = pcall(readfile, FIX.bookFile())
@@ -10349,14 +11119,14 @@ function FIX.bookLoad()
 	-- (only lists kept by this version: 2.23 got extra copies of blocks off moving parts, and before v4 the places were taken when a plane had
 	-- loaded, when compress blocks may have moved its parts already. Saved builds keep what they got.)
 	for who, e in pairs(data) do
-		if type(e) == "table" and type(e.list) == "table" and e.v == 4 then
+		if type(e) == "table" and type(e.list) == "table" and (e.v == 4 or e.v == 5) then
 			local list = {}
 			for _, row in ipairs(e.list) do
 				if type(row) == "table" and type(row.n) == "string" and type(row.p) == "table" and type(row.s) == "table" then
-					list[#list + 1] = { name = row.n, at = Vector3.new(tonumber(row.p[1]) or 0, tonumber(row.p[2]) or 0, tonumber(row.p[3]) or 0), set = row.s }
+					list[#list + 1] = { name = row.n, at = Vector3.new(tonumber(row.p[1]) or 0, tonumber(row.p[2]) or 0, tonumber(row.p[3]) or 0), set = e.v == 4 and FIX.setMend(row.n, row.s) or row.s }
 				end
 			end
-			FIX.book[tostring(who)] = { at = tonumber(e.at) or 0, list = list, late = e.late == true or nil }
+			FIX.book[tostring(who)] = { at = tonumber(e.at) or 0, list = list, late = e.late == true or nil, v4 = e.v == 4 or nil }
 		end
 	end
 end
@@ -10369,23 +11139,34 @@ function FIX.bookPut(owner, list, during, flight, late)
 	local old = FIX.book[owner]
 	local before = FIX.setState(owner)
 	local wasReady = before ~= nil and before.ready -- (a new flight that is ready at once, like the last one, is no news)
-	local function hitIn(l, b)
-		if b.inst ~= nil then
-			for _, e in ipairs(l) do
-				if e.inst == b.inst then return e end
+	-- (finds a block in a list: the very same one, else the first of its kind in that place)
+	local function finder(l)
+		local byInst, add, near = {}, nil, nil
+		for i, e in ipairs(l) do
+			if e.inst ~= nil and byInst[e.inst] == nil then byInst[e.inst] = e end
+		end
+		return function(b)
+			if b.inst ~= nil then
+				if byInst[b.inst] then return byInst[b.inst] end
+				if during then return nil end -- (a block of this flight that was not seen before: no place to go by)
 			end
-			if during then return nil end -- (a block of this flight that was not seen before: no place to go by)
+			if not add then
+				add, near = FIX.placeIndex()
+				for i, e in ipairs(l) do add(e.at, { e = e, i = i }) end
+			end
+			local best
+			near(b.at, function(x)
+				if x.e.name == b.name and (x.e.at - b.at).Magnitude <= FIX.SET.MATCH and (not best or x.i < best.i) then best = x end
+			end)
+			return best and best.e
 		end
-		for _, e in ipairs(l) do
-			if e.name == b.name and (e.at - b.at).Magnitude <= FIX.SET.MATCH then return e end
-		end
-		return nil
 	end
 	if during and not (old and (flight == nil or old.flight == flight)) then return nil end -- (a plane that has been replaced since)
 	if during then
 		local changed = false
+		local hitIn = finder(old.list)
 		for _, b in ipairs(list) do
-			local hit = hitIn(old.list, b)
+			local hit = hitIn(b)
 			if hit then
 				for k, v in pairs(b.set) do
 					if not FIX.setEqual(hit.set[k], v) then hit.set[k] = v changed = true end
@@ -10399,7 +11180,7 @@ function FIX.bookPut(owner, list, during, flight, late)
 		old.at = os.time()
 		list = old.list
 	else
-		if old and FIX.likeness(old.list, list) < FIX.SET.SAME then
+		if old and FIX.likeness(old.list, FIX.setKnown(old, list)) < FIX.SET.SAME then
 			-- (another plane of theirs: the one before is kept for the builds you have or save of it, and this one may be back from before)
 			old.flight = nil
 			for _, b in ipairs(old.list) do b.inst = nil end
@@ -10408,7 +11189,7 @@ function FIX.bookPut(owner, list, during, flight, late)
 			table.insert(shelf, 1, old)
 			old = nil
 			for i = 2, #shelf do
-				if FIX.likeness(shelf[i].list, list) >= FIX.SET.SAME then
+				if FIX.likeness(shelf[i].list, FIX.setKnown(shelf[i], list)) >= FIX.SET.SAME then
 					old = table.remove(shelf, i)
 					break
 				end
@@ -10416,8 +11197,9 @@ function FIX.bookPut(owner, list, during, flight, late)
 			while #shelf > FIX.SET.SHELF do table.remove(shelf) end
 		end
 		if old then
+			local hitIn = finder(old.list)
 			for _, b in ipairs(list) do
-				local hit = hitIn(old.list, b)
+				local hit = hitIn(b)
 				for k, v in pairs(hit and hit.set or {}) do
 					if b.set[k] == nil then b.set[k] = v end
 				end
@@ -10431,10 +11213,31 @@ function FIX.bookPut(owner, list, during, flight, late)
 		table.sort(names, function(a, b) return (FIX.book[a].at or 0) < (FIX.book[b].at or 0) end)
 		for i = 1, #names - FIX.SET.KEEP do FIX.book[names[i]] = nil end
 	end
-	FIX.bookSave()
+	local added = 0
+	if during then
+		FIX.bookLater(owner)
+	else
+		FIX.bookNews[owner] = nil
+		FIX.bookSave()
+		added = FIX.bookGive(owner)
+	end
+	local kinds = {}
+	for _, b in ipairs(list) do kinds[b.name] = (kinds[b.name] or 0) + 1 end
+	local parts = {}
+	for k, v in pairs(kinds) do parts[#parts + 1] = ("%s x%d"):format(k, v) end
+	table.sort(parts)
+	FIX.trace(("settings %s %s's plane: %d blocks (%s)%s"):format(during and "added from" or "read off", owner, #list, table.concat(parts, ", "),
+		during and "" or ("; saved builds updated: %d"):format(added)))
+	pcall(FIX.setsNews, owner, wasReady, not during)
+	return added
+end
+
+-- Gives the saved builds of a player what was read off their plane. Returns how many of them changed.
+function FIX.bookGive(owner)
 	local added = 0
 	for id, snap in pairs(FIX.lib) do
 		if snap.source == owner then
+			pcall(FIX.libFresh, id)
 			local before = {}
 			for i, r in ipairs(snap.records) do before[i] = r.set end
 			if FIX.bookApply(snap, owner) > 0 then
@@ -10444,62 +11247,69 @@ function FIX.bookPut(owner, list, during, flight, late)
 				end
 				if changed then
 					added = added + 1
-					local code = FIX.encode(snap)
-					FIX.libCode[id] = code
-					if FIX.canSave() then
-						pcall(function()
-							FIX.ensureFolders()
-							writefile(FIX.ROOT .. "/library/" .. id .. ".pcb", code)
-						end)
-					end
+					FIX.libWrite(id)
 				end
 			end
 		end
 	end
-	local kinds = {}
-	for _, b in ipairs(list) do kinds[b.name] = (kinds[b.name] or 0) + 1 end
-	local parts = {}
-	for k, v in pairs(kinds) do parts[#parts + 1] = ("%s x%d"):format(k, v) end
-	table.sort(parts)
-	FIX.trace(("settings %s %s's plane: %d blocks (%s); saved builds updated: %d"):format(during and "added from" or "read off", owner, #list,
-		table.concat(parts, ", "), added))
-	pcall(FIX.setsNews, owner, wasReady, not during)
 	return added
 end
 
--- The values that a block's keys drive: a motor's speed shows only while its key is held (a locked motor is a motor only then), a
--- servo motor's angle once its key was used. Measured on other players' planes: these changes reach your game as they happen.
-FIX.SET_KEYS = { MotorBlock = { "AngularVelocity", "ActuatorType" }, MotorBlock2 = { "UpperAngle", "LimitsEnabled" } }
+-- The values that change when a block is used: { the class of the part that has them, the values }. Measured on other players' planes: these changes reach
+-- your game as they happen.
+FIX.SET_KEYS = { MotorBlock = { "HingeConstraint", "AngularVelocity", "ActuatorType" }, MotorBlock2 = { "HingeConstraint", "TargetAngle", "AngularSpeed", "UpperAngle", "LimitsEnabled" },
+	PistonStd = { "WeldConstraint", "Enabled" }, HalfPistonStd = { "WeldConstraint", "Enabled" }, Conveyor = { "Beam", "TextureSpeed" }, ConveyorWedge = { "Beam", "TextureSpeed" } }
+for name, class in pairs(FIX.SET_SWITCH) do
+	if class == "Light" then FIX.SET_KEYS[name] = { "Light", "Range", "Brightness" } end -- (not Enabled: one that flickers changes that all the time)
+end
 
--- Looks at a block of a flying plane again the moment one of the values its keys drive changes, and adds what it finds to `got`.
--- The connections go into `conns`.
+-- Looks at a block of a flying plane again the moment one of the values its keys drive changes, or when it was seen to be used (FIX.useWatch), and adds
+-- what it finds to `got`. The connections go into `conns`.
 function FIX.watchKeys(plane, got, conns)
 	local seat = plane:FindFirstChild(GAME.SEAT)
 	if not (seat and seat:IsA("Model")) then return end
 	local later = task.defer or task.spawn
+	local function read(b)
+		if not (b.Parent and seat.Parent) then return end
+		local okF, frame = pcall(function() return seat:GetPivot() end)
+		local one = okF and FIX.readBlock(b, frame)
+		if one then got[#got + 1] = one end
+	end
 	for _, b in ipairs(plane:GetChildren()) do
-		local props = b:IsA("Model") and FIX.SET_KEYS[b.Name]
-		local h = props and b:FindFirstChild("HingeConstraint")
+		local keys = b:IsA("Model") and FIX.SET_KEYS[b.Name]
+		local h = keys and b:FindFirstChildWhichIsA(keys[1], true)
 		local acts = b:IsA("Model") and FIX.SET_ACTS[b.Name]
-		if (h and h:IsA("HingeConstraint")) or acts then
+		if h or acts then
 			local queued = false
 			local function seen()
 				if queued then return end
 				queued = true
 				later(function() -- (once the change has fully come in: a key changes more than one value)
 					queued = false
-					if not (b.Parent and seat.Parent) then return end
-					local okF, frame = pcall(function() return seat:GetPivot() end)
-					local one = okF and FIX.readBlock(b, frame)
-					if one then got[#got + 1] = one end
+					read(b)
 				end)
 			end
-			if h and h:IsA("HingeConstraint") then
-				for _, p in ipairs(props) do conns[#conns + 1] = h:GetPropertyChangedSignal(p):Connect(seen) end
+			if h then
+				for i = 2, #keys do conns[#conns + 1] = h:GetPropertyChangedSignal(keys[i]):Connect(seen) end
 			end
 			for _, mark in ipairs(acts and FIX.SET_MARKS or {}) do conns[#conns + 1] = b:GetAttributeChangedSignal(mark):Connect(seen) end
 		end
 	end
+	task.spawn(FIX.useWatch, plane, read)
+end
+
+-- Looks again at the blocks of a flight that still have something to show. Returns what it read.
+function FIX.readAgain(entry, plane)
+	local out = {}
+	local seat = plane:FindFirstChild(GAME.SEAT)
+	if not (seat and seat:IsA("Model")) then return out end
+	local frame = seat:GetPivot()
+	for _, e in ipairs(entry.list) do
+		if e.inst and e.inst.Parent and (FIX.setNeed(e.name, e.set) or FIX.SET_SWITCH[e.name] and e.set.Powered == nil and e.set.Toggle == nil) then
+			out[#out + 1] = FIX.readBlock(e.inst, frame)
+		end
+	end
+	return out
 end
 
 -- Reads one flying plane: once it has loaded (and once more a little later), then a block again whenever a key changes it, and the
@@ -10508,8 +11318,8 @@ function FIX.watchPlane(plane, owner, late)
 	local kept = FIX.book[owner]
 	if late and kept and not kept.late then return end -- (what was read at a spawn is better than a look at a plane mid-flight)
 	-- The places are taken while the plane is still coming in, the settings the moment it has finished loading (see FIX.placesOf).
-	local places = not late and {} or nil
-	if places then pcall(FIX.placesOf, plane, places) end
+	local places, born = not late and {} or nil, not late and {} or nil
+	if places then pcall(FIX.placesOf, plane, places, born) end
 	if not plane:GetAttribute("FinishedLoading") then
 		local loaded = false
 		local okC, conn = pcall(function()
@@ -10518,24 +11328,29 @@ function FIX.watchPlane(plane, owner, late)
 		local stop = os.clock() + FIX.SET.WAIT
 		repeat
 			task.wait()
-			if places then pcall(FIX.placesOf, plane, places) end
+			if places then pcall(FIX.placesOf, plane, places, born) end
 		until loaded or FIX.dead or not plane.Parent or plane:GetAttribute("FinishedLoading") or os.clock() > stop
 		if okC and conn then pcall(function() conn:Disconnect() end) end
 	end
 	if FIX.dead or not plane.Parent then return end
-	pcall(FIX.setLoaded, plane)
+	pcall(FIX.setLoaded, plane, late)
+	if born then task.spawn(FIX.poseWatch, plane, owner, born) end
+	if not late then task.wait(0.12) end -- (MEASURED: the welds of locked motors come on in the moment after that)
 	local ok, list = pcall(FIX.readPlane, plane, places)
 	if not (ok and list and #list > 0) then return end
+	local got, conns = {}, {} -- (what changes from now on, looked at the moment it does)
+	pcall(FIX.watchKeys, plane, got, conns)
+	local function letGo()
+		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	end
 	task.wait(FIX.SET.AGAIN)
-	if FIX.dead then return end
+	if FIX.dead then letGo() return end
 	if plane.Parent then -- (a second look: newer values for the same blocks; the first look's places are kept)
 		local ok2, again = pcall(FIX.readPlane, plane)
 		if ok2 and again then FIX.setMerge(list, again) end
 	end
 	FIX.setsLive[owner] = plane
 	pcall(FIX.bookPut, owner, list, false, plane, late)
-	local got, conns = {}, {}
-	pcall(FIX.watchKeys, plane, got, conns)
 	-- (what comes in is put away together: a big plane changes many times a second while its compress blocks squeeze, and each time the saved
 	-- builds of that player are matched and written)
 	local started, last, put = os.clock(), os.clock(), 0
@@ -10555,12 +11370,15 @@ function FIX.watchPlane(plane, owner, late)
 		if #got > 0 and now - put >= FIX.SET.BATCH then putAway() end
 		if not st.complete and now - started < FIX.SET.WATCH and now - last >= FIX.SET.EVERY then
 			last = now
-			local ok3, more = pcall(FIX.readPlane, plane)
+			local ok3, more = pcall(FIX.readAgain, e, plane)
 			if ok3 and more and #more > 0 then pcall(FIX.bookPut, owner, more, true, plane) end
 		end
 	end
-	if not FIX.dead then putAway() end
-	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	if not FIX.dead then
+		putAway()
+		if FIX.bookNews[owner] then pcall(FIX.bookFlush) end
+	end
+	letGo()
 	if FIX.setsLive[owner] == plane then FIX.setsLive[owner] = nil end
 	local e = FIX.book[owner]
 	if e and e.flight == plane then -- (the plane is done with: its blocks are let go)
@@ -10575,7 +11393,10 @@ function FIX.watchPlanes()
 	local function look(plane, late)
 		if not (plane:IsA("Model") and plane.Name:match(" Aircraft$")) then return end
 		local owner = plane.Name:gsub(" Aircraft$", "")
-		if owner == lp.Name and not FIX.bookSelf then return end
+		if owner == lp.Name and not FIX.bookSelf then
+			if not late then task.spawn(FIX.watchOwn, plane) end
+			return
+		end
 		task.spawn(FIX.watchPlane, plane, owner, late)
 	end
 	connect(workspace.ChildAdded, function(c) look(c, nil) end)
@@ -10588,6 +11409,7 @@ function FIX.autoSettings(src)
 	if FIX.settings.autoSets == false or type(src) ~= "table" or not src.records then return false end
 	pcall(FIX.bookApply, src)
 	if FIX.setCount(src) == 0 then
+		if src.full then return false end -- (nothing to set: every block has the game's standard settings)
 		local who = (src.source and src.source ~= "") and src.source or "its owner"
 		out.Text = out.Text .. ("\nSettings: none read for this build yet, so none were copied. When %s spawns their plane while you are here, their row under Players says \"Settings ready\" once all of them have shown; then press Copy settings."):format(who)
 		return false
@@ -10601,10 +11423,246 @@ function FIX.autoSettings(src)
 	return true
 end
 
+---------------------------------------------------------------- settings that show only in how a block is used
+-- MEASURED (7632), one account flying, the other looking on: the speeds of a plane's parts come over exactly as the pilot's own game has them (the arm of a
+-- piston set to 5 moves at 5.00, a wheel set to 3 turns at 66.0 radians a second), while their places arrive a little late and unevenly. So speeds are
+-- read off the parts, never worked out from how far they got.
+--   Piston: how fast its arm moves against its block is its Speed, how far it is out when it rests its Distance. Something in its way makes it rest
+--		earlier, so the farthest rest counts.
+--   Wheel, train wheel: they turn at 22 x Speed. One that only rolls along turns slower, so the fastest speed that stands out counts.
+--   Parachute: open, its canopy is 40/27 x Size wide; run out, its rope is 3 x Length long.
+--   Spring: it rests at Length + 0.05, but its parts stop it at 7.5, and pulled in again it rests at 2.5: only what is between those counts.
+--   Motor: with Velocity on nothing of its own shows, but its parts turn faster and faster, up to 100 radians a second.
+--   Servo motor: with Servo off it follows the pilot's mouse. Its parts turn while its hinge still says 0.
+--   Engine: its sound follows its power. With On/Off Only Mode it jumps from the least to the most at once, otherwise it climbs in small steps.
+FIX.USE = { EVERY = 1 / 15, REST = 0.4, SAME = 8, LONG = 0.06, JUMP = 0.6 }
+FIX.SET_USE = { PistonStd = "slide", HalfPistonStd = "slide", SpringBlock = "spring", Wheel = "wheel", TrainWheel2 = "wheel", MotorBlock = "spin", MotorBlock2 = "aim", ParachuteBlock2ElectricBoogaloo = "chute" }
+for _, n in ipairs(FIX.SET_ENGINES) do FIX.SET_USE[n] = "engine" end
+
+-- People type 5, 2.5 or 0.25: a measured number that is a hair away from such a one is that one. Returns it, and whether it was.
+function FIX.useRound(x, near)
+	for _, step in ipairs({ 0.1, 0.05 }) do
+		local r = math.floor(x / step + 0.5) * step
+		if math.abs(x - r) <= (near or 0.012) then return FIX.setNum(r), true end
+	end
+	return math.floor(x * 100 + 0.5) / 100, false
+end
+
+-- What to look at on one block, or nil. (Its parts have to be there: this is asked once the plane has loaded.)
+function FIX.useSetup(b)
+	local kind = b:IsA("Model") and FIX.SET_USE[b.Name]
+	if not kind then return nil end
+	local u = { b = b, kind = kind }
+	if kind == "slide" then
+		local c = FIX.setChild(b, "Prismatic", "PrismaticConstraint") or b:FindFirstChild("Prismatic2")
+		u.base, u.part = FIX.setChild(b, "Block", "BasePart"), FIX.setChild(b, "Arm", "BasePart")
+		u.from, u.to = c and c.Attachment0, c and c.Attachment1
+		return u.base and u.part and u.from and u.to and u or nil
+	elseif kind == "spring" then
+		local c = FIX.setChild(b, "Spring", "SpringConstraint")
+		u.from, u.to = c and c.Attachment0, c and c.Attachment1
+		return u.from and u.to and u or nil
+	elseif kind == "spin" or kind == "aim" then
+		u.base, u.part, u.hinge = FIX.setChild(b, "Main", "BasePart"), FIX.setChild(b, "Other", "BasePart"), FIX.setChild(b, "HingeConstraint", "HingeConstraint")
+		return u.base and u.part and u.hinge and u or nil
+	elseif kind == "wheel" then
+		u.base = b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart")
+		u.part = FIX.setChild(b, "Wheel", "BasePart")
+		if u.base and (u.part == nil or u.part == u.base) then
+			local root
+			u.part, root = nil, u.base.AssemblyRootPart
+			for _, d in ipairs(b:GetDescendants()) do
+				if d:IsA("BasePart") and d.AssemblyRootPart ~= root then u.part = d break end
+			end
+		end
+		return u.base and u.part and u or nil
+	elseif kind == "chute" then
+		local canopy = b:FindFirstChild("Parachute", true)
+		u.canopy = canopy and canopy:IsA("BasePart") and canopy or nil
+		u.rope = FIX.setChild(b, "MainRope", "RopeConstraint")
+		return (u.canopy or u.rope) and u or nil
+	end
+	u.sound = b:FindFirstChild("EngineSound", true)
+	return u.sound and u.sound:IsA("Sound") and u or nil
+end
+
+-- Notes a setting that was found out. Returns whether it is news. `more`: only a bigger one counts. (One that the game does not allow is none: the arm of a
+-- weak piston can be pulled out farther than it is set to.)
+function FIX.useFound(u, key, v, more)
+	if type(v) == "number" then
+		local fit = FIX.setFit(u.b.Name, key, v)
+		if fit == nil or math.abs(fit - v) > 0.02 then return false end
+	end
+	local kept = FIX.setUsed[u.b] or {}
+	FIX.setUsed[u.b] = kept
+	local was = kept[key]
+	if was ~= nil and (FIX.setEqual(was, v) or more and v < was) then return false end
+	kept[key] = v
+	return true
+end
+
+-- One look at a block; `now` is the time. Each returns whether it found something new, and whether the block moves right now (it is looked at every frame then).
+FIX.useLook = {}
+-- A piston is followed from one rest to the next. Where it rests comes over right (MEASURED: 48 set at random). Its speed is harder: the game sends the
+-- speed of a part some ten times a second, yours keeps each one until the next is due and slides over to that. A speed that was kept for a moment is one that
+-- the piston really had, but it may have been starting or stopping just then. So one counts when it was kept for most of a way, or on two of them: speeds are typed
+-- in tenths, and the same one twice is no accident. (Many pistons never show theirs: locked ones jump, others move with a speed of 0. Then nothing is said.)
+function FIX.useLook.slide(u, now)
+	local d = (u.from.WorldPosition - u.to.WorldPosition).Magnitude
+	if u.d == nil or math.abs(d - u.d) > 0.01 then u.d, u.since = d, now end
+	local still = now - u.since
+	if u.kept == nil then -- at rest
+		if still >= 0.15 and (u.rest == nil or math.abs(d - u.rest) <= 0.06) then u.rest = d end
+		if u.rest and math.abs(d - u.rest) > 0.06 then u.kept, u.far, u.v, u.last, u.gone = {}, 0, nil, d, 0 end
+		if u.kept == nil then
+			if not u.trips or still < FIX.USE.REST or d <= 0.12 then return false, false end
+			local r, round = FIX.useRound(d)
+			if not round then -- (a locked one can stop a hair too far out: a number that nobody types counts when it has rested there twice)
+				if u.odd == nil or math.abs(u.odd - r) > 0.011 then u.odd, u.oddTrip = r, u.trips end
+				if u.oddTrip == u.trips then return false, false end
+			end
+			return FIX.useFound(u, "Distance", r, true), false
+		end
+	end
+	local v = (u.part:GetVelocityAtPosition(u.part.Position) - u.base:GetVelocityAtPosition(u.part.Position)).Magnitude
+	u.gone, u.last = u.gone + math.abs(d - u.last), d
+	if u.v == nil or math.abs(v - u.v) > 0.012 or still >= 0.2 then
+		local k = u.v and math.floor(u.v * 10 + 0.5) or 0
+		local long = u.v and now - u.vAt or 0
+		if k >= 3 and long >= FIX.USE.LONG and math.abs(u.v - k / 10) <= 0.015 then
+			-- (how far it really got at that speed: one can be kept while the piston has long been slower)
+			local e, got = u.kept[k] or { way = 0 }, u.gone - u.vFrom
+			u.kept[k] = e
+			if long >= FIX.USE.LONG * 2 and got >= u.v * long * 0.6 then e.way = e.way + got end
+		end
+		u.v, u.vAt, u.vFrom = v, now, u.gone
+	end
+	u.far = math.max(u.far, math.abs(d - u.rest))
+	if still < 0.2 then return false, true end
+	-- it has arrived
+	local net = math.abs(d - u.rest)
+	local way = math.max(net, 2 * u.far - net) -- (there and back again, when it was called back on the way)
+	local kept, most, best = u.kept, 0, nil
+	u.kept, u.rest = nil, d
+	if way < 0.25 then return false, false end
+	u.trips = (u.trips or 0) + 1
+	u.votes = u.votes or {}
+	for k, e in pairs(kept) do u.votes[k] = (u.votes[k] or 0) + (e.way >= way * 0.4 and 2 or 1) end
+	for _, n in pairs(u.votes) do most = math.max(most, n) end
+	for k, n in pairs(u.votes) do -- (nothing makes a piston faster than it is set to: of those that come up often the fastest)
+		if n >= 2 and n >= most * 0.3 and (best == nil or k > best) then best = k end
+	end
+	return best ~= nil and FIX.useFound(u, "Speed", FIX.setNum(best / 10)), false
+end
+function FIX.useLook.spring(u, now)
+	local d = (u.from.WorldPosition - u.to.WorldPosition).Magnitude
+	if not u.rest or math.abs(d - u.rest) > 0.015 then
+		u.rest, u.since = d, now
+	elseif now - u.since >= FIX.USE.REST * 2 and d > 2.8 and d < 7.36 then
+		-- (one that pulls itself in again never rests out there)
+		local a, c = FIX.useFound(u, "Length", (FIX.useRound(d - 0.05, 0.015)), true), FIX.useFound(u, "Retract Automatically", false)
+		return a or c, false
+	end
+	return false, false
+end
+-- (A fast wheel bounces, and its speed with it, but it comes back to the one it is set to all the time: that one stands out from those around it. Speeds
+-- are typed in tenths, near enough: anything between two of them does not count.)
+function FIX.useLook.wheel(u)
+	local w = (u.part.AssemblyAngularVelocity - u.base.AssemblyAngularVelocity).Magnitude * 10 / 22
+	local k = math.floor(w + 0.5)
+	if k < 3 or math.abs(w - k) > 0.12 then return false, false end
+	u.votes = u.votes or {}
+	local votes = u.votes
+	votes[k] = (votes[k] or 0) + 1
+	local around = (votes[k - 2] or 0) + (votes[k - 1] or 0) + (votes[k + 1] or 0) + (votes[k + 2] or 0)
+	if votes[k] >= FIX.USE.SAME and votes[k] * 4 >= around * 2.5 then return FIX.useFound(u, "Speed", FIX.setNum(k / 10), true), false end
+	return false, false
+end
+function FIX.useLook.spin(u)
+	if u.done or u.hinge.AngularVelocity ~= 0 then u.done = true return false, false end
+	local w = (u.part.AssemblyAngularVelocity - u.base.AssemblyAngularVelocity).Magnitude
+	u.n = math.abs(w - 100) < 1.5 and (u.n or 0) + 1 or 0
+	if u.n < FIX.USE.SAME then return false, false end
+	u.done = true
+	return FIX.useFound(u, "Velocity", true), false
+end
+function FIX.useLook.aim(u)
+	if u.done or u.hinge.TargetAngle ~= 0 then u.done = true return false, false end
+	local _, turned = u.base.CFrame:ToObjectSpace(u.part.CFrame):ToAxisAngle()
+	u.n = math.abs(math.deg(turned)) > 12 and (u.n or 0) + 1 or 0
+	if u.n < FIX.USE.SAME then return false, false end
+	u.done = true
+	return FIX.useFound(u, "Servo", false), false
+end
+function FIX.useLook.chute(u, now)
+	local news = false
+	local size, length = u.canopy and u.canopy.Size.X or 0, u.rope and u.rope.Length or 0
+	if u.size0 == nil then u.size0, u.length0 = size, length end
+	if size ~= u.size then u.size, u.sizeAt = size, now
+	elseif size > u.size0 * 1.05 and now - u.sizeAt >= FIX.USE.REST then news = FIX.useFound(u, "Size", (FIX.useRound(size * 27 / 40)), true) end
+	if length ~= u.length then u.length, u.lengthAt = length, now
+	elseif length > u.length0 + 0.05 and now - u.lengthAt >= 1 then news = FIX.useFound(u, "Length", (FIX.useRound(length / 3)), true) or news end
+	return news, false
+end
+-- (The least and the most power are 2 to 9 times apart. Climbing takes more than a second, in steps of some 0.08 s.)
+function FIX.usePower(u) return tonumber(u.sound:GetAttribute("PH")) or tonumber(u.sound.PlaybackSpeed) or 0 end
+function FIX.useLook.engine(u, now)
+	local p = FIX.usePower(u)
+	if u.power == nil then u.power, u.steps = p, 0 return false, false end
+	if math.abs(p - u.power) > 0.002 then
+		local jump = p > u.power * 1.9 or p < u.power / 1.9
+		u.jump = jump and (u.steps == 0 or u.jump) or false
+		u.power, u.steps, u.at = p, u.steps + 1, now
+	end
+	if u.at == nil then return false, false end
+	if u.steps >= 4 and not u.jump then
+		u.at, u.steps = nil, 0
+		return FIX.useFound(u, "On/Off Only Mode", false), false
+	elseif now - u.at >= FIX.USE.JUMP then
+		local jumped = u.jump
+		u.at, u.steps, u.jump = nil, 0, nil
+		-- (an engine that has climbed step by step is not one, even if it stops all at once when its tank is empty)
+		if jumped and (FIX.setUsed[u.b] or {})["On/Off Only Mode"] ~= false then return FIX.useFound(u, "On/Off Only Mode", true), false end
+	end
+	return false, false
+end
+
+-- Watches the blocks of a flying plane that show something while they are used, until it is gone. `found(b)` is called when a block showed something new.
+function FIX.useWatch(plane, found)
+	local all = {}
+	for _, b in ipairs(plane:GetChildren()) do
+		local ok, u = pcall(FIX.useSetup, b)
+		if ok and u then all[#all + 1] = u end
+	end
+	if #all == 0 then return end
+	local began, i, owed, hot = os.clock(), 0, 0, {}
+	local function look(u, now)
+		local ok, news, moves = pcall(FIX.useLook[u.kind], u, now)
+		if ok and news then found(u.b) end
+		if moves then hot[u] = now elseif hot[u] and now - hot[u] > 0.2 then hot[u] = nil end
+	end
+	local last = began
+	while not FIX.dead and plane.Parent and os.clock() - began < FIX.SET.WATCH do
+		task.wait()
+		local now = os.clock()
+		-- (a moving piston is looked at every frame, a fast one is there in a quarter of a second; the others take turns)
+		for u in pairs(hot) do look(u, now) end
+		owed = math.min(owed + #all * (now - last) / FIX.USE.EVERY, #all, 150)
+		last = now
+		for _ = 1, math.floor(owed) do
+			i, owed = i % #all + 1, owed - 1
+			if not hot[all[i]] then look(all[i], now) end
+		end
+	end
+end
+
 ---------------------------------------------------------------- copying settings onto your blocks
--- The game's configure tool (key 3) opens a block's menu with a click, and that menu has a Copy and a Paste button. Blocks of one kind
--- that end up with the same settings form a group: one of them is set (or already is right), its settings are copied, and every other
--- block of the group gets them pasted. What a paste cannot do is typed into the menu.
+-- The game's configure tool (key 3) opens a block's menu with a click, and that menu has a Copy and a Paste button. Copy takes what the block shows
+-- on your screen; Paste sends all of it to the server for the block whose menu is open. So the wanted values are written onto the block on your
+-- screen only, copied from there, the old ones go back, and one paste brings everything: numbers, switches, texts, fonts, circuits and keys.
+-- MEASURED on 7632: 426 values of 68 kinds of blocks in 5.5 s, and after joining again the server had them all (typing 254 of them took 206 s).
+-- Blocks of one kind that end up exactly alike form a group: the first is filled that way, every other one only needs the paste. What a paste leaves
+-- is typed into the menu.
 -- Measured in the live game:
 --   * BuildGUI2.Bindables.ConfigBlockSelected fires with the block in the moment its menu opens (and again on a paste), so nothing has to
 --     be waited for. A click on the block whose menu is open already fires nothing.
@@ -10613,6 +11671,18 @@ end
 --     block and passes through it. That reaches blocks no camera further away can see.
 --   * A number or text goes in with focus, text, enter, all in one frame. A switch reacts to the mouse going down on it.
 --   * A paste overwrites everything the block has, its keys too. So blocks only share a group when all of it is the same in the end.
+--   * Every key has a second one for phones (MobileKey). When the key itself is the game's standard one and that one is not, the game takes that one the
+--     next time it loads the build (after joining again, from its save). So both are always written.
+--   * A paste does not empty a text; that has to be typed.
+--   * TEXTS: the server takes one text a minute (its text filter) and lets the others wait, the newest of each block, in the order they came. A paste
+--     on a block that has a text counts even when the text stays the same. A flight in between does no harm, leaving the server does. Your own
+--     screen shows a new text at once and says nothing about all this; see FIX.textSent for how the script knows.
+--   * Two blocks bring something along that lies over the screen and swallows every click after it (7632): with the menu of a Logic Board comes its
+--     editor, and a Camera shows a small panel first (Reselect, Config, Close). Before this was known, one of them in a build kept every block
+--     after it from being set.
+--   * When that editor closes it sends its own circuit off. So it is closed before anything is pasted (or it writes the old circuit over the new one),
+--     and not right after it opened: closed 0.1 s after the click the plane never came up again (see FIX.configRest), after 0.6 s all was well.
+--   * The circuit on a Logic Board is one line of text in its Configuration ("1|K.10.10.0.E/S.11.11.9.W.S|": the parts, then the wires).
 FIX.CONFIG = {
 	FROM = { 3, 7, 1, 14 }, -- studs between the camera and the face it clicks, in the order they are tried
 	VIEWS = 6, -- camera spots tried on one block in one round
@@ -10622,8 +11692,40 @@ FIX.CONFIG = {
 	HOVER = { 2, 0.012 }, PRESS = { 2, 0.01 }, -- least frames and seconds the pointer rests on the block, and the button stays down
 	UP = 0.15, -- most seconds to wait until the game has seen the mouse button come up again
 	SWITCH = { 0.4, 0.2, 4 }, -- a switch waits at least the first after the click that opened its menu, or the second plus so many pings
-	VALUE = 0.1, -- least seconds from one value set in a menu to the next, and to the next block
+	VALUE = 0.1, -- least seconds from one value typed into a menu to the next, and to the next block
+	TEXT = 60.2, -- seconds from one text the server takes to the next
+	BACK = 0.05, -- least seconds (and three frames) after a paste until the old text goes back on your screen
 }
+
+-- The value of one setting on a block: "Speed" in its Configuration, or a key of it, "Events/Open/Close/KeyBind" (the name of a key can have a slash).
+function FIX.setVal(m, key)
+	local name, field = key:match("^Events/(.+)/([^/]+)$")
+	local at = m:FindFirstChild(name and "Events" or "Configuration")
+	if name and at then at = at:FindFirstChild(name) end
+	local val = at and at:FindFirstChild(field or key)
+	return val and val:IsA("ValueBase") and val or nil
+end
+
+-- A setting the way the game takes it: a number inside the range of its slider, and whole where only whole numbers go. nil for no number at all.
+FIX.SET_WHOLE = { TextSize = true, Outline = true, OutlineColor = true, Font = true, ["Display Number"] = true, Pose = true }
+FIX.setRanges = {} -- [block] = { [setting] = Vector2 }
+function FIX.setFit(name, key, want)
+	if type(want) ~= "number" then return want end
+	if want ~= want or math.abs(want) == math.huge then return nil end
+	local ranges = FIX.setRanges[name]
+	if not ranges then
+		ranges = {}
+		pcall(function()
+			for _, e in pairs(FIX.configsOf(name).Sliders) do
+				if typeof(e.Range) == "Vector2" then ranges[(e.Name:gsub("^%.", ""))] = e.Range end
+			end
+		end)
+		FIX.setRanges[name] = ranges
+	end
+	local r = ranges[(key:gsub("^%.", ""))]
+	if r then want = math.clamp(want, r.X, r.Y) end
+	return FIX.SET_WHOLE[key] and math.floor(want + 0.5) or want
+end
 
 function FIX.configGui()
 	local g = lp.PlayerGui:FindFirstChild("BuildGUI2")
@@ -10695,6 +11797,7 @@ function FIX.configMode(on, leaving)
 end
 function FIX.leaveConfig()
 	FIX.configUnfocus()
+	pcall(FIX.configClear)
 	return FIX.configMode(false, true)
 end
 
@@ -10761,6 +11864,38 @@ FIX.io.poke = function(look, point)
 	keepIdentity()
 end
 
+-- The editor of a Logic Board and the panel of a Camera, when they are showing.
+function FIX.configEditor()
+	local g = lp.PlayerGui:FindFirstChild("BuildGUI2")
+	local plate = g and g:FindFirstChild("BoardPlate")
+	return plate and plate.Visible and plate or nil
+end
+function FIX.configPanel()
+	local g = lp.PlayerGui:FindFirstChild("BuildGui")
+	local panel = g and g:FindFirstChild("ConfigurationTemplate2")
+	return panel and panel.Visible and panel or nil
+end
+-- Presses the button with that text in one of them, and waits until it has done something.
+function FIX.configPress(root, text, signal, done)
+	for _, d in ipairs(root:GetDescendants()) do
+		if d:IsA("TextButton") and d.Text == text then
+			FIX.pressGui(d, signal)
+			return FIX.await(FIX.CONFIG.OPEN, done) ~= nil
+		end
+	end
+	return false
+end
+-- Closes both. True when nothing is (any more) in the way of a click.
+function FIX.configClear()
+	local editor, panel = FIX.configEditor(), FIX.configPanel()
+	if editor then
+		FIX.configRest(true)
+		FIX.configPress(editor, "X", "Activated", function() return not FIX.configEditor() end)
+	end
+	if panel then FIX.configPress(panel, "Close", nil, function() return not FIX.configPanel() end) end
+	return not (FIX.configEditor() or FIX.configPanel())
+end
+
 -- Opens the menu of one of your blocks. True, or false and the reason.
 function FIX.configOpen(m)
 	local menu = FIX.configGui()
@@ -10768,8 +11903,9 @@ function FIX.configOpen(m)
 	if not FIX.configConn then FIX.configWatch(true) end
 	if FIX.configAt == m and menu.root.Visible then return true end
 	local params, tried, why = FIX.io.params(), {}, "no camera spot can see that block"
-	for _ = 1, FIX.CONFIG.VIEWS do
+	for try = 1, FIX.CONFIG.VIEWS do
 		if cancel then return false, "stopped" end
+		if not FIX.configClear() or try == 3 then FIX.configMode(false) end -- (whatever holds on to the tool lets go when it is put away)
 		FIX.io.pause()
 		local look, point, n = FIX.configView(m, params, tried)
 		if not look then return false, why end
@@ -10777,8 +11913,14 @@ function FIX.configOpen(m)
 		if not FIX.configMode(true) then return false, "the configure tool did not open" end
 		local seen = FIX.configSeen
 		FIX.io.poke(look, point)
-		local got = FIX.await(FIX.CONFIG.OPEN, function() return FIX.configSeen ~= seen end)
-		if FIX.configAt == m then return true end
+		local function opened() return FIX.configSeen ~= seen end
+		local got = FIX.await(FIX.CONFIG.OPEN, function() return opened() or FIX.configPanel() ~= nil end)
+		local panel = not opened() and FIX.configPanel()
+		if panel then got = FIX.configPress(panel, "Config", nil, opened) end
+		if FIX.configAt == m then
+			if FIX.configEditor() then FIX.configClear() end -- (the block stays the one that is set)
+			return true
+		end
 		why = got and "the click went to another block" or "the menu did not open for that block"
 	end
 	return false, why
@@ -10821,14 +11963,45 @@ function FIX.configRest(switch)
 	if early > 0 then FIX.frames(3, early) end
 end
 
+-- Gives the block whose menu is open all of `todo` ({ key, want }) with one paste (see the top). True when the paste went out, or false and the reason;
+-- whether everything shows on the block then is for the caller to look at. What the block ends up with is in the game's clipboard afterwards.
+function FIX.configFill(m, todo)
+	local menu = FIX.configGui()
+	if not (menu and menu.copy and menu.paste) then return false, "the game's Copy and Paste buttons are not there" end
+	FIX.configRest()
+	if cancel then return false, "stopped" end
+	local was, copied = {}, false
+	pcall(function()
+		for _, t in ipairs(todo) do
+			local val = FIX.setVal(m, t.key)
+			if val and not (t.key == "Text" and t.want == "") then -- (no paste empties a text)
+				if was[val] == nil then was[val] = val.Value end
+				val.Value = t.want
+			end
+		end
+		copied = FIX.pressGui(menu.copy)
+	end)
+	task.wait()
+	for val, x in pairs(was) do pcall(function() val.Value = x end) end
+	if not copied then return false, "the game's Copy button did nothing" end
+	return FIX.pressGui(menu.paste)
+end
+
 -- Sets one setting of the block whose menu is open, and checks it on the block itself. True, or false and the reason.
 function FIX.configSet(m, key, want)
-	local cfg = m:FindFirstChild("Configuration")
-	local val = cfg and cfg:FindFirstChild(key)
-	if not (val and val:IsA("ValueBase")) then return false, ("it has no setting %s"):format(key) end
+	local val = FIX.setVal(m, key)
+	if not val then return false, ("it has no setting %s"):format(key) end
 	if FIX.setEqual(val.Value, want) then return true end
 	local label = key:gsub("^%.", "")
 	local function taken() return FIX.setEqual(val.Value, want) end
+	if key == "Board" or key:find("^Events/") then -- (the menu has no box for a circuit, and a key is pressed there, not typed)
+		for try = 1, 3 do
+			local sent, why = FIX.configFill(m, { { key = key, want = want } })
+			if not sent then return false, why end
+			if FIX.await(FIX.CONFIG.SHOW * try, taken) then return true end
+		end
+		return false, key == "Board" and "the circuit did not go onto the board" or ("the key %s stayed %s"):format(key:match("^Events/(.+)/"), tostring(val.Value))
+	end
 	for try = 1, 3 do -- (the first try goes in within one frame, the others give the game time)
 		FIX.configRest(type(want) == "boolean")
 		if cancel then return false, "stopped" end
@@ -10882,55 +12055,158 @@ function FIX.setOrder(a, b)
 	return a.key < b.key
 end
 
--- Everything in a block's Configuration as one line of text, the way it is once `todo` is done: what a paste would put on another block.
--- Blocks of one kind with the same line can be copied from each other.
+-- Everything a paste carries of a block as one line of text, the way it is once `todo` is done. Blocks of one kind with the same line can be copied
+-- from each other.
 function FIX.configText(m, todo)
-	local cfg = m:FindFirstChild("Configuration")
-	if not cfg then return nil end
 	local want, lines = {}, {}
 	for _, t in ipairs(todo or {}) do want[t.key] = t.want end
 	local function walk(at, path)
 		for _, v in ipairs(at:GetChildren()) do
+			local here = path .. v.Name
 			if v:IsA("ValueBase") then
 				local x = v.Value
-				if path == "" and want[v.Name] ~= nil then x = want[v.Name] end
-				lines[#lines + 1] = path .. v.Name .. "=" .. (type(x) == "number" and FIX.setText(FIX.setNum(x)) or tostring(x))
+				if want[here] ~= nil then x = want[here] end
+				lines[#lines + 1] = here .. "=" .. (type(x) == "number" and FIX.setText(FIX.setNum(x)) or tostring(x))
 			end
-			walk(v, path .. v.Name .. "/")
+			walk(v, here .. "/")
 		end
 	end
+	local cfg, keys = m:FindFirstChild("Configuration"), m:FindFirstChild("Events")
+	if not cfg then return nil end
 	walk(cfg, "")
+	if keys then walk(keys, "Events/") end
 	table.sort(lines)
 	return table.concat(lines, "\n")
 end
 
--- The blocks on your plot whose settings differ from the saved ones: { m, name, todo = { key, want }, at }, and a count of the rest.
+---- texts on their way
+-- FIX.texts[block] = { want, old, at, due, state = "waiting", "done" or "lost", got }: the texts that were pasted and that the server takes one by one.
+-- Your own screen shows a pasted text at once, whether the server has it or not. But when the server takes it, it writes it into the block's settings
+-- itself, and that arrives here like any other change. So the old text goes back into the settings on your screen (the sign itself keeps showing the
+-- new one), and the moment it changes the text is really there. MEASURED: 0.2 s for the first, then 60.2 s from one to the next.
+FIX.texts = setmetatable({}, { __mode = "k" })
+FIX.textFree = 0 -- when the server takes the next text
+function FIX.textSent(m, old, want)
+	local val = FIX.setVal(m, "Text")
+	if not val then return end
+	local t, now = FIX.texts[m], os.clock()
+	if t and t.conn then t.conn:Disconnect() end
+	local due
+	if t and t.state == "waiting" then -- (it takes the turn its block has already)
+		due = t.due
+	else
+		due = math.max(now, FIX.textFree)
+		FIX.textFree = due + FIX.CONFIG.TEXT
+	end
+	if old == want then return end -- (the same text again: it takes its minute, but nothing will change)
+	t = { want = want, old = old, at = now, due = due, state = "waiting" }
+	FIX.texts[m] = t
+	task.spawn(function()
+		FIX.frames(3, FIX.CONFIG.BACK)
+		if FIX.dead or FIX.texts[m] ~= t or not val.Parent then return end
+		val.Value = old
+		t.conn = val.Changed:Connect(function(x)
+			if t.state ~= "waiting" or x == old then return end
+			t.state, t.got = "done", x -- (`got` can be another text than the wanted one: the game's filter)
+			t.conn:Disconnect()
+			pcall(FIX.textNews)
+		end)
+	end)
+end
+
+-- How many texts still wait for the server, and in how many seconds the last one is there. One that is long overdue is given up (Copy settings then
+-- finds that block again).
+function FIX.textWaiting()
+	local n, last, now = 0, 0, os.clock()
+	for m, t in pairs(FIX.texts) do
+		if t.state == "waiting" then
+			if not m.Parent or now > t.due + 1.5 * FIX.CONFIG.TEXT then
+				t.state = "lost"
+				if t.conn then t.conn:Disconnect() end
+			else
+				n = n + 1
+				last = math.max(last, t.due - now)
+			end
+		end
+	end
+	return n, math.max(last, n > 0 and 1 or 0)
+end
+-- "3 texts are on their way, the last one is there in about 2 min" (nil when none is).
+function FIX.textText()
+	local n, sec = FIX.textWaiting()
+	if n == 0 then return nil end
+	local when = sec < 45 and "in a moment" or ("in about %d min"):format(math.max(1, math.floor(sec / 60 + 0.5)))
+	return n == 1 and ("1 text is on its way, it is there %s"):format(when) or ("%d texts are on their way, the last one is there %s"):format(n, when)
+end
+-- The script is closed or loaded again: what is on its way shows as it is going to be (the server goes on with it by itself).
+function FIX.textsLeave()
+	for m, t in pairs(FIX.texts) do
+		if t.state == "waiting" then
+			if t.conn then t.conn:Disconnect() end
+			t.state = "left"
+			local val = FIX.setVal(m, "Text")
+			if val then val.Value = t.want end
+		end
+	end
+end
+function FIX.textNews()
+	local left = FIX.textWaiting()
+	if left == 0 then
+		FIX.textFree = math.min(FIX.textFree, os.clock() + FIX.CONFIG.TEXT)
+		if not running then FIX.ui.toast("All texts are on the server") end
+	end
+	if not running then FIX.ui.restudy() end
+end
+
+-- The blocks on your plot whose settings differ from the saved ones: { m, name, todo = { key, want }, at }, and a count of the rest. In a save of
+-- somebody's own plot (`it.full`) everything it does not name is wanted the way a fresh block has it.
 function FIX.setJobs(items, mine)
 	local index, used = FIX.paintIndex(mine), {}
 	local jobs, tally = {}, { items = 0, right = 0, absent = 0, unknown = 0 }
 	for _, it in ipairs(items) do
-		if it.set and next(it.set) ~= nil then
-			tally.items = tally.items + 1
+		local sets = it.set ~= nil and next(it.set) ~= nil
+		if sets or it.full then
 			local ent = FIX.paintFind(index, it, used)
 			if not ent then
-				tally.absent = tally.absent + 1
+				if sets then tally.items, tally.absent = tally.items + 1, tally.absent + 1 end
 			else
 				used[ent.m] = true
-				local cfg = ent.m:FindFirstChild("Configuration")
-				local todo = {}
-				for k, v in pairs(it.set) do
-					local val = cfg and cfg:FindFirstChild(k)
-					if val and val:IsA("ValueBase") then
-						if not FIX.setEqual(val.Value, v) then todo[#todo + 1] = { key = k, want = v } end
-					else
-						tally.unknown = tally.unknown + 1
+				local todo, text = {}, FIX.texts[ent.m]
+				local function want(k, v, named)
+					local val = FIX.setVal(ent.m, k)
+					v = FIX.setFit(it.name, k, v)
+					if not val or v == nil then
+						if named then tally.unknown = tally.unknown + 1 end
+						return
+					end
+					if k == "Board" and v == "" then v = "1||" end -- (an empty circuit)
+					if FIX.setEqual(val.Value, v) or (k == "Board" and v == "1||" and val.Value == "") then return end
+					-- (a text that is on its way, or there the way the game's filter left it)
+					if k == "Text" and text and text.want == v and (text.state == "waiting" or text.state == "done" and val.Value == text.got) then return end
+					todo[#todo + 1] = { key = k, want = v }
+				end
+				local function key(k, v, named)
+					want(k, v, named)
+					local event = k:match("^(Events/.+/)KeyBind$")
+					if event and not (sets and it.set[event .. "MobileKey"] ~= nil) then want(event .. "MobileKey", v) end
+				end
+				for k, v in pairs(it.set or {}) do key(k, v, true) end
+				if it.full then
+					for k, v in pairs(FIX.freshOf(it.name)) do
+						if not (sets and it.set[k] ~= nil) then key(k, v) end
 					end
 				end
-				if #todo == 0 then
-					tally.right = tally.right + 1
-				else
+				if sets or #todo > 0 then tally.items = tally.items + 1 end
+				if #todo > 0 then
+					if text and text.state == "waiting" then -- (a paste brings the text along: the new one, not the old one that shows until it is there)
+						local has = false
+						for _, t in ipairs(todo) do has = has or t.key == "Text" end
+						if not has then todo[#todo + 1] = { key = "Text", want = text.want } end
+					end
 					table.sort(todo, FIX.setOrder)
 					jobs[#jobs + 1] = { m = ent.m, name = it.name, todo = todo, at = ent.m:GetPivot().Position }
+				elseif sets then
+					tally.right = tally.right + 1
 				end
 			end
 		end
@@ -10939,26 +12215,17 @@ function FIX.setJobs(items, mine)
 	return jobs, tally
 end
 
--- The jobs in groups of blocks that end up exactly alike, in the order of their first block: { from = a block that is right already (or
--- nil), list = jobs }. `blocks` are all blocks on your plot.
-function FIX.setGroups(jobs, blocks)
-	local by, groups, names = {}, {}, {}
+-- The jobs in groups of blocks that end up exactly alike, in the order of their first block: { list = jobs }.
+function FIX.setGroups(jobs)
+	local by, groups = {}, {}
 	for _, j in ipairs(jobs) do
 		local key = j.m.Name .. "\n" .. (FIX.configText(j.m, j.todo) or tostring(j.m))
 		local g = by[key]
 		if not g then
 			g = { list = {} }
 			by[key], groups[#groups + 1] = g, g
-			names[j.m.Name] = true
 		end
 		g.list[#g.list + 1] = j
-	end
-	for _, m in ipairs(blocks) do
-		if names[m.Name] then
-			local text = FIX.configText(m)
-			local g = text and by[m.Name .. "\n" .. text]
-			if g and not g.from then g.from = m end
-		end
 	end
 	return groups
 end
@@ -10981,7 +12248,7 @@ function FIX.settingsSource(given)
 		pcall(FIX.ui.refreshLibrary)
 	end
 	pcall(FIX.bookApply, src)
-	if FIX.setCount(src) == 0 then
+	if FIX.setCount(src) == 0 and not src.full then
 		local who = (src.source and src.source ~= "") and src.source or "its owner"
 		return nil, ("No settings for \"%s\" yet. They are read while %s flies this plane and you are in the same server."):format(src.name, who)
 	end
@@ -10996,13 +12263,12 @@ function FIX.setRun(groups, mine, step)
 		if early > 0 then task.wait(early) end
 		last = os.clock()
 	end
-	local function differs(job)
-		local cfg = job.m:FindFirstChild("Configuration")
+	local function shows(job) -- everything it should have shows on the block
 		for _, t in ipairs(job.todo) do
-			local v = cfg and cfg:FindFirstChild(t.key)
-			if not (v and FIX.setEqual(v.Value, t.want)) then return true end
+			local v = FIX.setVal(job.m, t.key)
+			if not (v and FIX.setEqual(v.Value, t.want)) then return false end
 		end
-		return false
+		return true
 	end
 	local function typeIn(job)
 		local good, why, again = true, nil, {}
@@ -11020,13 +12286,7 @@ function FIX.setRun(groups, mine, step)
 		return good, why
 	end
 	for _, g in ipairs(groups) do
-		local menu = FIX.configGui()
-		local canPaste = menu ~= nil and menu.copy ~= nil and menu.paste ~= nil and (#g.list > 1 or g.from ~= nil)
-		local copied = false
-		if canPaste and g.from and not cancel then -- (a block that is right already: nothing has to be typed for this group)
-			pace()
-			if FIX.configOpen(g.from) then copied = FIX.pressGui(menu.copy) end
-		end
+		local ready = false -- the game's clipboard has what the blocks of this group end up with
 		for _, job in ipairs(g.list) do
 			if cancel then return end
 			FIX.io.pause()
@@ -11036,18 +12296,24 @@ function FIX.setRun(groups, mine, step)
 				pace()
 				local good, why = FIX.configOpen(job.m)
 				local how = "typed"
-				if good and copied then
-					FIX.pressGui(menu.paste)
-					how = "pasted"
-					good = FIX.await(FIX.CONFIG.SHOW, function() return not differs(job) end) ~= nil
+				if good then
+					local text = FIX.setVal(job.m, "Text")
+					local waits = FIX.texts[job.m]
+					local before = waits and waits.state == "waiting" and waits.old or text and text.Value
+					local menu = FIX.configGui()
+					if ready and menu and menu.paste then good = FIX.pressGui(menu.paste) else good = FIX.configFill(job.m, job.todo) end
+					if good then
+						ready, how = true, "pasted"
+						local empties = false
+						for _, t in ipairs(job.todo) do empties = empties or t.key == "Text" and t.want == "" end
+						good = not empties and FIX.await(FIX.CONFIG.SHOW, function() return shows(job) end) ~= nil
+					end
 					if not good and not cancel then -- (what the paste left is typed)
 						FIX.valueAt = os.clock()
 						good, why = typeIn(job)
 						how = "typed"
 					end
-				elseif good then
-					good, why = typeIn(job)
-					if good and canPaste and not cancel then copied = FIX.pressGui(menu.copy) end
+					if text and not cancel then FIX.textSent(job.m, before, text.Value) end
 				end
 				step(job, good, why, how)
 			end
@@ -11077,7 +12343,9 @@ FIX.on.settings = guarded(function(given, auto)
 	if not anchor then out.Text = items return end
 	local jobs, tally = FIX.setJobs(items, mineRef)
 	if #jobs == 0 then
-		if tally.items == 0 then
+		if tally.items == 0 and snap.full then
+			out.Text = ("Nothing to set: \"%s\" was saved with the game's standard settings, and the blocks on your plot have them."):format(snap.name)
+		elseif tally.items == 0 then
 			out.Text = ("\"%s\" has no block with settings that I could match to your plot."):format(snap.name)
 		elseif tally.right == 0 then
 			out.Text = ("None of the %d blocks with settings of \"%s\" are on your plot. Build it first."):format(tally.items, snap.name)
@@ -11118,7 +12386,7 @@ FIX.on.settings = guarded(function(given, auto)
 		for round = 1, FIX.SET.SWEEPS do
 			res.rounds = round
 			local done, count = 0, #list
-			local groups = FIX.setGroups(list, partsOf(mineRef))
+			local groups = FIX.setGroups(list)
 			if round == 1 then res.groups = #groups end
 			FIX.setRun(groups, mineRef, function(job, good, why, how)
 				done = done + 1
@@ -11183,7 +12451,11 @@ FIX.on.settings = guarded(function(given, auto)
 	if (left or 0) > 0 and not cancel then text = text .. (" %d block%s still differ%s."):format(left, left == 1 and "" or "s", left == 1 and "s" or "") end
 	if okLeft and (tallyLeft.absent or 0) > 0 then text = text .. (" %d block%s with settings %s not on your plot yet."):format(tallyLeft.absent, tallyLeft.absent == 1 and "" or "s", tallyLeft.absent == 1 and "is" or "are") end
 	if cancel then text = text .. " Stopped by you. Copy settings carries on from here." end
-	text = text .. "\nKeys are never copied (other players' keys do not show). Set them with the game's configure tool."
+	local coming, sec = FIX.textWaiting()
+	if coming > 0 and sec > 45 then
+		text = text .. ("\n%s: the game's server takes only one text a minute. Stay in this server until then (flying is fine)."):format(FIX.textText())
+	end
+	if not snap.full then text = text .. "\nKeys do not come along: another player's keys never show. Set them with the game's configure tool." end
 	if not ok then text = text .. "\n" .. tostring(err) end
 	if auto and FIX.lastBuild then -- (started by itself after a build: the build's own result stays on top)
 		local first = tostring(FIX.lastBuild.text or ""):match("^[^\n]*") or ""
@@ -11232,6 +12504,1180 @@ function FIX.stuckWatch()
 	if not pg then return end
 	connect(pg.ChildAdded, FIX.stuckLook)
 	for _, child in ipairs(pg:GetChildren()) do FIX.stuckLook(child) end
+end
+
+---------------------------------------------------------------- the shape a build has when it is spawned
+-- A parked build is only half of the picture: its compress blocks pull it together and its angle locks turn whole parts when it is spawned.
+-- MEASURED (7629): the moment a plane comes into the game every block stands where it was built, and it keeps the parts of its template that can
+-- be seen, in the same order. Only a compress block that has acted shows one other part instead (CompressedBlock, 2.5 x its height x 2.5, in the
+-- middle of the block), and small parts have the size from their settings.
+-- So the spawned shape is kept as moves: for every part that can be seen, how it moved since the plane came in, seen from the seat. Parts that
+-- moved together share one move. In a code this comes last (mark 0xA6, 1):
+--   the moves (place in hundredths of a stud, turn as a quaternion in ten-thousandths), then for all parts, block after block, runs of
+--   (how many parts, 0 = where it was built, 1 = not there, 2 + n = move n), then the parts that are another size (distance, size in thousandths)
+FIX.POSE = { SOONEST = 1, SETTLE = 1.2, LATEST = 14, FAR = 500, FIT = 0.9, NEAR = 0.04, KEEP = 12, MOVES = 4000, LOST = 0.05 }
+FIX.poses = {} -- newest first: { owner, rows, moves, gone }: the planes that were seen spawned while you were here
+FIX.poseSeen = setmetatable({}, { __mode = "k" }) -- [saved build] = its spawned shape, read (or false)
+
+-- The parts of a block type that can be seen: { { off = from the block's middle, size, name } }, in order. nil for an unknown type.
+FIX.poseParts = {}
+function FIX.partsOf(name)
+	local have = FIX.poseParts[name]
+	if have ~= nil then return have or nil end
+	local t = loadCatalog().byName[name]
+	local list
+	if t then
+		list = {}
+		local pivot = t.model:GetPivot()
+		for i, p in ipairs(FIX.visibleParts(t.model)) do list[i] = { off = pivot:ToObjectSpace(p.CFrame), size = p.Size, name = p.Name, main = p == t.part } end
+	end
+	FIX.poseParts[name] = list or false
+	return list
+end
+
+-- Which assemblies hang together with the seat (over hinges, springs, ropes ...). What came off the plane is not part of its picture.
+function FIX.poseJoined(plane, seat)
+	local function root(x)
+		local part = x and (x:IsA("BasePart") and x or x:IsA("Attachment") and x.Parent)
+		return part and part:IsA("BasePart") and part.AssemblyRootPart or nil
+	end
+	local next_ = {}
+	local function link(a, b)
+		if not a or not b or a == b then return end
+		next_[a], next_[b] = next_[a] or {}, next_[b] or {}
+		next_[a][b], next_[b][a] = true, true
+	end
+	for _, d in ipairs(plane:GetDescendants()) do
+		if d:IsA("Constraint") then
+			link(root(d.Attachment0), root(d.Attachment1))
+		elseif d:IsA("WeldConstraint") or d:IsA("JointInstance") then
+			link(root(d.Part0), root(d.Part1))
+		end
+	end
+	local first = root(seat:FindFirstChildWhichIsA("BasePart", true))
+	local joined, todo = {}, { first }
+	if first then joined[first] = true end
+	while #todo > 0 do
+		for b in pairs(next_[table.remove(todo)] or {}) do
+			if not joined[b] then
+				joined[b] = true
+				todo[#todo + 1] = b
+			end
+		end
+	end
+	return joined
+end
+
+-- Takes the shape a plane has right now. `born`: [block] = its middle and turn from the seat when it came into the game.
+-- Returns { rows = { { name, at, groups, sizes } }, moves = { CFrame }, gone (parts that are not there), n (parts) }, or nil.
+function FIX.poseTake(plane, born)
+	local seat = plane:FindFirstChild(GAME.SEAT)
+	if not (seat and seat:IsA("Model") and born[seat]) then return nil end
+	local joined = FIX.poseJoined(plane, seat)
+	-- everything is read in one go (the plane moves), the sums come after
+	local frame = seat:GetPivot()
+	local got = {}
+	for b, at in pairs(born) do
+		local parts = {}
+		if b.Parent == plane then
+			for _, p in ipairs(FIX.visibleParts(b)) do parts[#parts + 1] = { p.Name, p.CFrame, p.Size, joined[p.AssemblyRootPart] == true } end
+		end
+		got[#got + 1] = { b.Name, at, parts }
+	end
+	local inv, floor = frame:Inverse(), math.floor
+	-- what came off and lies around is left out; what only rests in or on the plane (cargo, a turret in its ring) stays
+	local lo, hi = Vector3.new(math.huge, math.huge, math.huge), -Vector3.new(math.huge, math.huge, math.huge)
+	for _, g in ipairs(got) do
+		for _, p in ipairs(g[3]) do
+			p[2] = inv * p[2]
+			if p[4] then lo, hi = lo:Min(p[2].Position), hi:Max(p[2].Position) end
+		end
+	end
+	for _, g in ipairs(got) do
+		for i = #g[3], 1, -1 do
+			local p, slack = g[3][i][2].Position, 3
+			if not g[3][i][4] and (p.X < lo.X - slack or p.Y < lo.Y - slack or p.Z < lo.Z - slack or p.X > hi.X + slack or p.Y > hi.Y + slack or p.Z > hi.Z + slack) then
+				table.remove(g[3], i)
+			end
+		end
+	end
+	local pose = { rows = {}, moves = {}, gone = 0, n = 0 }
+	local buckets = {}
+	-- the number of a move; parts of one rigid piece get the same one
+	local function group(move, at)
+		local p, r, u = move.Position, move.RightVector, move.UpVector
+		if (move * at - at).Magnitude < FIX.POSE.NEAR and r.X > 0.99999 and u.Y > 0.99999 then return 0 end
+		local key = ("%d,%d,%d,%d,%d,%d,%d,%d"):format(floor(p.X + 0.5), floor(p.Y + 0.5), floor(p.Z + 0.5), floor(r.X * 8 + 0.5), floor(r.Y * 8 + 0.5), floor(r.Z * 8 + 0.5),
+			floor(u.X * 8 + 0.5), floor(u.Y * 8 + 0.5))
+		local list = buckets[key]
+		if not list then
+			list = {}
+			buckets[key] = list
+		end
+		for _, g in ipairs(list) do
+			local m = pose.moves[g]
+			if (m * at - move * at).Magnitude < FIX.POSE.NEAR and m.RightVector:Dot(r) > 0.99999 and m.UpVector:Dot(u) > 0.99999 then return g + 1 end
+		end
+		if #pose.moves >= FIX.POSE.MOVES then return 1 end
+		pose.moves[#pose.moves + 1] = move
+		list[#list + 1] = #pose.moves
+		return #pose.moves + 1
+	end
+	for i, g in ipairs(got) do
+		local name, at, parts = g[1], g[2], g[3]
+		local want = FIX.partsOf(name)
+		if want then
+			local row = { name = name, at = at, groups = {}, sizes = nil }
+			local squeezed = #parts == 1 and parts[1][1] == "CompressedBlock"
+			local k = 0
+			for j, w in ipairs(want) do
+				local p
+				if squeezed then -- (its one part takes the place of the last one of the template, the shell)
+					p = j == #want and parts[1] or nil
+				elseif #parts == #want and parts[j][1] == w.name then
+					p = parts[j]
+				else -- (parts came or went: the next one with this name)
+					for q = k + 1, #parts do
+						if parts[q][1] == w.name then p, k = parts[q], q break end
+					end
+				end
+				local num = 1
+				if p then
+					local now, was = p[2], at * (squeezed and CFrame.new() or w.off)
+					if now.Position.Magnitude <= FIX.POSE.FAR then
+						num = group(now * was:Inverse(), was.Position)
+						if (p[3] - w.size).Magnitude > 0.02 then
+							row.sizes = row.sizes or {}
+							row.sizes[j] = p[3]
+						end
+					end
+				end
+				if num == 1 then pose.gone = pose.gone + 1 end
+				row.groups[j] = num
+				pose.n = pose.n + 1
+			end
+			pose.rows[#pose.rows + 1] = row
+		end
+		if i % 400 == 0 then task.wait() end
+	end
+	return pose
+end
+
+-- Writes a spawned shape the way it is kept in a code. groups: a number for every part, sizes: { { number of the part, Vector3 } } in order.
+function FIX.poseWrite(moves, groups, sizes)
+	local w = FIX.writer()
+	w.byte(0xA6)
+	w.byte(1)
+	w.varint(#moves)
+	for _, m in ipairs(moves) do
+		local p, axis, angle = m.Position, m:ToAxisAngle()
+		local s = math.sin(angle / 2)
+		w.zig(math.floor(p.X * 100 + 0.5))
+		w.zig(math.floor(p.Y * 100 + 0.5))
+		w.zig(math.floor(p.Z * 100 + 0.5))
+		w.zig(math.floor(axis.X * s * 10000 + 0.5))
+		w.zig(math.floor(axis.Y * s * 10000 + 0.5))
+		w.zig(math.floor(axis.Z * s * 10000 + 0.5))
+		w.zig(math.floor(math.cos(angle / 2) * 10000 + 0.5))
+	end
+	w.varint(#groups)
+	local i = 1
+	while i <= #groups do
+		local j = i
+		while j < #groups and groups[j + 1] == groups[i] do j = j + 1 end
+		w.varint(j - i + 1)
+		w.varint(groups[i])
+		i = j + 1
+	end
+	w.varint(#sizes)
+	local last = 0
+	for _, e in ipairs(sizes) do
+		w.varint(e[1] - last)
+		last = e[1]
+		w.varint(math.floor(e[2].X * 1000 + 0.5))
+		w.varint(math.floor(e[2].Y * 1000 + 0.5))
+		w.varint(math.floor(e[2].Z * 1000 + 0.5))
+	end
+	return w.bytes()
+end
+
+-- The spawned shape of a saved build: { moves = { CFrame }, group = { number for every part }, size = { [part] = Vector3 }, first = { [block] =
+-- its first part - 1 }, seat = CFrame }, or nil when it has none (or one that does not fit the game's blocks any more).
+function FIX.poseRead(snap)
+	if not (snap and snap.pose) then return nil end
+	local seen = FIX.poseSeen[snap]
+	if seen and seen.from == snap.pose then return seen.pose end
+	local ok, pose = pcall(function()
+		local r = FIX.reader(snap.pose)
+		if r.byte() ~= 0xA6 or r.byte() ~= 1 then error("another kind", 0) end
+		local out = { moves = {}, group = {}, size = {}, first = {} }
+		local n = r.varint()
+		if n > FIX.POSE.MOVES then error("too many", 0) end
+		for i = 1, n do
+			local x, y, z = r.zig() / 100, r.zig() / 100, r.zig() / 100
+			out.moves[i] = CFrame.new(x, y, z, r.zig() / 10000, r.zig() / 10000, r.zig() / 10000, r.zig() / 10000)
+		end
+		local count = r.varint()
+		if count > 400000 then error("too many", 0) end
+		while #out.group < count do
+			local run_, g = r.varint(), r.varint()
+			if run_ < 1 or #out.group + run_ > count or g > n + 1 then error("damaged", 0) end
+			for _ = 1, run_ do out.group[#out.group + 1] = g end
+		end
+		local at = 0
+		for _ = 1, r.varint() do
+			at = at + r.varint()
+			out.size[at] = Vector3.new(r.varint() / 1000, r.varint() / 1000, r.varint() / 1000)
+		end
+		local total = 0
+		for i, rec in ipairs(snap.records) do
+			out.first[i] = total
+			total = total + #(FIX.partsOf(rec.name) or { true })
+			if rec.name == GAME.SEAT and not out.seat then out.seat = rec.rel end
+		end
+		if total ~= count or not out.seat then error("does not fit", 0) end
+		return out
+	end)
+	pose = ok and pose or nil
+	FIX.poseSeen[snap] = { from = snap.pose, pose = pose }
+	return pose
+end
+
+-- Gives a saved build the spawned shape that was seen of it (blocks are found by kind and by where they were built). `poses`: which ones to
+-- try, else all. The plane of its owner counts, and your own copy of it when next to nothing (LOST) is missing: a copy without all the settings
+-- falls apart. A shape it already has is only replaced by one with fewer missing parts. True when it got one.
+function FIX.poseApply(snap, poses)
+	if not (snap and snap.records) then return false end
+	local seat
+	for _, r in ipairs(snap.records) do
+		if r.name == GAME.SEAT then seat = r.rel break end
+	end
+	if not seat then return false end
+	local floor = math.floor
+	local function key(p) return ("%d,%d,%d"):format(floor(p.X * 4 + 0.5), floor(p.Y * 4 + 0.5), floor(p.Z * 4 + 0.5)) end
+	local mine, back = {}, seat:Inverse()
+	for i, r in ipairs(snap.records) do
+		local k = key((back * r.rel).Position)
+		mine[k] = mine[k] or {}
+		table.insert(mine[k], i)
+	end
+	-- (true: taken over; a plane that broke apart has nothing to show)
+	local function try(pose)
+		local copy = pose.owner ~= snap.source
+		if copy and pose.owner ~= lp.Name then return false end
+		if math.abs(#pose.rows - #snap.records) > (1 - FIX.POSE.FIT) * math.max(#pose.rows, #snap.records) then return false end
+		local rowOf, fits = {}, 0
+		for _, row in ipairs(pose.rows) do
+			for _, i in ipairs(mine[key(row.at.Position)] or {}) do
+				local name = snap.records[i].name
+				if not rowOf[i] and (name == row.name or FIX.sameShape(name, row.name)) then
+					rowOf[i] = row
+					fits = fits + 1
+					break
+				end
+			end
+		end
+		if fits < FIX.POSE.FIT * math.max(#snap.records, #pose.rows) then return false end
+		local groups, sizes, used, moves, gone, lost = {}, {}, {}, {}, 0, 0
+		for i, r in ipairs(snap.records) do
+			local row, left = rowOf[i], false
+			for j in ipairs(FIX.partsOf(r.name) or { true }) do
+				local g = row and row.groups[j] or 1
+				if g > 1 then
+					if not used[g] then
+						moves[#moves + 1] = pose.moves[g - 1]
+						used[g] = #moves + 1
+					end
+					g = used[g]
+				elseif g == 1 then
+					gone = gone + 1
+				end
+				groups[#groups + 1] = g
+				left = left or g ~= 1
+				if g ~= 1 and row and row.sizes and row.sizes[j] then sizes[#sizes + 1] = { #groups, row.sizes[j] } end
+			end
+			if not left then lost = lost + 1 end
+		end
+		if gone > #groups * 0.5 or copy and lost > FIX.POSE.LOST * #snap.records then return false end
+		if snap.pose then
+			local old, was = FIX.poseRead(snap), 0
+			for _, g in ipairs(old and old.group or {}) do if g == 1 then was = was + 1 end end
+			if old and gone >= was * 0.9 - 1 then return false end
+		end
+		snap.pose = FIX.poseWrite(moves, groups, sizes)
+		return true
+	end
+	for _, pose in ipairs(poses or FIX.poses) do
+		if try(pose) then return true end
+	end
+	return false
+end
+
+-- Keeps a shape that was seen, and gives it to the saved builds of that player that it belongs to. Returns how many got it.
+function FIX.posePut(owner, pose)
+	pose.owner = owner
+	for i = #FIX.poses, 1, -1 do -- (the same plane again: only the new one stays)
+		local o = FIX.poses[i]
+		if o.owner == owner and #o.rows == #pose.rows then table.remove(FIX.poses, i) end
+	end
+	table.insert(FIX.poses, 1, pose)
+	while #FIX.poses > FIX.POSE.KEEP do table.remove(FIX.poses) end
+	local n = 0
+	for id, snap in pairs(FIX.lib) do
+		if snap.source == owner or owner == lp.Name then
+			pcall(FIX.libFresh, id)
+			local ok, got = pcall(FIX.poseApply, FIX.lib[id], { pose })
+			if ok and got then
+				n = n + 1
+				FIX.libWrite(id)
+			end
+		end
+	end
+	if n > 0 then
+		pcall(FIX.ui.poseLook)
+		pcall(FIX.ui.toast, owner == lp.Name and "Got a picture of your spawned build" or ("Got a picture of %s's build spawned"):format(owner))
+	end
+	return n
+end
+
+-- Waits until everything that acts when a plane is spawned has acted (or LATEST s are over), then takes its shape.
+function FIX.poseWatch(plane, owner, born)
+	local loaded = os.clock()
+	local acts = {}
+	for b in pairs(born) do
+		if FIX.SET_ACTS[b.Name] then acts[#acts + 1] = b end
+	end
+	local last, since = -1, loaded
+	while true do
+		task.wait(0.2)
+		if FIX.dead or not plane.Parent then return end
+		local done = 0
+		for _, b in ipairs(acts) do
+			if b:GetAttribute("Done") == true then done = done + 1 end
+		end
+		local now = os.clock()
+		if done ~= last then last, since = done, now end
+		if now - loaded >= FIX.POSE.LATEST or (now - loaded >= FIX.POSE.SOONEST and now - since >= FIX.POSE.SETTLE) then break end
+	end
+	local ok, pose = pcall(FIX.poseTake, plane, born)
+	if ok and pose and #pose.rows > 0 and not FIX.dead then
+		FIX.trace(("spawned shape of %s: %d blocks, %d moves, %d of %d parts not there, %.1f s after it was loaded"):format(owner, #pose.rows, #pose.moves, pose.gone, pose.n,
+			os.clock() - loaded))
+		FIX.posePut(owner, pose)
+	elseif not ok then
+		FIX.trace("spawned shape: " .. tostring(pose))
+	end
+end
+
+-- Your own plane: its settings are your own, so only its shape is taken.
+function FIX.watchOwn(plane)
+	local places, born, stop = {}, {}, os.clock() + FIX.SET.WAIT
+	repeat
+		pcall(FIX.placesOf, plane, places, born)
+		task.wait()
+	until FIX.dead or not plane.Parent or plane:GetAttribute("FinishedLoading") or os.clock() > stop
+	if FIX.dead or not plane.Parent then return end
+	FIX.poseWatch(plane, lp.Name, born)
+end
+
+---------------------------------------------------------------- two accounts on one computer
+-- They share the folder PlaneCrazyCloner, so before a saved build is changed its file is read again, and builds that the other one saved or
+-- deleted show up here too.
+-- Takes over what changed in the file of a saved build since it was read here. True when something did.
+function FIX.libFresh(id)
+	if not FIX.canSave() then return false end
+	local path = FIX.ROOT .. "/library/" .. id .. ".pcb"
+	if not isfile(path) then return false end
+	local text = readfile(path)
+	if text == FIX.libCode[id] then return false end
+	local snap = FIX.decode(text)
+	if not snap or snap.id ~= id then return false end
+	local have = FIX.lib[id]
+	if have then
+		for k in pairs(have) do have[k] = nil end -- (the same table: it may be the build that is picked)
+		for k, v in pairs(snap) do have[k] = v end
+	else
+		FIX.lib[id] = snap
+	end
+	FIX.libCode[id] = text
+	return true
+end
+
+-- Builds that came into the folder or left it. Returns how many.
+function FIX.libSync()
+	if not FIX.canSave() then return 0 end
+	local ok, files = pcall(listfiles, FIX.ROOT .. "/library")
+	if not ok or type(files) ~= "table" then return 0 end
+	local here, n = {}, 0
+	for _, path in ipairs(files) do
+		local id = tostring(path):match("(%x%x%x%x%x%x%x%x)%.[pP][cC][bB]$")
+		if id then
+			here[id] = true
+			if not FIX.lib[id] and select(2, pcall(FIX.libFresh, id)) == true then n = n + 1 end
+		end
+	end
+	for id in pairs(FIX.lib) do
+		if not here[id] and not FIX.libOnlyHere[id] and FIX.lib[id] ~= selected then
+			FIX.lib[id], FIX.libCode[id] = nil, nil
+			n = n + 1
+		end
+	end
+	return n
+end
+
+---------------------------------------------------------------- the website
+-- The builds on the website can be looked at in 3D there. In the window they are on the third tab: pick one and build it, no code to copy.
+-- The website belongs to the one who set it up: their file website.json has its key, and then every build in their library goes there by itself
+-- (and leaves it when it is deleted). Without a key nothing is ever sent.
+FIX.SITE = "https://skyprint-builds.vercel.app"
+FIX.WEB = { IDLE = 12, SOON = 1.5, RETRY = 90, BUSY = 25, LIST = 60, LEAST = 10 }
+FIX.web = { sent = {}, off = {}, titles = {}, gone = {}, no = {} }
+FIX.webCodes = {} -- [id] = { code, title, sum }: so that an unchanged build is not counted again
+
+-- Sends a request. Returns the status (0 when there was no answer) and the text of the answer.
+function FIX.http(o)
+	local send = env.request or env.http_request or (type(env.syn) == "table" and env.syn.request) or (type(env.http) == "table" and env.http.request)
+	if type(send) == "function" then
+		local ok, r = pcall(send, { Url = o.url, Method = o.method or "GET", Headers = o.headers, Body = o.body })
+		if ok and type(r) == "table" then return tonumber(r.StatusCode) or 0, tostring(r.Body or "") end
+		return 0, tostring(r)
+	end
+	if (o.method or "GET") ~= "GET" then return 0, "this executor cannot send web requests" end
+	local ok, body = pcall(function() return game:HttpGet(o.url) end)
+	if ok then return 200, tostring(body) end
+	return tonumber(tostring(body):match("HTTP (%d%d%d)")) or 0, tostring(body)
+end
+function FIX.jsonOf(text)
+	local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(text) end)
+	return ok and type(data) == "table" and data or nil
+end
+function FIX.webUrl(path) return (FIX.web.url or FIX.SITE) .. path end
+
+---- the builds on it
+-- The list (newest first), asked for again after LIST s: { { id, title, type, blocks, colored, settings, spawned, rev } }, or nil and the reason.
+function FIX.webList(again)
+	local w = FIX.web
+	if w.list and not again and os.clock() - (w.listAt or 0) < FIX.WEB.LIST then return w.list end
+	local status, body = FIX.http({ url = FIX.webUrl("/api/builds") })
+	local data = status == 200 and FIX.jsonOf(body)
+	if not (data and type(data.builds) == "table") then
+		return nil, status == 0 and "The website did not answer." or (status == 404 or status == 401 or status == 200) and "The website is not online right now." or ("The website said %d."):format(status)
+	end
+	local list = {}
+	for _, b in ipairs(data.builds) do
+		if type(b) == "table" and type(b.id) == "string" and b.id:match("^%x%x%x%x%x%x%x%x$") and type(b.title) == "string" and tonumber(b.blocks) then list[#list + 1] = b end
+	end
+	w.list, w.listAt = list, os.clock()
+	return list
+end
+
+-- A build from the website as a saved build that is not in the library yet, or nil and the reason.
+function FIX.webGet(id, rev)
+	local status, body = FIX.http({ url = FIX.webUrl("/api/builds/" .. id .. "/code" .. (rev and "?rev=" .. rev or "")) })
+	if status == 404 then return nil, "That build is not on the website (any more)." end
+	if status ~= 200 then return nil, status == 0 and "The website did not answer. Try again in a moment." or ("The website said %d. Try again in a moment."):format(status) end
+	local snap, why = FIX.decode(body)
+	if snap then snap.online = true end
+	return snap, why
+end
+
+-- "https://.../b/1A2B3C4D", or just the eight characters: the number of a build on the website. nil for anything else.
+function FIX.webId(text)
+	text = tostring(text or "")
+	if #text > 200 then return nil end
+	local id = text:match("/b/(%x%x%x%x%x%x%x%x)") or text:match("^%s*(%x%x%x%x%x%x%x%x)%s*$")
+	return id and id:upper() or nil
+end
+
+-- The picture of a build on the website as something an ImageLabel can show, or nil. It is kept in the folder, so it is loaded once.
+function FIX.webPicture(b)
+	if type(env.getcustomasset) ~= "function" or not FIX.canSave() then return nil end
+	local folder = FIX.ROOT .. "/pictures"
+	local path = ("%s/%s-%s.png"):format(folder, b.id, tostring(b.rev):gsub("[^%w]", ""))
+	if not isfile(path) then
+		local status, body = FIX.http({ url = FIX.webUrl(("/pic/%s-%s-%s.png"):format(b.id, b.rev, b.spawned and "s" or "a")) })
+		if status ~= 200 or body:sub(2, 4) ~= "PNG" then return nil end
+		FIX.ensureFolders()
+		if not isfolder(folder) then makefolder(folder) end
+		writefile(path, body)
+	end
+	local ok, asset = pcall(env.getcustomasset, path)
+	return ok and asset or nil
+end
+
+---- your library on it
+function FIX.webFile() return FIX.ROOT .. "/website.json" end
+function FIX.webLoad()
+	if not FIX.canSave() then return end
+	local ok, text = pcall(function() return isfile(FIX.webFile()) and readfile(FIX.webFile()) or nil end)
+	local d = ok and text and FIX.jsonOf(text)
+	if not d then return end
+	local w = FIX.web
+	if type(d.url) == "string" and d.url:match("^https://[%w%.%-]+$") then w.url = d.url end
+	w.key = type(d.key) == "string" and #d.key >= 32 and d.key or nil
+	w.on = d.on ~= false
+	w.busy = type(d.busy) == "table" and d.busy or nil
+	for _, k in ipairs({ "sent", "off", "titles", "gone", "no" }) do w[k] = type(d[k]) == "table" and d[k] or {} end
+end
+function FIX.webSave()
+	if not FIX.canSave() or not FIX.web.key then return end
+	local w = FIX.web
+	pcall(function()
+		FIX.ensureFolders()
+		writefile(FIX.webFile(), game:GetService("HttpService"):JSONEncode({ url = w.url, key = w.key, on = w.on ~= false, sent = w.sent, off = w.off, titles = w.titles,
+			gone = w.gone, no = w.no, busy = w.busy }))
+	end)
+end
+-- Makes this computer the owner of the website (the first one that sends a build to a new website owns it). The key stays in website.json.
+function FIX.webOwn(url)
+	FIX.webLoad()
+	local w = FIX.web
+	if url then w.url = url end
+	if not w.key then
+		local http, key = game:GetService("HttpService"), ""
+		for _ = 1, 3 do key = key .. http:GenerateGUID(false):gsub("%-", ""):lower() end
+		w.key = key
+	end
+	w.on = true
+	FIX.webSave()
+	return true
+end
+
+-- Does this build belong on the website? Everything in the library does, but not your own plot and not very small ones, unless you say so.
+function FIX.webWants(snap)
+	local off = FIX.web.off[snap.id]
+	if off ~= nil then return off == false end
+	return snap.count >= FIX.WEB.LEAST and not tostring(snap.name):match("^My plot") and snap.source ~= "old script"
+end
+-- The name it gets there: the one you gave it, never the name of the player it was copied from. nil: the website makes one from what it is.
+function FIX.webTitle(snap)
+	local t = FIX.web.titles[snap.id]
+	if type(t) == "string" and t ~= "" then return t end
+	local name, who = tostring(snap.name), tostring(snap.source or "")
+	if name:match("'s build$") or name:match("^My plot") or name:match("^Rescued build") or name:match("^Imported build") or (#who > 2 and name:lower():find(who:lower(), 1, true)) then return nil end
+	return name
+end
+-- What is sent of a build, as a check number: it goes again when this changes.
+function FIX.webSum(id, snap)
+	local code, title = FIX.libCode[id], FIX.webTitle(snap)
+	local c = FIX.webCodes[id]
+	if not (c and c.code == code and c.title == title) then
+		c = { code = code, title = title, sum = FIX.hash(code .. "|" .. (title or "")) }
+		FIX.webCodes[id] = c
+	end
+	return c.sum
+end
+-- "on", "off", "waiting" (still to be sent), "refused" or nil (this is not your website)
+function FIX.webState(id)
+	local w, snap = FIX.web, FIX.lib[id]
+	if not w.key or not snap then return nil end
+	if not FIX.webWants(snap) then return "off" end
+	local sum = FIX.webSum(id, snap)
+	if w.no[id] and w.no[id].sum == sum then return "refused" end
+	return w.sent[id] == sum and "on" or "waiting"
+end
+
+-- Puts one build on the website, or takes one off. Returns true when it did something, and nil plus "stop" when the website turned the key down.
+function FIX.webStep()
+	FIX.webLoad() -- (another account on this computer may have sent some already)
+	local w = FIX.web
+	if not w.key or w.on == false then return false end
+	if w.busy and w.busy.who ~= lp.Name and os.time() - (tonumber(w.busy.at) or 0) < FIX.WEB.BUSY then return false end
+	local head = { ["x-skyprint-key"] = w.key, ["Content-Type"] = "text/plain" }
+	local function begin()
+		w.busy = { who = lp.Name, at = os.time() }
+		FIX.webSave()
+	end
+	local function finish(status, body)
+		w.busy = nil
+		local d = FIX.jsonOf(body)
+		w.say = status == 200 and "" or d and d.error or (status == 0 and "The website did not answer." or ("The website said %d."):format(status))
+		FIX.webSave()
+		if status == 401 or status == 403 then return nil, "stop" end
+		return status == 200 or (status >= 400 and status < 500 and status ~= 408 and status ~= 429)
+	end
+	-- the ones that have to go
+	local gone = {}
+	for _, id in ipairs(w.gone) do gone[id] = true end
+	for id in pairs(w.sent) do
+		if FIX.lib[id] and not FIX.webWants(FIX.lib[id]) then gone[id] = true end
+	end
+	for id in pairs(gone) do
+		if w.sent[id] then
+			begin()
+			local status, body = FIX.http({ url = FIX.webUrl("/api/builds/" .. id), method = "DELETE", headers = head })
+			if status == 200 then w.sent[id] = nil end
+			if status ~= 200 then return finish(status, body) end
+		end
+		for i = #w.gone, 1, -1 do if w.gone[i] == id then table.remove(w.gone, i) end end
+		return finish(200, "")
+	end
+	-- the oldest one that is new or has changed
+	local list = FIX.libList()
+	for i = #list, 1, -1 do
+		local snap = list[i]
+		if FIX.webState(snap.id) == "waiting" then
+			local id = snap.id
+			local sum, title = FIX.webSum(id, snap), FIX.webTitle(snap)
+			begin()
+			if title then head["x-skyprint-title"] = game:GetService("HttpService"):UrlEncode(title) end
+			local status, body = FIX.http({ url = FIX.webUrl("/api/builds"), method = "POST", headers = head, body = FIX.libCode[id] })
+			if status == 200 then
+				w.sent[id], w.no[id] = sum, nil
+			elseif status == 400 or status == 413 or status == 422 then -- (it will not take this one: not tried again until it changes)
+				local d = FIX.jsonOf(body)
+				w.no[id] = { sum = sum, why = d and d.error or tostring(status) }
+			end
+			return finish(status, body)
+		end
+	end
+	return false
+end
+
+function FIX.webRun()
+	FIX.webLoad()
+	if not FIX.web.key then return end
+	task.spawn(function()
+		while not FIX.dead do
+			local ok, did, stop = nil, false, nil
+			if not running then
+				ok, did, stop = pcall(FIX.webStep)
+				if ok and did then pcall(FIX.ui.webLook) end
+			end
+			if ok and stop == "stop" then
+				pcall(FIX.ui.webLook)
+				return
+			end
+			local wait_ = (ok and did) and FIX.WEB.SOON or (FIX.web.say or "") ~= "" and FIX.WEB.RETRY or FIX.WEB.IDLE
+			FIX.webNow = false
+			local stopAt = os.clock() + wait_
+			repeat task.wait(0.5) until FIX.dead or FIX.webNow or os.clock() > stopAt
+		end
+	end)
+end
+
+-- A build left the library: it leaves the website too.
+function FIX.webDrop(id)
+	if not FIX.web.key then return end
+	FIX.webLoad()
+	if FIX.web.sent[id] then
+		table.insert(FIX.web.gone, id)
+		FIX.webSave()
+		FIX.webNow = true
+	end
+end
+-- Puts a saved build on the website or takes it off (the link under its picture).
+function FIX.webSet(id, on)
+	if not FIX.web.key then return end
+	FIX.webLoad()
+	FIX.web.off[id] = not on
+	FIX.web.no[id] = nil
+	FIX.webSave()
+	FIX.webNow = true
+end
+-- A new name in the library is its new name on the website.
+function FIX.webRename(id, name)
+	if not FIX.web.key then return end
+	FIX.webLoad()
+	FIX.web.titles[id] = name
+	FIX.webSave()
+	FIX.webNow = true
+end
+
+---------------------------------------------------------------- the intro
+-- Six seconds with sound while the script opens: a plane goes from blueprint to blocks on the beats, and the last word turns into the window.
+-- The game draws all of it itself, out of real blocks. What is on the screen follows only from how far the sound is (FIX.introAt). The sound
+-- and the drawings are loaded once and stay in the folder. A click ends it, and it plays once each time you join.
+FIX.INTRO = {
+	FROM = "https://raw.githubusercontent.com/dagimthepro/Plane/main/web/public/intro/game/", -- where the script itself comes from; the website has them too
+	-- the files, and how big they are at least (one that broke off is loaded again)
+	FILES = { ["sound.ogg"] = 130637, ["plane.txt"] = 10429, ["front1.png"] = 77326, ["front2.png"] = 80599, ["top.png"] = 121579, ["text.png"] = 71018,
+		["word1.png"] = 25481, ["word2.png"] = 15665, ["cut1.png"] = 177608, ["cut2.png"] = 47983, ["cut3.png"] = 68472, ["cut4.png"] = 38555 },
+	BEGIN = { ogg = "OggS", png = "\137PNG", txt = "PCB1" }, -- what a whole file starts with
+	WAIT = 8, -- s the files may take the first time; after that the window opens without it (and it plays the next time)
+	HIT = { 0.5, 1.38, 2.13, 3.1, 3.95, 4.83, 5.69 }, -- where the voice lands in the clip, in seconds
+	END = 6.02, -- where the clip stops
+	LEAVE = 0.5, -- s in which the last picture becomes the window
+	VOLUME = 0.6,
+	-- the plane: the middle and half the size of its box, and how far it reaches when it turns (its nose is at -z)
+	MID = Vector3.new(0, 22.25, 4.3775), HALF = Vector3.new(61.25, 20, 49.3725), REACH = 65.2353,
+	DROP = 46, TAIL = 0.12, -- (blocks come down from so high; so much of the plane is in the air at once)
+	CUTS = { { w = 867, bg = 0x0E4166, ink = 0xEEF7FC }, { w = 706, bg = 0xEEF7FC, ink = 0x07243A }, { w = 519, bg = 0xFFD54A, ink = 0x07243A }, { w = 588, bg = 0x07243A, ink = 0xEEF7FC } },
+}
+
+do
+	local I = FIX.INTRO
+	local H1, H2, H3, H4, H5, H6, H7 = table.unpack(I.HIT)
+	local INK, DEEP, SHEET, TRACE, LINE = 0x07243A, 0x0A3454, 0x0E4166, 0xFFD54A, 0x8FC3E0
+	local function rgb(n) return Color3.fromRGB(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256) end
+	local function between(t, a, b) return math.clamp((t - a) / (b - a), 0, 1) end
+	local function ease(v) return 1 - (1 - v) ^ 3 end
+	local function both(v) return v < 0.5 and 4 * v ^ 3 or 1 - (2 - 2 * v) ^ 3 / 2 end
+	local function mix(a, b, k) return a + (b - a) * k end
+	-- (only what changed is written to the screen)
+	local function put(o, key, value)
+		if o[key] ~= value then o[key] = value end
+	end
+
+	---- the files
+	function FIX.introPath(name) return FIX.ROOT .. "/intro/" .. name end
+	function FIX.introFile(name)
+		local path = FIX.introPath(name)
+		local ok, text = pcall(function() return isfile(path) and readfile(path) or nil end)
+		if not (ok and text) then return nil end
+		local first = I.BEGIN[name:match("%w+$")]
+		return #text >= I.FILES[name] and text:sub(1, #first) == first and path or nil
+	end
+	-- Loads what is not there yet, all files at once. `tell(share)` hears how much is there. Returns true when everything is.
+	function FIX.introFiles(tell)
+		local total, have, left = 0, 0, 0
+		for name in pairs(I.FILES) do
+			total = total + 1
+			if FIX.introFile(name) then have = have + 1 end
+		end
+		if tell then tell(have / total) end
+		if have == total then return true end
+		FIX.ensureFolders()
+		if not isfolder(FIX.ROOT .. "/intro") then makefolder(FIX.ROOT .. "/intro") end
+		for name, size in pairs(I.FILES) do
+			if not FIX.introFile(name) then
+				left = left + 1
+				task.spawn(function()
+					for _, from in ipairs({ I.FROM, FIX.webUrl("/intro/game/") }) do
+						local status, body = FIX.http({ url = from .. name })
+						if status == 200 and #body >= size then pcall(writefile, FIX.introPath(name), body) break end
+					end
+					if FIX.introFile(name) then
+						have = have + 1
+						if tell then tell(have / total) end
+					end
+					left = left - 1
+				end)
+			end
+		end
+		local t0 = os.clock()
+		while left > 0 and os.clock() - t0 < I.WAIT and not FIX.dead do task.wait() end
+		return have == total
+	end
+
+	---- the pieces
+	local function new(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function box(parent, color, props)
+		local o = new("Frame", { BorderSizePixel = 0, BackgroundColor3 = color or Color3.new(), BackgroundTransparency = color and 0 or 1 }, nil)
+		for k, v in pairs(props or {}) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function picture(parent, name, props)
+		local o = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Image = env.getcustomasset(FIX.introPath(name)), ScaleType = Enum.ScaleType.Stretch }, nil)
+		for k, v in pairs(props or {}) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local MIDDLE = Vector2.new(0.5, 0.5)
+
+	-- The screen: what is always there first, the pictures once the files are.
+	function FIX.introMake()
+		local f = { share = 0, state = "load", at = 0, P = {}, B = {}, O = {}, R = {}, D = {}, S = {} }
+		f.gui = new("ScreenGui", { Name = "SkyprintIntro", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
+		-- (a button, so that a click goes here and not into the game)
+		f.root = new("TextButton", { Text = "", AutoButtonColor = false, Modal = true, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ClipsDescendants = true }, f.gui)
+		f.paper = box(f.root, rgb(INK), { Size = UDim2.fromScale(1, 1), ZIndex = 5 })
+		f.grid = box(f.paper, nil, { Size = UDim2.fromScale(1, 1) })
+		f.lines = {}
+		f.ruler = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 3), ZIndex = 20 })
+		f.hint = new("TextLabel", { BackgroundTransparency = 1, Text = "Click to skip", TextColor3 = rgb(0xB4D3E6), TextTransparency = 0.25, TextSize = 20, AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -22, 0, 16), Size = UDim2.fromOffset(160, 26), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 30 }, f.root)
+		pcall(function() f.hint.FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.SemiBold) end)
+		f.gui.Parent = gui.Parent
+		return f
+	end
+
+	-- The ruled lines of the paper, for this size of the screen: thin ones every 24 pixels, stronger ones every 120, from the middle outwards.
+	local function rule(f, W, H)
+		if f.ruledW == W and f.ruledH == H then return end
+		f.ruledW, f.ruledH = W, H
+		for _, l in ipairs(f.lines) do l.o:Destroy() end
+		f.lines = {}
+		local far = math.sqrt(W * W + H * H) / 2
+		for way = 1, 2 do
+			local long, across = way == 1 and W or H, way == 1 and H or W
+			for i = -math.floor(long / 48), math.floor(long / 48) do
+				local at = math.floor(long / 2 + i * 24)
+				local strong = i % 5 == 0
+				local o = box(f.grid, rgb(LINE), { AnchorPoint = way == 1 and Vector2.new(0, 0.5) or Vector2.new(0.5, 0), Position = way == 1 and UDim2.new(0, at, 0.5, 0) or UDim2.new(0.5, 0, 0, at),
+					BackgroundTransparency = strong and 0.84 or 0.94 })
+				f.lines[#f.lines + 1] = { o = o, way = way, across = across, late = math.abs(i * 24) / far, show = strong and 0.16 or 0.06 }
+			end
+		end
+	end
+
+	-- Everything that needs the files.
+	function FIX.introLoad(f)
+		f.sound = new("Sound", { SoundId = env.getcustomasset(FIX.introPath("sound.ogg")), Volume = I.VOLUME, Looped = false }, f.gui)
+		-- the drawing from the front, uncovered from the middle by two yellow lines
+		f.front = box(f.root, nil, { AnchorPoint = MIDDLE, ClipsDescendants = true, Visible = false, ZIndex = 8 })
+		f.front1 = picture(f.front, "front1.png", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+		f.front2 = picture(f.front, "front2.png", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+		f.edge1 = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Visible = false, ZIndex = 9 })
+		f.edge2 = box(f.root, rgb(TRACE), { AnchorPoint = MIDDLE, Visible = false, ZIndex = 9 })
+		f.top = picture(f.root, "top.png", { AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.5), Visible = false, ZIndex = 8 })
+		-- the blocks (they lie under the paper until it is their turn: so the game has loaded them by then)
+		f.view = new("ViewportFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 2, Ambient = Color3.fromRGB(150, 160, 176),
+			LightColor = Color3.fromRGB(205, 200, 190) }, f.root)
+		f.cam = new("Camera", { FieldOfView = 34 }, f.view)
+		f.view.CurrentCamera = f.cam
+		f.model = new("Model", {}, f.view)
+		-- the number of blocks
+		f.count = box(f.root, nil, { AnchorPoint = Vector2.new(1, 1), Visible = false, ZIndex = 7 })
+		f.digits = {}
+		for i = 1, 3 do
+			f.digits[i] = picture(f.count, "text.png", { ImageColor3 = rgb(LINE), ImageTransparency = 0.45, ImageRectSize = Vector2.new(204, 270), Size = UDim2.fromScale(0.36, 1) })
+		end
+		-- four builds
+		f.cuts = {}
+		for i, c in ipairs(I.CUTS) do
+			local back = box(f.root, rgb(c.bg), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 12, ClipsDescendants = true })
+			local pic = picture(back, ("cut%d.png"):format(i), { ScaleType = Enum.ScaleType.Fit, AnchorPoint = MIDDLE, Position = UDim2.fromScale(0.5, 0.43) })
+			local title = picture(back, "text.png", { ImageColor3 = rgb(c.ink), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0.04, 0.97), ImageRectOffset = Vector2.new(0, (i - 1) * 120),
+				ImageRectSize = Vector2.new(c.w, 120), ZIndex = 3 })
+			f.cuts[i] = { back = back, pic = pic, title = title, w = c.w }
+		end
+		-- the word
+		f.last = box(f.root, rgb(TRACE), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 15, ClipsDescendants = true })
+		f.word1 = picture(f.last, "word1.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(1, 0.5) })
+		f.word2 = picture(f.last, "word2.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(0, 0.5) })
+		local list = { f.sound }
+		for _, o in ipairs(f.root:GetDescendants()) do
+			if o:IsA("ImageLabel") then list[#list + 1] = o end
+		end
+		local done = false
+		task.spawn(function()
+			pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
+			done = true
+		end)
+		local t0 = os.clock()
+		while not done and os.clock() - t0 < 3 do task.wait() end
+	end
+
+	-- The plane as loose parts, a few at a time so that nothing stutters: where each one belongs, its turn in line and a chance number.
+	function FIX.introPlane(f)
+		local snap = FIX.decode(readfile(FIX.introPath("plane.txt")))
+		if not snap then return end
+		local cat, order, rank = loadCatalog(), {}, {}
+		for i in ipairs(snap.records) do order[i] = i end
+		local at = {}
+		for i, r in ipairs(snap.records) do at[i] = r.rel.Position end
+		table.sort(order, function(a, b)
+			local p, q = at[a], at[b]
+			if p.Y ~= q.Y then return p.Y < q.Y end
+			if p.Z ~= q.Z then return p.Z < q.Z end
+			if p.X ~= q.X then return p.X < q.X end
+			return a < b
+		end)
+		for n, i in ipairs(order) do rank[i] = (n - 1) / #order end
+		f.blocks = #order
+		local clock = os.clock()
+		for i, r in ipairs(snap.records) do
+			local t = cat.byName[r.name]
+			local own = t and FIX.visibleParts(t.model) or {}
+			for k, w in ipairs(FIX.partsOf(r.name) or {}) do
+				local src = own[k]
+				if src then
+					local p = src:Clone()
+					for _, ch in ipairs(p:GetChildren()) do ch:Destroy() end
+					p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+					local c = r.cols and r.cols[k]
+					if c then p.Color = Color3.fromRGB(FIX.colRGB(c)) end
+					local home, n = r.rel * w.off, #f.P + 1
+					local chance = (i * 7919 % 101) / 101
+					p.CFrame = home
+					p.Parent = f.model
+					f.P[n], f.B[n], f.O[n], f.R[n], f.S[n] = p, home, rank[i], chance, 1
+					f.D[n] = (home.Position - I.MID) * (0.7 + 0.6 * chance)
+				end
+			end
+			if os.clock() - clock > 0.004 then
+				task.wait()
+				if f.over then return end
+				clock = os.clock()
+			end
+		end
+		f.whole = true
+	end
+
+	---- one moment of it
+	local FAR = CFrame.new(0, -1e4, 0)
+	-- Puts the blocks where they are when `grow` (0..1) of the plane has come down and it is blown up by `burst`.
+	local function blocks(f, grow, burst)
+		local P, B, S = f.P, f.B, f.S
+		for i = 1, #P do
+			local k = math.clamp((grow * (1 + I.TAIL) - f.O[i]) / I.TAIL, 0, 1)
+			local want = k <= 0 and 0 or (k >= 1 and burst == 0) and 1 or 2
+			if want == 2 then
+				local e, r = (1 - k) ^ 2, f.R[i]
+				local c = B[i] + f.D[i] * burst + Vector3.new(0, e * I.DROP * (0.6 + 0.8 * r), 0)
+				if burst > 0 then c = c * CFrame.Angles(burst * (r - 0.5) * 2.4, burst * (r * 7 % 1 - 0.5) * 2.4, 0) end
+				P[i].CFrame, S[i] = c, 2
+			elseif S[i] ~= want then
+				P[i].CFrame, S[i] = want == 0 and FAR or B[i], want
+			end
+		end
+	end
+	-- The camera at `side` degrees around the nose and `height` degrees up, so far away that the plane fits while it turns.
+	local function around(f, side, height, aspect, margin, near)
+		local tan, el, az = math.tan(math.rad(f.cam.FieldOfView) / 2) / margin, math.rad(height), math.pi + math.rad(side)
+		local c, s, r, h = math.cos(el), math.sin(el), I.REACH, I.HALF.Y
+		local dist = math.max((h * c + r * s) / tan + math.max(0, r * c - h * s), math.sqrt((r / (tan * aspect)) ^ 2 + r * r) + h * s) * near
+		return CFrame.lookAt(I.MID + Vector3.new(math.sin(az) * c, s, math.cos(az) * c) * dist, I.MID)
+	end
+	local function look(f, cf)
+		f.cam.CFrame = cf
+		-- (the sun stands to the upper left of the viewer)
+		local r, u, b = cf.RightVector, cf.UpVector, -cf.LookVector
+		f.view.LightDirection = -Vector3.new(-r.X * 0.62 + u.X * 0.2 + b.X * 0.42, 0.86, -r.Z * 0.62 + u.Z * 0.2 + b.Z * 0.42)
+	end
+
+	function FIX.introAt(f, t)
+		local size = f.root.AbsoluteSize
+		local W, H = math.max(1, size.X), math.max(1, size.Y)
+		local aspect = W / H
+		rule(f, W, H)
+		-- paper: the ruled lines spread out before the first word and light up on the big hit
+		put(f.paper, "BackgroundColor3", rgb(t < H3 and INK or t < H4 and DEEP or SHEET))
+		put(f.paper, "BackgroundTransparency", t < H3 and 0 or 1) -- (from then on the blocks show through it)
+		put(f.root, "BackgroundColor3", rgb(t < H4 and DEEP or SHEET))
+		put(f.root, "BackgroundTransparency", t < H3 and 1 or 0)
+		local lit = t >= H4 and 1 - between(t, H4, H4 + 0.45) or 0
+		if t < H1 + 0.1 or lit > 0 or f.lit then
+			f.lit = lit > 0
+			for _, l in ipairs(f.lines) do
+				local k = ease(between(t, 0.04 + l.late * 0.22, 0.26 + l.late * 0.22))
+				local long = math.floor(l.across * k + 0.5)
+				l.o.Size = l.way == 1 and UDim2.fromOffset(1, long) or UDim2.fromOffset(long, 1)
+				l.o.BackgroundTransparency = 1 - math.min(1, l.show * (1 + 2.2 * lit))
+			end
+		end
+		-- the yellow line: it opens the paper, and later it closes it
+		local wide = t < H1 and math.max(f.share0 or 0, ease(between(t, 0.05, 0.4))) or (t >= 4.5 and t < H6) and 1 - between(t, 4.52, H6) ^ 2 or 0
+		put(f.ruler, "Visible", wide > 0)
+		if wide > 0 then f.ruler.Size = UDim2.new(wide, 0, 0, 3) end
+		put(f.hint, "Visible", t < H6)
+
+		-- the drawing: from the front, then from above
+		local front, top = t >= H1 and t < H2, t >= H2 and t < H3
+		put(f.front, "Visible", front)
+		if front then
+			local k = between(t, H1, H2)
+			local span = math.min(W, H * I.REACH / (I.HALF.Y * 1.25)) -- (as wide as the plane's picture is meant for)
+			local whole = 0.8058 * span * 1.0725 / mix(1.16, 1.06, ease(k))
+			local high, open = whole * 736 / 2048, ease(between(t, H1, H1 + 0.42))
+			local mid = H / 2 + 0.008 * span
+			f.front.Position, f.front.Size = UDim2.fromOffset(W / 2, mid), UDim2.fromOffset(whole * open, high)
+			f.front1.Size, f.front2.Size = UDim2.fromOffset(whole / 2, high), UDim2.fromOffset(whole / 2, high)
+			local on = open < 0.999
+			put(f.edge1, "Visible", on)
+			put(f.edge2, "Visible", on)
+			if on then
+				for i, e in ipairs({ f.edge1, f.edge2 }) do
+					e.Position, e.Size = UDim2.fromOffset(W / 2 + (i * 2 - 3) * whole * open / 2, mid), UDim2.fromOffset(2, high * 1.14)
+				end
+			end
+		else
+			put(f.edge1, "Visible", false)
+			put(f.edge2, "Visible", false)
+		end
+		put(f.top, "Visible", top)
+		if top then
+			local k = ease(between(t, H2, H3))
+			local high = 0.8 * H * 1.06 / mix(1.16, 1.06, k)
+			f.top.Size, f.top.Rotation = UDim2.fromOffset(high * 824 / 1024, high), mix(-5, 0, k)
+		end
+
+		-- the blocks: they come down, the bass throws them apart, they fall back into place, and the plane flies right over us
+		local solid = t >= H3 and t < 4.5
+		put(f.view, "ZIndex", solid and 6 or 2)
+		put(f.count, "Visible", t >= H3 and t < H4)
+		local shake = 0
+		if t < H3 then
+			if #f.P > 0 then
+				f.cam.FieldOfView = 34
+				look(f, around(f, 64, 24, aspect, 0.92, 1.05))
+			end
+		elseif t < H4 then
+			local k = between(t, H3, H4 - 0.06)
+			blocks(f, k ^ 0.8, 0)
+			f.cam.FieldOfView = 34
+			look(f, around(f, mix(64, 34, k), mix(24, 13, k), aspect, 0.92, mix(1.05, 0.93, k)))
+			local num, font = ("%03d"):format(math.floor((f.blocks or 656) * math.min(1, k ^ 0.8) + 0.5)), math.min(0.21 * W, 0.42 * H)
+			f.count.Position, f.count.Size = UDim2.fromOffset(W * 0.965, H * 0.985), UDim2.fromOffset(font * 1.77, font * 0.844)
+			for i, d in ipairs(f.digits) do
+				local n = tonumber(num:sub(i, i)) or 0
+				d.ImageRectOffset = Vector2.new((n % 5) * 204, 484 + math.floor(n / 5) * 270)
+				d.Position = UDim2.fromScale((i - 1) * 0.32, 0)
+			end
+		elseif t < H5 then
+			local a, b = ease(between(t, H4, H4 + 0.3)), between(t, H5 - 0.3, H5 - 0.03)
+			blocks(f, 1, 0.62 * a * (1 - b * b))
+			shake = 1 - between(t, H4, H4 + 0.4)
+			f.cam.FieldOfView = 40
+			local k = between(t, H4, H5)
+			look(f, around(f, mix(-24, -44, k), mix(8, 18, k), aspect, 0.95, mix(0.96, 0.86, k)))
+		elseif t < 4.5 then
+			blocks(f, 1, 0)
+			f.view.Ambient = Color3.fromRGB(178, 184, 196) -- (it is seen from below, where no sun gets)
+			f.cam.FieldOfView = 62
+			local k = between(t, H5, 4.5)
+			local z, up = mix(I.HALF.Z + I.REACH * 1.15, -I.HALF.Z * 0.75, k * k * 0.35 + k * 0.65), mix(-I.HALF.Y * 0.75, -I.HALF.Y * 1.45, k)
+			look(f, CFrame.lookAt(I.MID + Vector3.new(-I.HALF.X * 0.16, up, -z), I.MID + Vector3.new(0, mix(-I.HALF.Y * 0.1, I.HALF.Y * 1.5, k), -(z - I.REACH))))
+		end
+		if shake > 0 or f.shook then
+			f.shook = shake > 0
+			f.view.Position = UDim2.fromOffset(math.sin(t * 190) * 13 * shake, math.cos(t * 233) * 10 * shake)
+		end
+
+		-- four builds, one after the other, and the word
+		local step = (H7 - H6) / #f.cuts
+		for i, c in ipairs(f.cuts) do
+			local from = H6 + (i - 1) * step
+			local on = t >= from and t < from + step
+			put(c.back, "Visible", on)
+			if on then
+				local grow, font = 1.02 + 0.09 * between(t, from, from + step), math.min(0.074 * W, 0.17 * H) / 100
+				c.pic.Size = UDim2.fromOffset(0.94 * W * grow, 0.82 * H * grow)
+				c.title.Size = UDim2.fromOffset(c.w * font, 120 * font)
+			end
+		end
+		put(f.last, "Visible", t >= H7)
+		if t >= H7 then
+			local wide2 = math.min(0.79 * W, 1.9 * H) * (1 + 0.07 * (1 - ease(between(t, H7, H7 + 0.16))))
+			f.wordWide = wide2
+			f.word1.Position, f.word2.Position = UDim2.fromOffset(W / 2, H * 0.52), UDim2.fromOffset(W / 2, H * 0.52)
+			f.word1.Size, f.word2.Size = UDim2.fromOffset(wide2 / 2, wide2 * 503 / 2048), UDim2.fromOffset(wide2 / 2, wide2 * 503 / 2048)
+		end
+	end
+
+	-- The last picture shrinks into the window: the yellow sheet becomes the window, the word its name in the corner. k = 0..1.
+	function FIX.introLeave(f, k)
+		local win, name = FIX.ui.win, FIX.ui.nameTag
+		local size, zero = f.root.AbsoluteSize, f.root.AbsolutePosition
+		local W, H, e = size.X, size.Y, both(math.min(1, k))
+		if not (win and name and win.Visible) then -- (no window to become)
+			f.last.BackgroundTransparency, f.word1.ImageTransparency, f.word2.ImageTransparency = k, k, k
+			return
+		end
+		local to, wide = win.AbsolutePosition - zero, win.AbsoluteSize
+		local x, y, w, h = mix(0, to.X, e), mix(0, to.Y, e), mix(W, wide.X, e), mix(H, wide.Y, e)
+		f.last.Position, f.last.Size = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h)
+		-- (it stays yellow until the end: halfway the two colours only make mud)
+		local turn = between(k, 0.8, 1)
+		f.last.BackgroundColor3 = rgb(TRACE):Lerp(rgb(INK), turn)
+		local color = rgb(INK):Lerp(rgb(0xEEF7FC), turn)
+		-- (the letters of the name in the window: where they start and how wide they are)
+		local tag, letters = name.AbsolutePosition - zero, name.TextBounds.X
+		local now = mix(f.wordWide or 0.79 * W, letters, e)
+		local cx, cy = mix(W / 2, tag.X + letters / 2, e) - x, mix(H * 0.52, tag.Y + name.AbsoluteSize.Y * 0.57, e) - y
+		for _, o in ipairs({ f.word1, f.word2 }) do
+			o.ImageColor3, o.Position, o.Size = color, UDim2.fromOffset(cx, cy), UDim2.fromOffset(now / 2, now * 503 / 2048)
+		end
+	end
+
+	---- playing it
+	function FIX.introCan() return type(env.getcustomasset) == "function" and FIX.canSave() end
+	function FIX.introStop(f)
+		f = f or FIX.introNow
+		if not f or f.over then return end
+		f.over = true
+		if f.conn then f.conn:Disconnect() end
+		if f.click then f.click:Disconnect() end
+		pcall(function() if gui then gui.Enabled = true end end)
+		pcall(function() f.gui:Destroy() end)
+		if FIX.introNow == f then FIX.introNow = nil end
+	end
+
+	-- Plays it, once each time you join (`again`: right now, whatever the switch says). Returns false when it does not play.
+	function FIX.intro(again)
+		if FIX.introNow or not FIX.introCan() then return false end
+		if not again and (FIX.settings.intro == false or env.__PC_INTRO_SEEN) then return false end
+		env.__PC_INTRO_SEEN = true
+		local f = FIX.introMake()
+		FIX.introNow = f
+		gui.Enabled = false
+		local function guard(fn) -- (whatever goes wrong, the window opens)
+			return function(...)
+				if f.over then return end
+				keepIdentity()
+				local ok, err = pcall(fn, ...)
+				if not ok then
+					warn("[skyprint] intro: " .. tostring(err))
+					f.err = tostring(err)
+					FIX.introStop(f)
+				end
+			end
+		end
+		f.click = f.root.MouseButton1Down:Connect(function() f.skip = true end)
+		local shown = 0
+		f.conn = RunService.RenderStepped:Connect(guard(function()
+			local now = os.clock()
+			if FIX.dead then return FIX.introStop(f) end
+			if f.state == "load" then
+				-- the yellow line grows with what has come
+				shown = shown + (f.share * 0.3 - shown) * 0.2
+				f.ruler.Size = UDim2.new(shown, 0, 0, 3)
+				f.share0 = shown
+				if f.skip then FIX.introStop(f) end
+			elseif f.state == "play" then
+				local heard = f.sound.TimePosition
+				if not f.from then
+					if heard <= 0 and now - f.asked < 0.7 then return end -- (the sound is on its way)
+					f.from = now - heard
+				elseif heard > 0 and f.sound.IsPlaying then
+					local off = heard - (now - f.from)
+					f.from = f.from - (math.abs(off) > 0.09 and off or off * 0.08) -- (the picture follows the sound, without jumping)
+				end
+				f.at = now - f.from
+				f.frames, f.worst = (f.frames or 0) + 1, math.max(f.worst or 0, f.frames and f.frames > 0 and now - (f.last_ or now) or 0)
+				f.last_ = now
+				if f.at >= I.END or f.skip then
+					f.state, f.left = "leave", now
+					FIX.introAt(f, I.END)
+					return
+				end
+				FIX.introAt(f, math.max(0, f.at))
+			elseif f.state == "leave" then
+				local k = (now - f.left) / I.LEAVE
+				if f.skip then f.sound.Volume = I.VOLUME * math.max(0, 1 - k * 3) end
+				FIX.introLeave(f, math.min(k, 1))
+				if k >= 1 then
+					-- the window is under it now: it fades away over it
+					gui.Enabled = true
+					local fade = math.min(1, (k - 1) * I.LEAVE / 0.18)
+					f.root.BackgroundTransparency = 1
+					f.last.BackgroundTransparency, f.word1.ImageTransparency, f.word2.ImageTransparency = fade, fade, fade
+					if fade >= 1 then FIX.introStop(f) end
+				else
+					f.root.BackgroundTransparency, f.paper.Visible, f.view.Visible = 1, false, false
+				end
+			end
+		end))
+		task.spawn(guard(function()
+			if not FIX.introFiles(function(share) f.share = share end) then return FIX.introStop(f) end
+			if f.over then return end
+			FIX.introLoad(f)
+			if f.over then return end
+			task.spawn(guard(function() FIX.introPlane(f) end))
+			f.asked = os.clock()
+			f.sound:Play()
+			f.state = "play"
+		end))
+		task.delay(I.WAIT + 14, function() FIX.introStop(f) end) -- (nothing may keep the window away)
+		return true
+	end
 end
 
 FIX.on.dismiss = function()
@@ -11324,17 +13770,19 @@ end
 
 -- The game's offers (FIX.OFFERS) are closed the moment they show during a run (see FIX.upsellShut; a click asks for them again right before it goes out).
 function FIX.upsellWatch(pg)
-	task.spawn(function()
-		local screen = pg:WaitForChild("BuildGUI2", 60)
-		for _, name in ipairs(FIX.OFFERS) do
-			local frame = screen and FIX.popupAlive and screen:WaitForChild(name, 10)
-			if frame and FIX.popupAlive then
-				FIX.popupConns[#FIX.popupConns + 1] = frame:GetPropertyChangedSignal("Visible"):Connect(function()
-					if frame.Visible and running then task.delay(0.35, FIX.upsellShut) end
-				end)
+	for where, names in pairs(FIX.OFFERS) do
+		task.spawn(function()
+			local screen = pg:WaitForChild(where, 60)
+			for _, name in ipairs(names) do
+				local frame = screen and FIX.popupAlive and screen:WaitForChild(name, 10)
+				if frame and FIX.popupAlive then
+					FIX.popupConns[#FIX.popupConns + 1] = frame:GetPropertyChangedSignal("Visible"):Connect(function()
+						if frame.Visible and running then task.delay(0.35, FIX.upsellShut) end
+					end)
+				end
 			end
-		end
-	end)
+		end)
+	end
 end
 
 -- Starts watching, and closes a window that is showing right now. An older watcher (the stand-alone PC_ClosePopup.lua, or an older
@@ -11355,7 +13803,10 @@ end
 
 local function destroy()
 	cancel = true
+	pcall(FIX.bookFlush)
+	pcall(FIX.textsLeave)
 	FIX.dead = true -- (the plane watchers stop, and the settings file is no longer written)
+	pcall(FIX.introStop)
 	pcall(FIX.showBlockers)
 	pcall(FIX.showGhosts)
 	pcall(FIX.showPlanOff)
@@ -11485,6 +13936,7 @@ env.__PC_AUTO_API = {
 		return s ~= nil
 	end,
 	removeSaved = function(id) FIX.libRemove(id) FIX.ui.refreshLibrary() FIX.checkJob() end,
+	intro = function() return FIX.intro(true) end, -- (plays it right now)
 	job = function() return FIX.jobRead() end,
 	checkJob = function() FIX.checkJob() end,
 	ui = FIX.ui,
@@ -11513,6 +13965,8 @@ FIX.checkJob()
 pcall(FIX.watchPlanes)
 pcall(FIX.popupGuard)
 pcall(FIX.stuckWatch)
+pcall(FIX.webRun)
+pcall(FIX.intro)
 if not FIX.canSave() then
 	out.Text = out.Text .. "\nYour executor cannot save files, so builds are only kept until you leave. Use Copy code to keep one."
 end

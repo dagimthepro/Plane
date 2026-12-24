@@ -30,7 +30,13 @@ It always loads the newest version in this repo.
 - Pick a speed from 1 (slow) to 7 (fast), or Auto. If blocks get missed, go down a number.
 - Saved builds and options are in the folder `PlaneCrazyCloner` in your executor's workspace.
 - Blocks that need a gamepass, an event or Robux are skipped. The script never clicks in a buy window.
-- Settings can only be read while the other player is flying their plane, so be in the server when they spawn it. A few seconds are enough. A motor's speed only shows while they use it. What is drawn on a Logic Board can't be copied.
 - If your plane hangs at "Waiting for the server to respond", join again. The game keeps your build. Then press **Copy settings** once more; it sets only what is missing.
 
-Version 3.3, made for game update 104 (place versions 7629 and 7630).
+## Settings
+
+- A build saved from **your own plot** is complete: every number, switch, text, key and Logic Board circuit. It comes back the same when you build it, and so does its code for anyone else.
+- From **another player** the script copies what the game shows. Be in the server when they spawn their plane, and let them use it for a moment: a motor's speed, a piston's reach or a wheel's speed only show while they move.
+- Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
+- The game takes one new sign text a minute, so a build with many different texts needs a while for those.
+
+Version 4.0, made for game version 7632.

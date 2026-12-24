@@ -104,7 +104,7 @@ export function Intro({ cuts }: { cuts: Extra[] }) {
     if ((seen || calm()) && !again) { document.documentElement.classList.remove("intro-on"); return; }
     set("load");
     document.documentElement.classList.add("intro-on");
-    const a = (sound.current = new Audio(new Audio().canPlayType("audio/mpeg") ? "/intro/skyprint.mp3" : "/intro/skyprint.ogg"));
+    const a = (sound.current = new Audio("/intro/skyprint.mp3"));
     a.preload = "auto";
     a.volume = 0.8;
     const heard = new Promise<void>((ok) => { a.addEventListener("canplaythrough", () => ok(), { once: true }); a.addEventListener("error", () => ok(), { once: true }); setTimeout(ok, 6000); a.load(); });

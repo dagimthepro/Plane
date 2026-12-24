@@ -15,8 +15,8 @@ export default function Script() {
           <h2>What it does</h2>
           <ul>
             <li>Builds a code from this site on your plot, floor by floor, and fixes blocks that went wrong.</li>
-            <li>Paints it and sets motors, compress blocks, texts and more when they are in the code.</li>
-            <li>Copies the build of a player in your server and keeps it in your library.</li>
+            <li>Paints it and sets motors, compress blocks, texts and keys when they are in the code.</li>
+            <li>Copies the build of a player in your server and keeps it in your library, with a picture of it parked and spawned.</li>
             <li>Goes on where it stopped when your game crashes.</li>
           </ul>
         </section>
@@ -27,6 +27,7 @@ export default function Script() {
             <li>Pick a speed from 1 to 7. If blocks get missed, go down a number.</li>
             <li>Home pauses, End stops, Insert shows or hides the window.</li>
             <li>Blocks that need a gamepass are left out.</li>
+            <li>Settings of another player's plane are read while they fly it. Your own builds are saved complete.</li>
           </ul>
         </section>
       </div>

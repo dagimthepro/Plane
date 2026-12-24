@@ -1,5 +1,5 @@
 // A build as a list of parts that can be drawn: shape, size, place, turn, colour, material.
-import { BOX, type Catalog, type PartDef } from "./catalog.ts";
+import { BOX, CYLINDER, type Catalog, type PartDef } from "./catalog.ts";
 import type { Block, Build } from "./codec.ts";
 
 /** The turns 0..23 of the codes as 3x3 matrices, row by row. */
@@ -75,7 +75,8 @@ export function assemble(cat: Catalog, build: Build, spawned = false): Parts {
       if (g > 1 && moves![g - 2]) w = mul(moves![g - 2], w);
       const s = sizes.get(o) ?? [p[1], p[2], p[3]];
       for (let k = 0; k < 3; k++) { out.m[o * 12 + k * 4] = w[k * 4] * s[0]; out.m[o * 12 + k * 4 + 1] = w[k * 4 + 1] * s[1]; out.m[o * 12 + k * 4 + 2] = w[k * 4 + 2] * s[2]; out.m[o * 12 + k * 4 + 3] = w[k * 4 + 3]; }
-      out.shape[o] = p[0];
+      // (two block types are other shapes once they are spawned: a squeezed compress block is a plain box, a small cylinder lies along x)
+      out.shape[o] = b.n === "CompressionBlock" && pi > 0 && pose?.group[o - pi] === 1 ? BOX : b.n === "SmallCylinder" && sizes.has(o) ? CYLINDER : p[0];
       out.color[o] = b.cols?.[pi] ?? p[7];
       out.mat[o] = p[8];
       out.alpha[o] = g === 1 ? 0 : Math.round((1 - p[9]) * 255);

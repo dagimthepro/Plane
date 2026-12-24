@@ -48,8 +48,9 @@ export async function publish(text: string, title?: string): Promise<{ entry: En
   if (build.blocks.length < 10) throw new Refused(422, "That build has fewer than 10 blocks.");
   const facts = describe(catalog, build, title);
   if (Math.max(facts.size[0], facts.size[2]) > 60 || facts.size[1] > 66) throw new Refused(422, "That build is bigger than a plot, so it can't be built.");
-  // what goes public carries the title, not the name of the player it was copied from
-  const code = encode({ ...build, name: facts.title, source: "" });
+  // what goes public carries the title, not the name of the player it was copied from, and no account number (a statue looks like the person whose number it has)
+  const blocks = build.blocks.map((b) => (b.set?.UserID ? { ...b, set: Object.fromEntries(Object.entries(b.set).filter(([k]) => k !== "UserID")) } : b));
+  const code = encode({ ...build, blocks, name: facts.title, source: "" });
   const rev = sha(`${LOOK}|${code}`).toString("hex").slice(0, 10), old = (await load()).builds.find((b) => b.id === build.id);
   const entry: Entry = { ...facts, added: old?.added ?? build.stamp * 1000, updated: old?.rev === rev ? old.updated : Date.now(), rev };
   if (old?.rev !== rev) {

@@ -20,6 +20,8 @@ export type Pose = { moves: number[][]; group: number[]; sizes: [number, number[
 export type Build = {
   id: string; name: string; source: string; stamp: number; version: number; unknown: number; mode: number;
   blocks: Block[]; pose?: Pose;
+  /** the settings are complete (saved from the builder's own plot): what is not among them is as on a fresh block */
+  full?: boolean;
 };
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -198,15 +200,17 @@ export function decode(text: string): Build {
     blocks.push(b);
   }
   const id = hash(body.subarray(geo, r.at));
-  let pose: Pose | undefined;
+  let pose: Pose | undefined, full = false;
   try { // (damaged extras cost the extras, never the build)
     if (r.at < body.length) readColors(r, blocks);
     while (r.at < body.length) {
       const mark = r.byte();
-      if (mark === 0xa5) readSettings(r, blocks); else if (mark === 0xa6) pose = readPose(r); else break;
+      if (mark === 0xa5) readSettings(r, blocks);
+      else if (mark === 0xa7) { if (r.byte() !== 1) damaged("settings"); full = r.varint() % 2 === 1; }
+      else if (mark === 0xa6) pose = readPose(r); else break;
     }
   } catch { /* keep what was read */ }
-  return { id, name: name || "Imported build", source, stamp, version, unknown, mode, blocks, pose };
+  return { id, name: name || "Imported build", source, stamp, version, unknown, mode, blocks, pose, ...(full ? { full } : {}) };
 }
 
 /** Writes a code the script can read. */
@@ -233,7 +237,7 @@ export function encode(b: Build): string {
     w.varint(colored.length);
     let last = -1;
     for (const i of colored) { w.varint(i - last); last = i; const c = b.blocks[i].cols!; w.varint(c.length); for (const v of c) w.varint(pi.get(v)!); }
-  } else if (setted.length || b.pose) { w.byte(0); w.byte(0); }
+  } else if (setted.length || b.full || b.pose) { w.byte(0); w.byte(0); }
   if (setted.length) {
     const keys: string[] = [], ki = new Map<string, number>();
     for (const i of setted) for (const k of Object.keys(b.blocks[i].set!)) if (!ki.has(k)) { ki.set(k, keys.length); keys.push(k); }
@@ -252,6 +256,7 @@ export function encode(b: Build): string {
       }
     }
   }
+  if (b.full) { w.byte(0xa7); w.byte(1); w.byte(1); }
   if (b.pose) {
     w.byte(0xa6); w.byte(1); w.varint(b.pose.moves.length);
     for (const m of b.pose.moves) { for (let i = 0; i < 3; i++) w.zig(Math.floor(m[i] * 100 + 0.5)); for (let i = 3; i < 7; i++) w.zig(Math.floor(m[i] * 10000 + 0.5)); }
