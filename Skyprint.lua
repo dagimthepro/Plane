@@ -14305,7 +14305,7 @@ function FIX.introSetup() -- (a function of its own: one function may only have 
 		f.rays.FilterType = Enum.RaycastFilterType.Exclude
 		local skip_ = { f.world, workspace.CurrentCamera }
 		for _, o in ipairs(workspace:GetChildren()) do
-			if o.Name:match(CFG.BUILDS) or o.Name:match(" Aircraft$") or Players:FindFirstChild(o.Name) then skip_[#skip_ + 1] = o end
+			if o.Name:match(GAME.BUILDS) or o.Name:match(" Aircraft$") or Players:FindFirstChild(o.Name) then skip_[#skip_ + 1] = o end
 		end
 		f.rays.FilterDescendantsInstances = skip_
 		f.word1 = picture(f.last, "word1.png", { ImageColor3 = rgb(INK), AnchorPoint = Vector2.new(1, 0.5) })
