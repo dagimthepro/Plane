@@ -26,7 +26,12 @@ export async function verify(s: Settings, who: Who): Promise<Reply> {
   const role = s.server?.member;
   if (!role) return { content: "The role for this is not set up yet. Tell the staff." };
   if (who.roles.includes(role)) return { content: "You are verified already. Have fun!" };
-  try { await bot(s, "PUT", `/guilds/${s.guild}/members/${who.id}/roles/${role}`); return { content: "You are in! You can write everywhere now." }; }
+  try {
+    await bot(s, "PUT", `/guilds/${s.guild}/members/${who.id}/roles/${role}`);
+    const old = s.server?.unverified;
+    if (old && who.roles.includes(old)) await bot(s, "DELETE", `/guilds/${s.guild}/members/${who.id}/roles/${old}`).catch((e) => console.error("still has the role for unverified people", e));
+    return { content: "You are in! You can write now." };
+  }
   catch (e) { return { content: e instanceof DiscordError && e.status === 403 ? "The bot may not give out the role. Somebody from the staff has to move the bot's role above it in the server settings." : "That did not work. Try again in a moment." }; }
 }
 

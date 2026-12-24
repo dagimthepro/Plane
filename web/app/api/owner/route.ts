@@ -1,7 +1,7 @@
 import { DiscordError, bot, change, connect, inviteUrl, places, settings, tellCommands, type Settings } from "../../../lib/discord";
 import { SITE } from "../../../lib/links";
 import { enter, link, mustBeOwner } from "../../../lib/owner";
-import { GROUPS, canGoBack, fix, goBack, look, missing, plan, remarks, rightsUrl, tree, type Done, type Group } from "../../../lib/server";
+import { GROUPS, canGoBack, fix, goBack, look, missing, plan, remarks, rightsUrl, tooHigh, tree, type Done, type Group } from "../../../lib/server";
 import { Refused, checkOwner } from "../../../lib/site";
 
 export const maxDuration = 300;
@@ -18,7 +18,7 @@ async function server(done?: Done[]) {
   if (!s?.guild) throw new Refused(400, "Pick a channel first.");
   await tellCommands(s).catch((e) => console.error("the commands are not up to date", e));
   const l = await look(s), steps = plan(l);
-  return { ok: true, server: { name: l.guild.name, people: l.guild.approximate_member_count, missing: missing(l), rights: rightsUrl(s), tree: tree(l), roles: [...l.roles].sort((a, b) => b.position - a.position).map((r) => r.name), remarks: remarks(l), groups: (Object.keys(GROUPS) as Group[]).map((k) => ({ key: k, title: GROUPS[k], steps: steps.filter((x) => x.group === k).map((x) => ({ text: x.text, pic: x.pic })) })), back: await canGoBack(), done } };
+  return { ok: true, server: { name: l.guild.name, missing: missing(l), rights: rightsUrl(s), tree: tree(l), roles: [...l.roles].sort((a, b) => b.position - a.position).map((r) => r.name), high: tooHigh(l), remarks: remarks(l), groups: (Object.keys(GROUPS) as Group[]).map((k) => ({ key: k, title: GROUPS[k], steps: steps.filter((x) => x.group === k).map((x) => ({ text: x.text, pic: x.pic })) })), back: await canGoBack(), done } };
 }
 const fail = (e: unknown) => {
   if (e instanceof Refused || e instanceof DiscordError) return Response.json({ ok: false, error: e.message }, { status: e instanceof Refused ? e.status : 400 });
@@ -30,7 +30,7 @@ export async function GET(request: Request) { try { await mustBeOwner(request); 
 
 export async function POST(request: Request) {
   try {
-    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean; groups?: Group[] };
+    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean; steps?: string[] };
     if (d.do === "link") { checkOwner(request.headers.get("x-skyprint-key")); return Response.json({ ok: true, link: SITE + link() }); }
     if (d.do === "enter") { await enter(d.token ?? ""); return Response.json(await state(await settings(true))); }
     await mustBeOwner(request);
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       }
       case "set": return Response.json(await state(await change((s) => s && { ...s, people: d.people ?? s.people, ask: d.ask ?? s.ask })));
       case "server": return Response.json(await server());
-      case "fix": return Response.json(await server(await fix((d.groups ?? []).filter((k) => k in GROUPS))));
+      case "fix": return Response.json(await server(await fix(Array.isArray(d.steps) ? d.steps : [])));
       case "back": return Response.json(await server(await goBack()));
       case "forget": return Response.json(await state(await change(() => null)));
       default: throw new Refused(400, "I don't know what that is.");

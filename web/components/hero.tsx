@@ -36,7 +36,7 @@ export function Hero({ count }: { count: number }) {
   useEffect(() => {
     const r = root.current!, tall = matchMedia("(max-aspect-ratio: 1/1)"), slow = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
     if (calm() || slow) return;
-    let film: HTMLVideoElement | undefined, frame = 0, seen = true, held = document.documentElement.classList.contains("intro-on"), gone = false;
+    let film: HTMLVideoElement | undefined, frame = 0, seen = true, gone = false;
     const cut = cutter(front.current!), sky = back.current!.getContext("2d", { alpha: false });
     if (!cut || !sky) return;
     const next = () => { if (!film || gone) return; frame = "requestVideoFrameCallback" in film ? film.requestVideoFrameCallback(draw) : requestAnimationFrame(draw); };
@@ -50,7 +50,7 @@ export function Hero({ count }: { count: number }) {
       }
       next();
     };
-    const go = () => { if (film && seen && !held && !document.hidden) film.play().catch(() => {}); else film?.pause(); };
+    const go = () => { if (film && seen && !document.hidden) film.play().catch(() => {}); else film?.pause(); };
     const load = () => {
       film?.pause();
       r.classList.remove("moving");
@@ -62,14 +62,14 @@ export function Hero({ count }: { count: number }) {
       go();
     };
     load();
-    const watch = new IntersectionObserver(([e]) => { seen = e.isIntersecting; go(); }), after = () => { held = false; if (film) film.currentTime = 0; go(); }, wait = () => { held = true; go(); };
+    const watch = new IntersectionObserver(([e]) => { seen = e.isIntersecting; go(); });
     watch.observe(r);
     // the letters stand further away than the jet
     const lean = (e: PointerEvent) => { if (e.pointerType !== "mouse") return; r.style.setProperty("--mx", String((e.clientX / innerWidth - 0.5) * 2)); r.style.setProperty("--my", String((e.clientY / innerHeight - 0.5) * 2)); };
-    tall.addEventListener("change", load); document.addEventListener("visibilitychange", go); addEventListener("intro-over", after); addEventListener("intro-start", wait); addEventListener("pointermove", lean, { passive: true });
+    tall.addEventListener("change", load); document.addEventListener("visibilitychange", go); addEventListener("pointermove", lean, { passive: true });
     return () => {
       gone = true; watch.disconnect(); film?.pause(); if (film) { if ("cancelVideoFrameCallback" in film) film.cancelVideoFrameCallback(frame); film.src = ""; } cancelAnimationFrame(frame);
-      tall.removeEventListener("change", load); document.removeEventListener("visibilitychange", go); removeEventListener("intro-over", after); removeEventListener("intro-start", wait); removeEventListener("pointermove", lean);
+      tall.removeEventListener("change", load); document.removeEventListener("visibilitychange", go); removeEventListener("pointermove", lean);
     };
   }, []);
   const still = (part: string) => <picture><source media="(max-aspect-ratio: 1/1)" srcSet={`/film/hero-tall${part}.webp?2`} /><img src={`/film/hero${part}.webp?2`} alt="" fetchPriority="high" /></picture>;
@@ -83,7 +83,6 @@ export function Hero({ count }: { count: number }) {
         <p>Pick one of these {count} builds, copy its code, and the Skyprint script puts it on your plot block by block.</p>
         <div className="row"><Link href="/script" className="main">Get the script</Link><a href="#builds" className="line">See the builds</a></div>
       </div>
-      <button type="button" className="replay-intro" onClick={() => dispatchEvent(new Event("intro-again"))}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden><path d="M7 4.5v15l12-7.5z" fill="currentColor" /></svg>Play the intro</button>
     </section>
   );
 }
