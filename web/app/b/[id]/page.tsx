@@ -9,8 +9,8 @@ import { angles } from "../../../lib/pictures";
 import { catalog } from "../../../lib/server-catalog";
 import { list } from "../../../lib/site";
 
-export const revalidate = 3600;
-/** Every build page is made the first time someone opens it, and again when the build changes. */
+/** Every build page is made the first time someone opens it, and again when a build is added, changed or taken off. */
+export const revalidate = 86400;
 export const generateStaticParams = () => [];
 type Props = { params: Promise<{ id: string }> };
 const find = async (p: Props["params"]) => { const id = (await p).id.toUpperCase(), all = await list(); return { all, e: all.find((x) => x.id === id) }; };
@@ -64,6 +64,7 @@ export default async function BuildPage({ params }: Props) {
             <li>In Skyprint open Library and press Import.</li>
             <li>Paste the code, then press Build.</li>
           </ol>
+          <p>You can also pick it on the Website tab in Skyprint, without a code.</p>
         </section>
       </div>
       <section className="uses">

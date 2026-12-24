@@ -6,9 +6,9 @@ import "@fontsource/titillium-web/700.css";
 import "@fontsource/titillium-web/900.css";
 import "./globals.css";
 import { Notes } from "../components/copy-button";
-import { REPO } from "../lib/links";
+import { REPO, SITE } from "../lib/links";
 
-const base = process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "http://localhost:3000";
+const base = process.env.VERCEL_ENV === "production" ? SITE : process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000";
 export const metadata: Metadata = {
   metadataBase: new URL(base),
   title: { default: "Skyprint: Plane Crazy builds you can copy", template: "%s | Skyprint" },

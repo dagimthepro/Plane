@@ -1,4 +1,4 @@
-import data from "../public/data/catalog.json";
+import data from "../public/data/catalog.json" with { type: "json" };
 import type { Catalog } from "./catalog.ts";
 import { shapeMaker } from "./shapes.ts";
 

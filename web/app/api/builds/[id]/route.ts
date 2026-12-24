@@ -1,13 +1,10 @@
-import { revalidatePath } from "next/cache";
 import { checkOwner, Refused, unpublish } from "../../../../lib/site";
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const id = (await params).id.toUpperCase();
   try {
-    await checkOwner(request.headers.get("x-skyprint-key"), false);
-    const gone = await unpublish(id);
-    if (gone) { revalidatePath("/"); revalidatePath(`/b/${id}`); }
-    return Response.json({ ok: true, gone });
+    checkOwner(request.headers.get("x-skyprint-key"));
+    return Response.json({ ok: true, gone: await unpublish(id) });
   } catch (e) {
     if (e instanceof Refused) return Response.json({ ok: false, error: e.message }, { status: e.status });
     console.error("taking off failed", e);

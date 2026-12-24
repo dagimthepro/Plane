@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "installCommand": "[ -d app ] || (git clone --depth 1 https://github.com/dagimthepro/Plane.git /tmp/plane && cp -r /tmp/plane/web/. .); npm ci"
+  "installCommand": "[ -d app ] || (git clone --depth 1 https://github.com/dagimthepro/Plane.git /tmp/plane && cp -r /tmp/plane/web/. .); npm ci",
+  "buildCommand": "npm run build"
 }
