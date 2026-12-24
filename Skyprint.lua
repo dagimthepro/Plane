@@ -1,4 +1,4 @@
--- Skyprint 4.0.2, the auto-cloner for Plane Crazy.
+-- Skyprint 4.1, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,16 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.1
+--   * A new intro: a short film, played live in the game with builds out of your own library. They take off, drive, put themselves together and get painted
+--     in real places of the map, and every time it is another film. The song goes on behind the window and fades out slowly. A click ends it.
+--   * Library and Website open as a gallery with big pictures, a search field and three orders. The build under the pointer turns. The small button next to
+--     the tabs switches to the list.
+--   * Saved builds have proper names in the library (the ones they have on the website), with the player they came from under it.
+--   * After Copy colors with the camera the game's Hex box kept the keyboard, and the next key the script pressed went into it. Fixed.
+--   * A few blocks of something else that happen to stand in the right spots are no longer taken for the beginning of a build ("Carry on").
+--   * The card of a run has a whole line for what is being done right now.
 --
 -- New in 4.0.2
 --   * Messages about something that went well no longer look like warnings.
@@ -2076,7 +2086,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.0.2"
+FIX.VERSION = "4.1"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -6676,7 +6686,7 @@ function FIX.buildUI()
 	ui.seeB, ui.seeLook = switch("Paint covered parts too", "Blocks in front turn click-through for a moment, only on your screen.", "see",
 		"Covered parts are painted too", "Covered parts are left alone")
 	ui.soundB = switch("Sound when it finishes", "Plays once when a build, paint or settings run ends.", "sound", "Finish sound on", "Finish sound off")
-	switch("Intro with sound at the start", "A short film with your own builds, once each time you join. A click ends it.", "intro", "The intro plays when you start it", "No intro any more")
+	switch("Intro with sound at the start", "A short film with your own builds. A click ends it.", "intro", "The intro plays when you start it", "No intro any more")
 	-- build height limit
 	do
 		local y = option("Build height limit", "Blocks above it are left out.")
