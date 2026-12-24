@@ -5769,15 +5769,15 @@ end
 
 ---------------------------------------------------------------- the gallery
 -- The builds of the Library and of the website as cards with a big picture, over the whole window. Pick one and the window shows it.
-FIX.GALLERY = { W = 188, H = 154, GAP = 10, PIC = 108, PARTS = 600, KEEP = 48 } -- (PARTS: most blocks in one picture; KEEP: most pictures that are kept)
+FIX.GALLERY = { W = 188, H = 154, GAP = 10, PIC = 108, PARTS = 1500, KEEP = 24000 } -- (PARTS: most blocks in one picture; KEEP: in all pictures that are kept)
 
 -- What a saved build is called in the lists, and who it was copied from: the name you gave it, or the one it has on the website, or its owner's.
 function FIX.buildTitle(s)
 	local name = tostring(s.name)
 	local who = name:match("^(.+)'s build$")
 	if not who then return name, nil end
-	local title = FIX.web.names and FIX.web.names[s.id]
-	return title or who, title and who or nil
+	local there = FIX.web.known and FIX.web.known[s.id]
+	return there and there.title or who, there and who or nil
 end
 -- Are all words of `words` in `text` (lower case)?
 function FIX.hasWords(text, words)
@@ -5925,26 +5925,33 @@ function FIX.galleryUI(k)
 		if card.pic then card.pic:Destroy() end
 		card.view, card.pic, card.drawn = nil, nil, false
 	end
+	-- (a very big build of yours that is on the website: the picture from there has all of it)
+	local function online(item) return item.online or item.count > G.PARTS and FIX.web.known and FIX.web.known[item.key] or nil end
 	local function draw(card)
-		if card.item.snap then
+		local asset = online(card.item) and FIX.webPicture(online(card.item), true)
+		if asset then
+			if not card.card.Parent then return end
+			keepIdentity()
+			card.pic = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, card.sheet)
+		elseif card.item.snap then
 			card.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(158, 164, 174),
 				LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, card.sheet)
 			card.yaw = k.YAW
 			card.view = FIX.drawBuild(card.pic, card.item.snap, G.PARTS, G.W / G.PIC, k.YAW, k.PITCH)
-			-- (not more than KEEP of them: the ones furthest away go)
-			local have = {}
-			for i, c in ipairs(shown) do if c.view then have[#have + 1] = { c = c, i = i } end end
-			if #have > G.KEEP then
-				local at = 0
-				for i, c in ipairs(shown) do if c == card then at = i end end
-				table.sort(have, function(a, b) return math.abs(a.i - at) > math.abs(b.i - at) end)
-				for i = 1, #have - G.KEEP do drop(have[i].c) end
+			-- (when there are too many, the ones furthest away go)
+			local have, sum, at = {}, 0, 0
+			for i, c in ipairs(shown) do
+				if c == card then at = i end
+				if c.view then
+					have[#have + 1] = { c = c, i = i }
+					sum = sum + math.min(c.item.count, G.PARTS)
+				end
 			end
-		else
-			local asset = FIX.webPicture(card.item.online, true)
-			if asset and card.card.Parent then
-				keepIdentity()
-				card.pic = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, card.sheet)
+			table.sort(have, function(a, b) return math.abs(a.i - at) > math.abs(b.i - at) end)
+			for _, h in ipairs(have) do
+				if sum <= G.KEEP or h.c == card then break end
+				sum = sum - math.min(h.c.item.count, G.PARTS)
+				drop(h.c)
 			end
 		end
 	end
@@ -5972,7 +5979,7 @@ function FIX.galleryUI(k)
 			if (tonumber(b.settings) or 0) > 0 then with[#with + 1] = "settings" end
 			local kind = k.KINDS[b.type] or "Build"
 			list[i] = { key = b.id, title = b.title, count = tonumber(b.blocks) or 0, online = b, code = b.rev, pick = function() FIX.pickOnline(b) ui.reveal() end,
-				sub = kind .. (#with > 0 and " with " .. table.concat(with, " and ") or ""), words = (b.title .. " " .. kind .. " " .. b.id):lower() }
+				sub = table.concat({ kind, table.unpack(with) }, ", "), words = (b.title .. " " .. kind .. " " .. b.id):lower() }
 		end
 		return list
 	end
@@ -6205,6 +6212,8 @@ function FIX.study(x)
 		end
 	end
 	s.total, s.cap = #items - s.high, cap
+	-- (when something else stands there, a few of its blocks can happen to be in the right spots: that is not the beginning of this build)
+	if s.have < math.max(3, s.total * 0.02) and mine and #mine:GetChildren() > s.have * 4 + 4 then s.have = 0 end
 	local locks = FIX.lastLocked
 	if locks and locks.id == snap.id and s.have > 0 then s.locked = math.min(locks.n, s.total - s.have) end
 	if s.have > 0 then
@@ -7377,7 +7386,7 @@ function FIX.buildUI()
 				local with = {}
 				if (tonumber(b.colored) or 0) > 0 then with[#with + 1] = "colors" end
 				if (tonumber(b.settings) or 0) > 0 then with[#with + 1] = "settings" end
-				row.sub.Text = (KINDS[b.type] or "Build") .. (#with > 0 and " with " .. table.concat(with, " and ") or "")
+				row.sub.Text = table.concat({ KINDS[b.type] or "Build", table.unpack(with) }, ", ")
 				webRows[i] = row
 			end
 			if #list == 0 then empty(listO, "There are no builds on it yet.") end
@@ -13339,8 +13348,8 @@ function FIX.webList(again)
 	for _, b in ipairs(data.builds) do
 		if type(b) == "table" and type(b.id) == "string" and b.id:match("^%x%x%x%x%x%x%x%x$") and type(b.title) == "string" and tonumber(b.blocks) then list[#list + 1] = b end
 	end
-	w.list, w.listAt, w.names = list, os.clock(), {}
-	for _, b in ipairs(list) do w.names[b.id] = b.title end
+	w.list, w.listAt, w.known = list, os.clock(), {}
+	for _, b in ipairs(list) do w.known[b.id] = b end
 	return list
 end
 
