@@ -1,4 +1,4 @@
--- Skyprint 4.0, the auto-cloner for Plane Crazy.
+-- Skyprint 4.0.1, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,10 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.0.1
+--   * The website is online: https://skyprint-builds.vercel.app. Its builds are on the third tab, to look at and to build without a code.
+--   * Your library goes there by itself when the website is yours. A build that keeps changing is sent again at most every two hours.
 --
 -- New in 4.0 (made for game version 7632)
 --   * The game's update hid many settings of other players' planes, and version 3.3 took what was left for real: lights, pistons and trails got wrong values.
@@ -2068,7 +2072,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.0"
+FIX.VERSION = "4.0.1"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -12928,10 +12932,11 @@ end
 ---------------------------------------------------------------- the website
 -- The builds on the website can be looked at in 3D there. In the window they are on the third tab: pick one and build it, no code to copy.
 -- The website belongs to the one who set it up: their file website.json has its key, and then every build in their library goes there by itself
--- (and leaves it when it is deleted). Without a key nothing is ever sent.
+-- (and leaves it when it is deleted). Without a key nothing is ever sent. The website's file store is free only up to 2,000 writes a month and one build
+-- costs two, so a build that changed goes again AGAIN seconds after the last time at the earliest. (Its settings can change with every flight of its owner.)
 FIX.SITE = "https://skyprint-builds.vercel.app"
-FIX.WEB = { IDLE = 12, SOON = 1.5, RETRY = 90, BUSY = 25, LIST = 60, LEAST = 10 }
-FIX.web = { sent = {}, off = {}, titles = {}, gone = {}, no = {} }
+FIX.WEB = { IDLE = 12, SOON = 1.5, RETRY = 90, BUSY = 25, LIST = 60, LEAST = 10, AGAIN = 7200 }
+FIX.web = { sent = {}, at = {}, off = {}, titles = {}, gone = {}, no = {} }
 FIX.webCodes = {} -- [id] = { code, title, sum }: so that an unchanged build is not counted again
 
 -- Sends a request. Returns the status (0 when there was no answer) and the text of the answer.
@@ -13017,18 +13022,18 @@ function FIX.webLoad()
 	w.key = type(d.key) == "string" and #d.key >= 32 and d.key or nil
 	w.on = d.on ~= false
 	w.busy = type(d.busy) == "table" and d.busy or nil
-	for _, k in ipairs({ "sent", "off", "titles", "gone", "no" }) do w[k] = type(d[k]) == "table" and d[k] or {} end
+	for _, k in ipairs({ "sent", "at", "off", "titles", "gone", "no" }) do w[k] = type(d[k]) == "table" and d[k] or {} end
 end
 function FIX.webSave()
 	if not FIX.canSave() or not FIX.web.key then return end
 	local w = FIX.web
 	pcall(function()
 		FIX.ensureFolders()
-		writefile(FIX.webFile(), game:GetService("HttpService"):JSONEncode({ url = w.url, key = w.key, on = w.on ~= false, sent = w.sent, off = w.off, titles = w.titles,
+		writefile(FIX.webFile(), game:GetService("HttpService"):JSONEncode({ url = w.url, key = w.key, on = w.on ~= false, sent = w.sent, at = w.at, off = w.off, titles = w.titles,
 			gone = w.gone, no = w.no, busy = w.busy }))
 	end)
 end
--- Makes this computer the owner of the website (the first one that sends a build to a new website owns it). The key stays in website.json.
+-- Makes a key for a website of your own. It stays in website.json; the website only knows its fingerprint (sha256, in its setting SKYPRINT_OWNER).
 function FIX.webOwn(url)
 	FIX.webLoad()
 	local w = FIX.web
@@ -13074,7 +13079,12 @@ function FIX.webState(id)
 	if not FIX.webWants(snap) then return "off" end
 	local sum = FIX.webSum(id, snap)
 	if w.no[id] and w.no[id].sum == sum then return "refused" end
-	return w.sent[id] == sum and "on" or "waiting"
+	return (w.sent[id] == sum or FIX.webLater(id)) and "on" or "waiting"
+end
+-- It is on the website, and changed too soon after it was sent: it goes again later. (A new name goes at once.)
+function FIX.webLater(id)
+	local w = FIX.web
+	return w.sent[id] ~= nil and not (w.now and w.now[id]) and os.time() - (tonumber(w.at[id]) or 0) < FIX.WEB.AGAIN
 end
 
 -- Puts one build on the website, or takes one off. Returns true when it did something, and nil plus "stop" when the website turned the key down.
@@ -13106,7 +13116,7 @@ function FIX.webStep()
 		if w.sent[id] then
 			begin()
 			local status, body = FIX.http({ url = FIX.webUrl("/api/builds/" .. id), method = "DELETE", headers = head })
-			if status == 200 then w.sent[id] = nil end
+			if status == 200 then w.sent[id], w.at[id] = nil, nil end
 			if status ~= 200 then return finish(status, body) end
 		end
 		for i = #w.gone, 1, -1 do if w.gone[i] == id then table.remove(w.gone, i) end end
@@ -13123,7 +13133,8 @@ function FIX.webStep()
 			if title then head["x-skyprint-title"] = game:GetService("HttpService"):UrlEncode(title) end
 			local status, body = FIX.http({ url = FIX.webUrl("/api/builds"), method = "POST", headers = head, body = FIX.libCode[id] })
 			if status == 200 then
-				w.sent[id], w.no[id] = sum, nil
+				w.sent[id], w.at[id], w.no[id] = sum, os.time(), nil
+				if w.now then w.now[id] = nil end
 			elseif status == 400 or status == 413 or status == 422 then -- (it will not take this one: not tried again until it changes)
 				local d = FIX.jsonOf(body)
 				w.no[id] = { sum = sum, why = d and d.error or tostring(status) }
@@ -13180,6 +13191,8 @@ function FIX.webRename(id, name)
 	if not FIX.web.key then return end
 	FIX.webLoad()
 	FIX.web.titles[id] = name
+	FIX.web.now = FIX.web.now or {}
+	FIX.web.now[id] = true
 	FIX.webSave()
 	FIX.webNow = true
 end

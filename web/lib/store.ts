@@ -18,7 +18,8 @@ const cloud: Store = {
   async read(path, fresh = false) {
     const r = await get(path, { access: "private", useCache: !fresh });
     if (!r || r.statusCode !== 200 || !r.stream) return null;
-    return { data: Buffer.from(await new Response(r.stream).arrayBuffer()), etag: r.blob.etag };
+    // (a file that came over compressed has W/ before its version, and the store does not take that back)
+    return { data: Buffer.from(await new Response(r.stream).arrayBuffer()), etag: r.blob.etag.replace(/^W\//, "") };
   },
   async write(path, data, contentType, etag) {
     try {
