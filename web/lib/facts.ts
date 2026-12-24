@@ -130,7 +130,7 @@ const alike = (a: Entry, b: Entry) => {
 export function newerOf(all: Entry[]): Map<string, string> {
   const out = new Map<string, string>(), heads: Entry[] = [];
   for (const e of [...all].sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1))) {
-    const head = heads.find((h) => h.type === e.type && h.size.every((v, i) => Math.abs(v - e.size[i]) <= 2) && alike(h, e) > 0.88);
+    const head = heads.find((h) => h.size.every((v, i) => Math.abs(v - e.size[i]) <= 2) && alike(h, e) > 0.88);
     if (head) out.set(e.id, head.id); else heads.push(e);
   }
   return out;
