@@ -4,6 +4,7 @@ import { DiscordError, ask, change, settings, signed, type Settings } from "../.
 import { SITE } from "../../../lib/links";
 import { buttons, codeOn, forget, lookUrl, readTag, remember, show, type Embed, type Message, type State, type Tag } from "../../../lib/review";
 import { Refused, codeOf, find, list, publish, unpublish } from "../../../lib/site";
+import { announce, card, closeTicket, codeFor, deliver, mayClose, openTicket, script, verify, type Who } from "../../../lib/visitors";
 
 export const maxDuration = 60;
 
@@ -11,7 +12,7 @@ type Option = { name: string; type: number; value?: string | number | boolean; f
 type Field = { custom_id?: string; value?: string; component?: Field; components?: Field[] };
 type Interaction = {
   type: number; token: string; application_id: string; guild_id?: string; channel?: { id: string; name?: string }; channel_id?: string;
-  member?: { permissions: string; user: { id: string; username: string; global_name?: string } };
+  member?: { permissions: string; roles?: string[]; user: { id: string; username: string; global_name?: string } };
   message?: Message; data?: { name?: string; custom_id?: string; options?: Option[]; components?: Field[] };
 };
 const PING = 1, COMMAND = 2, BUTTON = 3, TYPING = 4, FORM = 5;
@@ -20,6 +21,25 @@ const whisper = (text: string) => answer(4, { content: text, flags: 64, allowed_
 /** Manage Server or Administrator */
 const mayDecide = (i: Interaction) => { const p = BigInt(i.member?.permissions ?? "0"); return (p & 32n) !== 0n || (p & 8n) !== 0n; };
 const nameOf = (i: Interaction) => i.member?.user.global_name || i.member?.user.username || "someone";
+const whoIs = (i: Interaction): Who => ({ id: i.member?.user.id ?? "", name: i.member?.user.username ?? "someone", staff: mayDecide(i), roles: i.member?.roles ?? [] });
+/** Answers in a moment; until then Discord shows that the bot is thinking. `quiet`: only the one who asked sees it. */
+function soon(i: Interaction, quiet: boolean, work: () => Promise<Parameters<typeof deliver>[2]>) {
+  after(async () => { let r; try { r = await work(); } catch (e) { console.error("an answer in Discord did not work", e); r = { content: why(e) }; } await deliver(i.application_id, i.token, r).catch((e) => console.error("not delivered", e)); });
+  return answer(5, quiet ? { flags: 64 } : {});
+}
+/** The buttons for everybody: go|what|more */
+function go(i: Interaction, s: Settings, what: string, more: string): Response {
+  const who = whoIs(i), here = i.channel?.id ?? i.channel_id ?? "";
+  if (what === "verify") return soon(i, true, () => verify(s, who));
+  if (what === "ticket") return soon(i, true, () => openTicket(s, who, here));
+  if (what === "code") return soon(i, true, () => codeFor(more));
+  if (what === "close") {
+    if (!mayClose(who, more)) return whisper("Only the staff or the one who opened it can close it.");
+    after(async () => { await new Promise((ok) => setTimeout(ok, 1500)); await closeTicket(s, here).catch((e) => console.error("ticket not closed", e)); });
+    return answer(4, { content: `Closed by ${nameOf(i)}. The staff can open it again.`, allowed_mentions: { parse: [] } });
+  }
+  return whisper("That button is from an older version.");
+}
 const why = (e: unknown) => (e instanceof Refused || e instanceof DiscordError ? e.message : "Something went wrong. Try again.");
 
 /** Does something that takes longer than Discord waits: the message says so at once, and shows what came out of it when it is done. */
@@ -32,15 +52,16 @@ function later(i: Interaction, embed: Embed, saying: string, work: () => Promise
   return answer(7, { embeds: [{ ...embed, image: { url: "attachment://build.png" }, author: { name: saying } }], components: [] });
 }
 
-function press(i: Interaction, t: Tag, m: Message): Response {
+function press(i: Interaction, s: Settings, t: Tag, m: Message): Response {
   const by = nameOf(i), embed = m.embeds[0] ?? {}, look = lookUrl(m.channel_id, m.id), was = (m.components ?? []) as object[], who = { id: t.id, rev: t.rev, from: t.from };
   const set = (state: State, tag = who, e = embed) => ({ embed: show(e, state, by), components: buttons(state, tag, look) });
   const now = (state: State) => { const n = set(state); return answer(7, { embeds: [n.embed], components: n.components }); };
   switch (t.does) {
     case "allow":
       return later(i, embed, "Putting it on the website", async () => {
-        const { entry } = await publish(await codeOn(m), embed.title, true);
+        const known = !!(await find(t.id)), { entry } = await publish(await codeOn(m), embed.title, true);
         await forget(t.id, t.from);
+        if (!known) await announce(s, entry).catch((e) => console.error("not announced", e));
         return set("on", { ...who, rev: entry.rev }, { ...embed, title: entry.title });
       }, was);
     case "decline": after(() => remember(t).then(() => {}, (e) => console.error("not remembered", e))); return now("declined");
@@ -63,6 +84,8 @@ async function form(i: Interaction, t: Tag, m: Message | undefined): Promise<Res
 }
 
 async function command(i: Interaction): Promise<Response> {
+  if (i.data?.name === "script") return soon(i, true, async () => script());
+  if (i.data?.name === "build") return soon(i, false, async () => { const all = await list(), q = String(i.data?.options?.[0]?.value ?? ""), e = q ? all.find((x) => x.id === q.toUpperCase()) ?? all.find((x) => x.title.toLowerCase().includes(q.toLowerCase())) : all[Math.floor(Math.random() * all.length)]; return e ? card(e) : { content: "No build has that name. Pick one of those that come up while you type, or leave it empty for a random one." }; });
   const sub = i.data?.options?.[0], arg = (n: string) => sub?.options?.find((o) => o.name === n)?.value, channel = i.channel?.id ?? i.channel_id;
   if (sub?.name === "here" && channel) {
     await change((s) => s && { ...s, guild: i.guild_id, guildName: s.guild === i.guild_id ? s.guildName : undefined, channel, channelName: i.channel?.name });
@@ -83,7 +106,7 @@ async function command(i: Interaction): Promise<Response> {
 }
 
 async function suggest(i: Interaction): Promise<Response> {
-  const q = String(i.data?.options?.[0]?.options?.find((o) => o.focused)?.value ?? "").toLowerCase(), all = await list();
+  const first = i.data?.options?.[0], q = String((first?.focused ? first : first?.options?.find((o) => o.focused))?.value ?? "").toLowerCase(), all = await list();
   return answer(8, { choices: all.filter((e) => `${e.title} ${e.id}`.toLowerCase().includes(q)).slice(0, 25).map((e) => ({ name: `${e.title}, ${e.blocks} blocks`.slice(0, 100), value: e.id })) });
 }
 
@@ -95,11 +118,13 @@ export async function POST(request: Request) {
   if (!s || !signed(s, sig, time, body)) return new Response("invalid request signature", { status: 401 });
   const i = JSON.parse(body) as Interaction;
   if (i.type === PING) return answer(1);
-  if (!mayDecide(i)) return i.type === TYPING ? answer(8, { choices: [] }) : whisper("You need the Manage Server permission for that.");
+  const [go_, what = "", more = ""] = (i.data?.custom_id ?? "").split("|"), open = i.data?.name === "script" || i.data?.name === "build";
+  if (i.type === BUTTON && go_ === "go") return go(i, s, what, more);
+  if (!open && !mayDecide(i)) return i.type === TYPING ? answer(8, { choices: [] }) : whisper("You need the Manage Server permission for that.");
   if (i.type === COMMAND) return command(i);
   if (i.type === TYPING) return suggest(i);
   const t = readTag(i.data?.custom_id);
-  if (i.type === BUTTON && i.message) return press(i, t, i.message);
+  if (i.type === BUTTON && i.message) return press(i, s, t, i.message);
   if (i.type === FORM) return form(i, t, i.message);
   return whisper("I don't know what that was.");
 }

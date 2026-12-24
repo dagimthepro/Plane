@@ -17,6 +17,10 @@ export type Settings = {
   blocked: string[];
   /** the last builds that got a no: id:rev for that version, id:* for the build whatever becomes of it (taken off, or from the owner's own library) */
   declined: string[];
+  /** what was set up on the server: the role that Verify gives, where new builds are shown, where tickets are opened, the staff's roles, and rights the bot turned out to need on top */
+  server?: { member?: string; feed?: string; ticket?: string; staff?: string[]; extra?: string };
+  /** which version of the commands Discord knows */
+  commands?: number;
 };
 
 const FILE = "discord.json", secret = (what: string) => createHash("sha256").update(`${what}|${process.env.SKYPRINT_OWNER ?? ""}`).digest();
@@ -69,7 +73,13 @@ export function signed(s: Pick<Settings, "key">, signature: string | null, time:
   try { return verify(null, Buffer.from(time + body), key, Buffer.from(signature, "hex")); } catch { return false; }
 }
 
+/** Counted up when the list below changes: Discord is told again then. */
+const COMMANDS_VERSION = 2;
 const COMMANDS = [{
+  name: "build", description: "Show a build from the website", type: 1, contexts: [0], options: [{ type: 3, name: "name", description: "Which one (empty: a random one)", autocomplete: true }],
+}, {
+  name: "script", description: "Get the Skyprint script", type: 1, contexts: [0],
+}, {
   name: "skyprint", description: "The builds on the Skyprint website", type: 1, default_member_permissions: "32", contexts: [0],
   options: [
     { type: 1, name: "here", description: "New builds to look at come to this channel" },
@@ -92,8 +102,13 @@ export async function connect(token: string, site: string): Promise<Settings> {
   // the settings first: Discord tries the address out while it is being set, and the answer needs the key
   const s = (await change((old) => ({ ...(old?.app === app.id ? old : { people: old?.people ?? true, ask: old?.ask ?? false, blocked: old?.blocked ?? [], declined: old?.declined ?? [] }), app: app.id, key: app.verify_key, name: app.name, token: seal(token) })))!;
   await ask(token, "PATCH", "/applications/@me", { interactions_endpoint_url: `${site}/api/discord` });
-  await ask(token, "PUT", `/applications/${app.id}/commands`, COMMANDS);
-  return s;
+  return tellCommands(s);
+}
+/** Tells Discord which commands there are, when it knows an older list. */
+export async function tellCommands(s: Settings): Promise<Settings> {
+  if (s.commands === COMMANDS_VERSION) return s;
+  await bot(s, "PUT", `/applications/${s.app}/commands`, COMMANDS);
+  return (await change((x) => x && { ...x, commands: COMMANDS_VERSION })) ?? s;
 }
 type Channel = { id: string; name: string; type: number; position?: number };
 /** The servers the bot is in, with the channels it could write to. */

@@ -1,15 +1,24 @@
-import { DiscordError, bot, change, connect, inviteUrl, places, settings, type Settings } from "../../../lib/discord";
+import { DiscordError, bot, change, connect, inviteUrl, places, settings, tellCommands, type Settings } from "../../../lib/discord";
 import { SITE } from "../../../lib/links";
 import { enter, link, mustBeOwner } from "../../../lib/owner";
+import { GROUPS, canGoBack, fix, goBack, look, missing, plan, remarks, rightsUrl, tree, type Done, type Group } from "../../../lib/server";
 import { Refused, checkOwner } from "../../../lib/site";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 /** What the page shows. The token itself never leaves the server. */
 async function state(s: Settings | null) {
   if (!s) return { ok: true, bot: null };
   let where: Awaited<ReturnType<typeof places>> = [], trouble = "";
   try { where = await places(s); } catch (e) { trouble = e instanceof DiscordError ? (e.status === 401 ? "Discord does not take the token any more. Paste a new one." : e.message) : "Discord does not answer right now."; }
   return { ok: true, bot: { name: s.name, invite: inviteUrl(s), guild: s.guild, channel: s.channel, people: s.people, ask: s.ask, blocked: s.blocked.length }, where, trouble };
+}
+/** The server the bot works in: how it is, and what would be changed. */
+async function server(done?: Done[]) {
+  const s = await settings(true);
+  if (!s?.guild) throw new Refused(400, "Pick a channel first.");
+  await tellCommands(s).catch((e) => console.error("the commands are not up to date", e));
+  const l = await look(s), steps = plan(l);
+  return { ok: true, server: { name: l.guild.name, people: l.guild.approximate_member_count, missing: missing(l), rights: rightsUrl(s), tree: tree(l), roles: [...l.roles].sort((a, b) => b.position - a.position).map((r) => r.name), remarks: remarks(l), groups: (Object.keys(GROUPS) as Group[]).map((k) => ({ key: k, title: GROUPS[k], steps: steps.filter((x) => x.group === k).map((x) => ({ text: x.text, pic: x.pic })) })), back: await canGoBack(), done } };
 }
 const fail = (e: unknown) => {
   if (e instanceof Refused || e instanceof DiscordError) return Response.json({ ok: false, error: e.message }, { status: e instanceof Refused ? e.status : 400 });
@@ -21,7 +30,7 @@ export async function GET(request: Request) { try { await mustBeOwner(request); 
 
 export async function POST(request: Request) {
   try {
-    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean };
+    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean; groups?: Group[] };
     if (d.do === "link") { checkOwner(request.headers.get("x-skyprint-key")); return Response.json({ ok: true, link: SITE + link() }); }
     if (d.do === "enter") { await enter(d.token ?? ""); return Response.json(await state(await settings(true))); }
     await mustBeOwner(request);
@@ -35,6 +44,9 @@ export async function POST(request: Request) {
         return Response.json(await state(await change((x) => x && { ...x, guild: place.id, guildName: place.name, channel: channel.id, channelName: channel.name })));
       }
       case "set": return Response.json(await state(await change((s) => s && { ...s, people: d.people ?? s.people, ask: d.ask ?? s.ask })));
+      case "server": return Response.json(await server());
+      case "fix": return Response.json(await server(await fix((d.groups ?? []).filter((k) => k in GROUPS))));
+      case "back": return Response.json(await server(await goBack()));
       case "forget": return Response.json(await state(await change(() => null)));
       default: throw new Refused(400, "I don't know what that is.");
     }

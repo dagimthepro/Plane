@@ -1,6 +1,7 @@
 "use client";
 // Setting up the Discord bot, step by step. Only the owner of the website gets in.
 import { useCallback, useEffect, useState } from "react";
+import { FixServer } from "./server";
 
 type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; blocked: number };
 type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
@@ -71,6 +72,7 @@ export function Owner() {
           <button type="button" className="line" onClick={() => again(true)}>New token</button>
         </form>
         <p>In Discord, type <b>/skyprint</b> to rename a build, take one off the website or change these settings.</p>
+        <FixServer key={bot!.guild} />
       </>}
     </div>
   );
