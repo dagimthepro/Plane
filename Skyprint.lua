@@ -1,4 +1,4 @@
--- Skyprint 4.4, the auto-cloner for Plane Crazy.
+-- Skyprint 4.5, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,10 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.5
+--   * Import also takes a short code. On the website "Copy code" now gives the build's eight-character code (like 22DE8935) instead of the whole long string;
+--     paste that, the "#"/"SKY-" forms, or the build's link into Import and the script loads the rest from the website. A full pasted code still works offline.
 --
 -- New in 4.4
 --   * "Send to website" puts a player's build (or your own plot) on the website without saving it in your library. It only asks for a name.
@@ -2246,7 +2250,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.4"
+FIX.VERSION = "4.5"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -6819,7 +6823,7 @@ function FIX.buildUI()
 	local importFrame = box(pageL, 12, 405, 246, 34, C.ink)
 	corner(importFrame, 4)
 	stroke(importFrame, C.rule, 1)
-	local importBox = new("TextBox", { Text = "", PlaceholderText = "Paste a build code", PlaceholderColor3 = rgb(0x9388D6), ClearTextOnFocus = false,
+	local importBox = new("TextBox", { Text = "", PlaceholderText = "Paste a code, or a short one like 22DE8935", PlaceholderColor3 = rgb(0x9388D6), ClearTextOnFocus = false,
 		TextSize = px(13.5), TextColor3 = C.paper, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
 		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(164, 34) }, nil)
 	face(importBox, "regular")
@@ -10181,7 +10185,7 @@ FIX.on.import = guarded(function()
 			if okRead then text, fromFile = body, true end
 		end
 		if not fromFile then
-			out.Text = ("Paste a build code into the box first (click the box, then Ctrl+V). Or save the code as %s in your executor's workspace folder and press Import."):format(path)
+			out.Text = ("Paste a build code — or a short code like 22DE8935, or a build's link — into the box first (click the box, then Ctrl+V). Or save a full code as %s in your executor's workspace folder and press Import."):format(path)
 			return
 		end
 	end
@@ -14061,11 +14065,17 @@ function FIX.webGet(id, rev)
 	return snap, why
 end
 
--- "https://.../b/1A2B3C4D", or just the eight characters: the number of a build on the website. nil for anything else.
+-- The short code of a build on the website: its link "https://.../b/1A2B3C4D", or the eight characters on their own, with "#" or "SKY-" in front if someone
+-- typed it that way. nil for anything else (then it is a full code). Anchored, so a full build code is never taken for a short one. Kept in step with
+-- shortId in the website (lib/shortcode.ts).
 function FIX.webId(text)
 	text = tostring(text or "")
-	if #text > 200 then return nil end
-	local id = text:match("/b/(%x%x%x%x%x%x%x%x)") or text:match("^%s*(%x%x%x%x%x%x%x%x)%s*$")
+	if #text > 300 then return nil end
+	local id = text:match("/b/(%x%x%x%x%x%x%x%x)")
+	if not id then
+		local t = text:gsub("^%s+", ""):gsub("%s+$", "")
+		id = t:match("^#?(%x%x%x%x%x%x%x%x)$") or t:match("^[Ss][Kk][Yy][%-_ ]?(%x%x%x%x%x%x%x%x)$")
+	end
 	return id and id:upper() or nil
 end
 
