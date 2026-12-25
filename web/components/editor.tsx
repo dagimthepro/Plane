@@ -124,6 +124,8 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
     return { ...o, blocks: keep, pose: removed.size ? undefined : o.pose };
   }, [removed, edits]);
   const map = useMemo(() => { const o = orig.current, m: number[] = []; if (o) o.blocks.forEach((_, i) => { if (!removed.has(i)) m.push(i); }); return m; }, [removed]);
+  const mapRef = useRef<number[]>([]);
+  useEffect(() => { mapRef.current = map; }, [map]);
 
   useEffect(() => {
     let gone = false; const c = document.createElement("canvas"); c.tabIndex = 0;
@@ -137,14 +139,14 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
         const stage = new Stage(c, cc, { shadow: 1536 });
         stage.show(b);
         const e = (edit.current = new Edit(stage, 38, 26));
-        e.onPick = (block, add) => setSel((s) => { const n = add ? new Set(s) : new Set<number>(); if (block === null) return n; const oi = map[block] ?? block; if (add && s.has(oi)) n.delete(oi); else n.add(oi); return n; });
-        e.onBox = (blocks, add) => setSel((s) => { const n = add ? new Set(s) : new Set<number>(); for (const bl of blocks) n.add(map[bl] ?? bl); return n; });
+        e.onPick = (block, add) => setSel((s) => { const n = add ? new Set(s) : new Set<number>(); if (block === null) return n; const oi = mapRef.current[block] ?? block; if (add && s.has(oi)) n.delete(oi); else n.add(oi); return n; });
+        e.onBox = (blocks, add) => setSel((s) => { const n = add ? new Set(s) : new Set<number>(); for (const bl of blocks) n.add(mapRef.current[bl] ?? bl); return n; });
         e.onBoxDraw = setBox;
         setState("ready");
       } catch (err) { if (!gone) setState(err instanceof Error ? err.message : "This build could not be opened."); }
     })();
     return () => { gone = true; edit.current?.dispose(); edit.current = undefined; c.remove(); };
-  }, [id, rev, map]);
+  }, [id, rev]);
 
   // redraw when blocks are taken out
   useEffect(() => { const e = edit.current, b = buildOf(false); if (e && b) { e.stage.show(b); e.touch(); } }, [removed, buildOf]);
