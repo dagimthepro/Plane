@@ -210,6 +210,7 @@ export class Stage {
       const clear = (k & 1) === 1, mesh = new THREE.Mesh(geo, clear ? this.clear : this.fill);
       mesh.frustumCulled = false;
       mesh.userData.list = list;
+      mesh.userData.tint0 = tint.slice();
       (clear ? this.glass : this.fills).push(mesh);
       let e = this.edge.get(k >> 1);
       if (!e) this.edge.set(k >> 1, (e = edgesOf(shape)));
@@ -238,6 +239,28 @@ export class Stage {
       const list = m.userData.list as number[], a = m.geometry.getAttribute("openA") as THREE.BufferAttribute, b = m.geometry.getAttribute("openB") as THREE.BufferAttribute;
       list.forEach((i, j) => { (a.array as Uint8Array).set(o.subarray(i * 6, i * 6 + 4), j * 4); (b.array as Uint8Array)[j * 4] = o[i * 6 + 4]; (b.array as Uint8Array)[j * 4 + 1] = o[i * 6 + 5]; });
       a.needsUpdate = b.needsUpdate = true;
+    }
+  }
+
+  /** Where a world point lands on the canvas, 0..1 from the top left. */
+  project(x: number, y: number, z: number): [number, number] {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    return [(v.x + 1) / 2, (1 - v.y) / 2];
+  }
+  /** Paints the parts of the blocks in `cur` (current block indices) in `on`, and puts every other block back to its own colour. */
+  highlight(cur: Set<number>, on: [number, number, number]) {
+    const p = this.parts;
+    if (!p) return;
+    const [r, g, b] = on.map((v) => Math.round(v * 255));
+    for (const m of [...this.fills, ...this.glass]) {
+      const list = m.userData.list as number[], t0 = m.userData.tint0 as Uint8Array, a = m.geometry.getAttribute("tint") as THREE.BufferAttribute, arr = a.array as Uint8Array;
+      let touched = false;
+      list.forEach((i, j) => {
+        const sel = cur.has(p.block[i]), o = j * 4;
+        const nr = sel ? r : t0[o], ng = sel ? g : t0[o + 1], nb = sel ? b : t0[o + 2];
+        if (arr[o] !== nr || arr[o + 1] !== ng || arr[o + 2] !== nb) { arr[o] = nr; arr[o + 1] = ng; arr[o + 2] = nb; touched = true; }
+      });
+      if (touched) a.needsUpdate = true;
     }
   }
 

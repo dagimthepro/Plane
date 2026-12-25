@@ -58,6 +58,7 @@ export default async function BuildPage({ params }: Props) {
           <CopyCode id={e.id} rev={e.rev} />
           <div className="pair"><CopyLink id={e.id} /><Download id={e.id} rev={e.rev} title={e.title} /></div>
           <SaveBuild id={e.id} title={e.title} />
+          <Link className="edit-link" href={`/b/${e.id}/edit`}>Change it before you build — remove blocks, set keys and settings</Link>
         </div>
         {next && <ul className="know"><li>This is an older version. The newest one is <Link href={`/b/${next.id}`}>{next.title} with {number(next.blocks)} blocks</Link>.</li></ul>}
         {olds.length > 0 && <div className="olds" aria-label="Older versions of this build">{olds.map((o) => <Link key={o.id} href={`/b/${o.id}`} prefetch={false}>Older version, {number(o.blocks)} blocks</Link>)}</div>}
