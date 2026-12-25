@@ -29,7 +29,7 @@ export function Steps() {
     return () => cancelAnimationFrame(frame);
   }, [at, near]);
   return (
-    <section className="steps" ref={root} aria-label="How it works">
+    <section className="steps" id="how" ref={root} aria-label="How it works">
       <ol>
         {STEPS.map((s, i) => (
           <li key={s.film} className={i === at ? "on" : ""}>

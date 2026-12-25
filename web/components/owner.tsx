@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { FixServer } from "./server";
 
-type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; blocked: number };
+type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; invites: string; blocked: number };
 type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
 
 export function Owner() {
-  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false);
+  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false), [link, setLink] = useState<string>();
   const ask = useCallback(async (body?: object, what = "load") => {
     setBusy(what); setWrong("");
     try {
@@ -72,6 +72,16 @@ export function Owner() {
           <button type="button" className="line" onClick={() => again(true)}>New token</button>
         </form>
         <p>In Discord, type <b>/skyprint</b> to rename a build, take one off the website or change these settings.</p>
+        <section className="club-link">
+          <h3>A Discord button on the website</h3>
+          <p>{bot!.invites ? <>It is on, and brings people to <a href={bot!.invites}>{bot!.invites.replace("https://", "")}</a>.</> : "Everybody who opens the website can then join your server. Let the bot make a link, or paste one of yours."}</p>
+          <form className="row" onSubmit={async (e) => { e.preventDefault(); if (await ask({ do: "invite", link: link ?? "" }, "invite")) setLink(undefined); }}>
+            {!bot!.invites && <button type="button" className="main" disabled={!!busy} onClick={() => ask({ do: "invite" }, "make")}>{busy === "make" ? "Making it" : "Turn it on"}</button>}
+            <input type="text" value={link ?? ""} onChange={(e) => setLink(e.target.value)} placeholder="https://discord.gg/" aria-label="Invite link of your server" />
+            <button type="submit" className="line" disabled={!!busy || !link?.trim()}>{busy === "invite" ? "Checking it" : "Use my link"}</button>
+            {bot!.invites && <button type="button" className="line" disabled={!!busy} onClick={() => ask({ do: "invite", link: "" }, "off")}>Take it off</button>}
+          </form>
+        </section>
         <FixServer key={bot!.guild} />
       </>}
     </div>

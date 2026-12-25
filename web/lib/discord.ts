@@ -19,6 +19,8 @@ export type Settings = {
   declined: string[];
   /** what was set up on the server: the role that Verify gives and the one it takes away, where new builds are shown, where tickets are opened, the staff's roles, what was posted where, and rights the bot turned out to need on top */
   server?: { member?: string; unverified?: string; feed?: string; ticket?: string; staff?: string[]; posts?: Record<string, string>; extra?: string };
+  /** the link that the website invites people with */
+  invite?: string;
   /** which version of the commands Discord knows */
   commands?: number;
 };

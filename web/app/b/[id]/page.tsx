@@ -5,6 +5,7 @@ import { CopyCode, CopyLink, CopyScript, Download } from "../../../components/co
 import { Viewer } from "../../../components/viewer";
 import { FREE_HEIGHT, TYPES, newerOf, type Entry } from "../../../lib/facts";
 import { Posters } from "../../../components/gallery";
+import { SaveBuild } from "../../../components/saved";
 import { hex, number, picture } from "../../../lib/links";
 import { angles } from "../../../lib/pictures";
 import { catalog } from "../../../lib/server-catalog";
@@ -56,6 +57,7 @@ export default async function BuildPage({ params }: Props) {
         <div className="acts">
           <CopyCode id={e.id} rev={e.rev} />
           <div className="pair"><CopyLink id={e.id} /><Download id={e.id} rev={e.rev} title={e.title} /></div>
+          <SaveBuild id={e.id} title={e.title} />
         </div>
         {next && <ul className="know"><li>This is an older version. The newest one is <Link href={`/b/${next.id}`}>{next.title} with {number(next.blocks)} blocks</Link>.</li></ul>}
         {olds.length > 0 && <div className="olds" aria-label="Older versions of this build">{olds.map((o) => <Link key={o.id} href={`/b/${o.id}`} prefetch={false}>Older version, {number(o.blocks)} blocks</Link>)}</div>}

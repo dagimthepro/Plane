@@ -49,11 +49,11 @@ const KEYS = Object.keys(KNOWN) as Key[], know = (k: Key): Known => KNOWN[k];
 type Which = Partial<Record<Key, Channel>>;
 
 export const GROUPS = {
+  staff: "Staff channels that nobody else can see",
   order: "Channels in the right place, and the ones that are missing",
   posts: "Welcome, rules, script and tickets, nicely written",
   verify: "The Verify button. Only people who pressed it can write",
   read: "Only the staff and the bots can write in welcome, rules, news and so on",
-  staff: "Staff channels that nobody else can see",
   safe: "Discord blocks spam, slurs and invite ads by itself",
   topics: "A line under every channel that says what it is for",
   look: "Pictures for the server and the bot",
@@ -244,10 +244,17 @@ export async function look(s: Settings): Promise<Live> {
   return { guild, roles: guild.roles, channels, me: { ...me, roles: member.roles }, auto, written, by, greeted, saved };
 }
 
+/** The channel people should arrive in. */
+export async function front(s: Settings): Promise<string> {
+  const is = whichIs(await bot<Channel[]>(s, "GET", `/guilds/${s.guild}/channels`));
+  return (is.welcome ?? is.rules ?? is.general)?.id ?? s.channel!;
+}
+
 /** The server as a list to read: categories, channels, and what new people, verified people and the staff can do in them. */
 export function tree(l: Live): { people: string[]; cats: { name: string; channels: { name: string; can: string[] }[] }[] } {
   const m = memberRole(l), member = m.role ?? m.tooHigh, staff = staffRoles(l).filter((r) => !has(r, P.ADMIN)).sort((a, b) => a.position - b.position)[0], base = member ? [member.id] : [];
-  const kinds: [string, string[]][] = [["New people", []], ...(member ? [[member.name, base] as [string, string[]]] : []), ...(staff ? [[staff.name, [...base, staff.id]] as [string, string[]]] : [])];
+  const un = l.roles.find((r) => plainName(r.name) === "unverified");
+  const kinds: [string, string[]][] = [["No role", []], ...(un ? [[un.name, [un.id]] as [string, string[]]] : []), ...(member ? [[member.name, base] as [string, string[]]] : []), ...(staff ? [[staff.name, [...base, staff.id]] as [string, string[]]] : [])];
   const can = (c: Channel, ids: string[]) => { const p = may(l, c, ids); return !(p & P.VIEW) ? "hidden" : c.type === 2 || c.type === 13 ? (p & P.CONNECT ? "can join" : "sees it") : p & P.SEND ? "can write" : "can read"; };
   const sort = (a: Channel, b: Channel) => (a.type === 2 ? 1 : 0) - (b.type === 2 ? 1 : 0) || a.position - b.position, show = (c: Channel) => ({ name: `${c.type === 2 ? "Voice: " : "#"}${c.name}`, can: kinds.map(([, ids]) => can(c, ids)) });
   return { people: kinds.map(([n]) => n), cats: [{ name: "Without a category", channels: l.channels.filter((c) => !c.parent_id && c.type !== 4).sort(sort).map(show) }, ...l.channels.filter((c) => c.type === 4).sort(sort).map((k) => ({ name: k.name, channels: l.channels.filter((c) => c.parent_id === k.id).sort(sort).map(show) }))].filter((x) => x.channels.length) };

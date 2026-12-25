@@ -74,15 +74,17 @@ export function Hero({ count }: { count: number }) {
   }, []);
   const still = (part: string) => <picture><source media="(max-aspect-ratio: 1/1)" srcSet={`/film/hero-tall${part}.webp?2`} /><img src={`/film/hero${part}.webp?2`} alt="" fetchPriority="high" /></picture>;
   return (
+    <>
     <section className="hero" ref={root} aria-label="Skyprint">
       <div className="film">{still("")}<canvas ref={back} /></div>
       <p className="bigword" aria-hidden><span>SKY</span><span>PRINT</span></p>
       <div className="film near">{still("-front")}<canvas ref={front} /></div>
-      <div className="say">
-        <h1>Copy any build in Plane Crazy</h1>
-        <p>Pick one of these {count} builds, copy its code, and the Skyprint script puts it on your plot block by block.</p>
-        <div className="row"><Link href="/script" className="main">Get the script</Link><a href="#builds" className="line">See the builds</a></div>
-      </div>
     </section>
+    <div className="say">
+      <h1>Copy any build in Plane Crazy</h1>
+      <p>Pick one of these {count} builds and copy its code. The Skyprint script puts it on your plot, block by block, with its paint and settings.</p>
+      <div className="row"><Link href="/script" className="main">Get the script</Link><a href="#how" className="line">How it works</a></div>
+    </div>
+    </>
   );
 }

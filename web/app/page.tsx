@@ -22,7 +22,8 @@ export default async function Home() {
   const items: Item[] = heads.map((e) => ({ ...e, flat: angles(e.type, e.size).a.height > 30, sky: skyOf(e), olds: [...newer.values()].filter((id) => id === e.id).length }));
   const names = Object.fromEntries([...new Set(heads.flatMap((e) => e.uses.map(([n]) => n)))].map((n) => [n, catalog.blocks[n]?.[0] ?? n]));
   return <>
-    <Hero count={items.length} /><Steps /><Gallery items={items} pick={todaysPick(heads)} names={names} />
+    <Hero count={items.length} /><Gallery items={items} pick={todaysPick(heads)} names={names} /><Steps />
     {open && <section className="yours"><h2>Put yours here</h2><p>Save a build in Skyprint with the tick <b>Put it on the website</b>, or paste its code. It shows up here when it was looked at and taken.</p><Link href="/open" className="main">Paste a code</Link></section>}
+    {bot?.invite && <section className="yours club"><h2>Come and talk</h2><p>New builds, help and everything else about Skyprint is on our Discord server.</p><a href={bot.invite} className="main">Join the Discord</a></section>}
   </>;
 }
