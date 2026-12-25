@@ -1,7 +1,7 @@
 // What the gallery knows about a build: its kind, size, colours and blocks, read from the code itself.
 import { CELL, type Catalog } from "./catalog.ts";
 import type { Build } from "./codec.ts";
-import { hasPose, heading, partsOf } from "./assemble.ts";
+import { assemble, hasPose, heading, mainBody, partsOf } from "./assemble.ts";
 
 export const TYPES = {
   plane: "Planes", helicopter: "Helicopters", car: "Cars and trucks", tank: "Tanks", mech: "Mechs", boat: "Boats", train: "Trains", building: "Buildings", other: "Other",
@@ -33,6 +33,8 @@ export type Entry = {
   rev: string;
   /** the owner gave it its title */
   named?: boolean;
+  /** how good its pictures are (see LOOK in pictures.ts; none = 1) */
+  look?: number;
   /** what part of each picture the build fills: left, top, right, bottom (0..1) */
   box?: Partial<Record<"a" | "b" | "s", [number, number, number, number]>>;
 };
@@ -55,14 +57,24 @@ export function typeOf(cat: Catalog, build: Build, title = ""): Type {
   for (const [t, words] of WORDS) if (words.test(title)) return t;
   const uses = new Map<string, number>();
   for (const b of build.blocks) uses.set(b.n, (uses.get(b.n) ?? 0) + 1);
-  return kindOf(cat, [...uses], sizeOf(build), build.blocks.length);
+  return kindOf(cat, [...uses], hasPose(cat, build) ? flownSize(cat, build) : sizeOf(build), build.blocks.length, true);
 }
-/** What a build is, told from the blocks it uses and how big it is. */
-function kindOf(cat: Catalog, uses: [string, number][], [w, h, l]: [number, number, number], blocks: number): Type {
+/** wide, high, long in blocks once it is spawned (what was folded up is folded out then) */
+function flownSize(cat: Catalog, build: Build): [number, number, number] {
+  const p = assemble(cat, build, true), use = mainBody(p), h = heading(build), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.n; i++) {
+    if (!use[i]) continue;
+    const x = p.m[i * 12 + 3], z = p.m[i * 12 + 11], v = [x * Math.cos(h) - z * Math.sin(h), p.m[i * 12 + 7], x * Math.sin(h) + z * Math.cos(h)];
+    for (let k = 0; k < 3; k++) { if (v[k] < lo[k]) lo[k] = v[k]; if (v[k] > hi[k]) hi[k] = v[k]; }
+  }
+  return hi[0] < lo[0] ? sizeOf(build) : [0, 1, 2].map((k) => (hi[k] - lo[k]) / CELL + 1) as [number, number, number];
+}
+/** What a build is, told from the blocks it uses and how big it is. (sure: that is its real shape, not a folded one) */
+function kindOf(cat: Catalog, uses: [string, number][], [w, h, l]: [number, number, number], blocks: number, sure = false): Type {
   const n = (...names: string[]) => uses.reduce((a, [k, c]) => a + (names.includes(k) ? c : 0), 0), group = (g: string) => uses.reduce((a, [k, c]) => a + (cat.blocks[k]?.[1] === g ? c : 0), 0);
   const water = uses.reduce((a, [k, c]) => a + (/^(WaterPropeller|WaterWheel|Floaty|BallastTank)/.test(k) ? c : 0), 0), power = group("Propulsion") - water;
   const wings = group("Wings") - n("Trail", "PropellorBlade"), motors = n("MotorBlock", "MotorBlock2"), wheels = n("Wheel", "WinterWheel", "BallWheel"), springs = n("SuspensionBlock");
-  if (n("TrainWheel2") > 1) return "train";
+  if (n("TrainWheel2") > 1 || (sure && !water && wings < 20 && l > 40 && l > 4 * w && l > 4 * h)) return "train";
   if (water > 0 && !(wings >= 20 && wings > 6 * water && power > 0)) return "boat"; // (a plane can have a water propeller too)
   if (n("PropellorBlade") >= 4 && motors && wings < 60) return "helicopter";
   if (n("HingeBlock") >= 40 && motors >= 2) return "tank";
@@ -129,9 +141,11 @@ export function titleOf(wish: string | undefined, build: Build, type: Type, colo
 }
 
 const GIVEN = new RegExp(`^((?:(?:Giant|Big|Small) )?(?:(?:white|grey|black|dark red|red|brown|orange|olive|yellow|dark green|green|dark blue|blue|purple|pink) ?)?)(${Object.values(ONE).join("|")})$`, "i");
+/** Is its name one that the rules above made, and not one that somebody gave it? */
+export const madeUp = (e: Pick<Entry, "title" | "named">) => !e.named && (GIVEN.test(e.title) || e.title === "Compressed build");
 /** A build that got its kind and its name from the rules above before they were as good as now: it gets them again. A name that somebody gave it stays. */
 export function mend(cat: Catalog, e: Entry): Entry {
-  const m = e.named ? null : GIVEN.exec(e.title);
+  const m = e.named || (e.look ?? 1) > 1 ? null : GIVEN.exec(e.title); // (from look 2 on its spawned shape was looked at too, which is not to be seen here)
   if (!m) return e;
   const type = kindOf(cat, e.uses, e.size, e.blocks);
   if (type === e.type) return e;

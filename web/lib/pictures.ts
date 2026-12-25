@@ -5,8 +5,9 @@ import { draw } from "./raster.ts";
 import { catalog, shapes } from "./server-catalog.ts";
 import type { Entry, Type } from "./facts.ts";
 
-/** Goes up when the pictures get better: then every build gets new ones the next time it is sent. */
-export const LOOK = 1;
+/** Goes up when the pictures get better: then a build gets new ones the next time it is sent, or when its owner has them all drawn again (redraw in site.ts).
+ *  2: blocks that came off while it was driven are left out of the spawned picture. Builds that were not seen spawned look the same as before. */
+export const LOOK = { parked: 1, spawned: 2 };
 export const WIDTH = 720, HEIGHT = 540;
 
 /** Wide flat things (a stage, a station) are looked at from higher up than planes and cars. */

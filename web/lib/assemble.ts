@@ -83,7 +83,39 @@ export function assemble(cat: Catalog, build: Build, spawned = false): Parts {
       out.block[o] = bi;
     });
   });
+  if (pose) for (const bi of cameOff(cat, build, assemble(cat, build), out)) for (let i = 0; i < n; i++) if (out.block[i] === bi) out.alpha[i] = 0;
   return out;
+}
+
+/** Blocks that hang together, as the number of the first block of each lump. Blocks count as touching when their boxes are less than `gap` studs apart. */
+function lumps(p: Parts, blocks: number, gap = 0.5): Int32Array {
+  const to = Int32Array.from({ length: blocks }, (_, i) => i), root = (i: number): number => { while (to[i] !== i) i = to[i] = to[to[i]]; return i; };
+  const C = 6, cells = new Map<string, number[]>(), box = new Float32Array(p.n * 6);
+  for (let i = 0; i < p.n; i++) {
+    if (!p.alpha[i]) continue;
+    for (let r = 0; r < 3; r++) { const o = i * 12 + r * 4, half = (Math.abs(p.m[o]) + Math.abs(p.m[o + 1]) + Math.abs(p.m[o + 2]) + gap) / 2; box[i * 6 + r] = p.m[o + 3] - half; box[i * 6 + 3 + r] = p.m[o + 3] + half; }
+    const [a, b] = [0, 3].map((k) => [0, 1, 2].map((r) => Math.floor(box[i * 6 + k + r] / C)));
+    for (let x = a[0]; x <= b[0]; x++) for (let y = a[1]; y <= b[1]; y++) for (let z = a[2]; z <= b[2]; z++) {
+      const k = `${x},${y},${z}`, here = cells.get(k);
+      if (!here) { cells.set(k, [i]); continue; }
+      for (const j of here) {
+        const u = root(p.block[i]), v = root(p.block[j]);
+        if (u !== v && [0, 1, 2].every((r) => box[i * 6 + r] <= box[j * 6 + 3 + r] && box[j * 6 + r] <= box[i * 6 + 3 + r])) to[Math.max(u, v)] = Math.min(u, v);
+      }
+      here.push(i);
+    }
+  }
+  return to.map((_, i) => root(i));
+}
+/** The blocks that hung on the build on the plot and lay about on their own when its spawned shape was taken: a few plain blocks that came off while it was
+ *  driven. The picture is better without them. Wheels, engines, pistons and the like stay: those can hang on something that is not to be seen. */
+export function cameOff(cat: Catalog, build: Build, parked: Parts, flying: Parts): number[] {
+  const n = build.blocks.length, was = lumps(parked, n), is = lumps(flying, n), many = new Map<number, number>(), now = new Map<number, number[]>(), seen = new Set<number>();
+  for (const r of was) many.set(r, (many.get(r) ?? 0) + 1);
+  for (let i = 0; i < flying.n; i++) if (flying.alpha[i]) seen.add(flying.block[i]);
+  for (const i of seen) (now.get(is[i]) ?? now.set(is[i], []).get(is[i])!).push(i);
+  const main = [...many].reduce((a, b) => (b[1] > a[1] ? b : a), [0, 0])[0];
+  return [...now.values()].filter((l) => l.length <= 8 && l.length < seen.size / 10 && l.every((i) => was[i] === main && cat.blocks[build.blocks[i].n]?.[1] === "Chassis")).flat();
 }
 
 export type View = { eye: [number, number, number]; target: [number, number, number]; fov: number };

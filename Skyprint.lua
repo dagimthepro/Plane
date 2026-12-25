@@ -20,6 +20,8 @@
 --   * A new window that looks like the website: every build stands in its own piece of sky with its number of blocks behind it, what comes next has the
 --     big yellow button, and Library and Website are walls of posters.
 --   * The card of a run says in big numbers how many percent are done.
+--   * The picture of a spawned build leaves out blocks that came off while it was driven.
+--   * Should the new window not open in your game, version 4.2 opens by itself, and the console says what went wrong.
 --
 -- New in 4.2
 --   * A tick next to Save: "Put it on the website". The build is sent in, somebody looks at it, and then it is on the website for everyone. The link under a
@@ -3671,7 +3673,7 @@ function FIX.def(name)
 					if typeof(s) == "Vector3" then sides[#sides + 1] = s end
 				end
 			end
-			found = { id = r.id, offset = d.Offset, voxels = voxels, sides = sides, title = type(d.Name) == "string" and d.Name or nil }
+			found = { id = r.id, offset = d.Offset, voxels = voxels, sides = sides, title = type(d.Name) == "string" and d.Name or nil, category = type(d.Category) == "string" and d.Category or nil }
 			found.plain = d.Offset.Magnitude < 0.05 and #voxels == 1 and voxels[1].Magnitude < 0.05 and #sides >= 6
 		end
 	end)
@@ -8078,7 +8080,20 @@ FIX.on.ghost = function()
 end
 
 FIX.settingsLoad()
-FIX.buildUI()
+-- The window of 4.3 is new. Should it fail to open (an update of Roblox, an executor that misses something), the version before opens instead.
+FIX.BEFORE = "https://raw.githubusercontent.com/dagimthepro/Plane/893d5afb76fc8777b8478d7e245463d1fbb6dcca/Skyprint.lua" -- 4.2
+do
+	local ok, err = xpcall(FIX.buildUI, function(e) return tostring(e) .. " " .. debug.traceback() end)
+	if not ok then
+		pcall(function() gui:Destroy() end)
+		warn("[skyprint] The new window did not open, so version 4.2 opens. What went wrong: " .. tostring(err))
+		local okL, run = pcall(function() return env.__SKYPRINT_BEFORE == nil and loadstring(game:HttpGet(FIX.BEFORE)) or nil end)
+		env.__SKYPRINT_BEFORE = true -- (once: it must not go round in circles)
+		if okL and type(run) == "function" then run() end
+		error("[skyprint] Version " .. FIX.VERSION .. " has ended.", 0)
+	end
+	env.__SKYPRINT_BEFORE = nil
+end
 
 local function summary()
 	if not FIX.alive(selected) then out.Text = "Pick a build first: a player on the Players tab, or a saved build on the Library tab." return end
@@ -13529,8 +13544,96 @@ function FIX.poseWrite(moves, groups, sizes)
 	return w.bytes()
 end
 
+-- Blocks that hung on the build on the plot and lie about on their own in its spawned shape: a few plain blocks that came off while it was driven (the links
+-- of a tank's tracks do that). They are left out of the picture: their parts get the group 1, "not there". Wheels, engines, pistons and the like stay, for
+-- those can hang on something that is not to be seen. (The website has the same rule: cameOff in web/lib/assemble.ts.) Returns how many blocks that were.
+function FIX.poseFallen(snap, pose)
+	local records = snap.records
+	local n = #records
+	if n > 2500 then return 0 end -- (it would take too long)
+	local moves, back = {}, pose.seat:Inverse()
+	for i, m in ipairs(pose.moves) do moves[i] = pose.seat * m * back end
+	local GAP, CELL = 0.5, 6
+	-- Which blocks hang together (their boxes are less than GAP apart): the lump of each block, as the number of one of its blocks, and the blocks that are to be seen.
+	local function lumps(flown)
+		local to, cells, seen = {}, {}, {}
+		for i = 1, n do to[i] = i end
+		local function root(i)
+			while to[i] ~= i do
+				to[i] = to[to[i]]
+				i = to[i]
+			end
+			return i
+		end
+		for i, r in ipairs(records) do
+			for k, q in ipairs(FIX.partsOf(r.name) or {}) do
+				local at = pose.first[i] + k
+				local g = flown and pose.group[at] or 0
+				if g ~= 1 then
+					seen[i] = true
+					local cf = r.rel * q.off
+					if g > 1 then cf = moves[g - 1] * cf end
+					local h, c = halfExtent(cf, flown and pose.size[at] or q.size), cf.Position
+					local x0, y0, z0, x1, y1, z1 = c.X - h.X, c.Y - h.Y, c.Z - h.Z, c.X + h.X + GAP, c.Y + h.Y + GAP, c.Z + h.Z + GAP
+					local b = { i, x0, y0, z0, x1, y1, z1 }
+					for x = math.floor(x0 / CELL), math.floor(x1 / CELL) do
+						for y = math.floor(y0 / CELL), math.floor(y1 / CELL) do
+							for z = math.floor(z0 / CELL), math.floor(z1 / CELL) do
+								local key = ((x + 1024) * 2048 + y + 1024) * 2048 + z + 1024
+								local here = cells[key]
+								if not here then
+									cells[key] = { b }
+								else
+									for _, o in ipairs(here) do
+										if x0 <= o[5] and o[2] <= x1 and y0 <= o[6] and o[3] <= y1 and z0 <= o[7] and o[4] <= z1 then
+											local u, v = root(i), root(o[1])
+											if u ~= v then to[math.max(u, v)] = math.min(u, v) end
+										end
+									end
+									here[#here + 1] = b
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		for i = 1, n do to[i] = root(i) end
+		return to, seen
+	end
+	local was = lumps(false)
+	local is, seen = lumps(true)
+	local many, main, most = {}, nil, 0
+	for i = 1, n do
+		many[was[i]] = (many[was[i]] or 0) + 1
+		if many[was[i]] > most then main, most = was[i], many[was[i]] end
+	end
+	local now, all = {}, 0
+	for i = 1, n do
+		if seen[i] then
+			all = all + 1
+			now[is[i]] = now[is[i]] or {}
+			table.insert(now[is[i]], i)
+		end
+	end
+	local fallen = 0
+	for _, list in pairs(now) do
+		local plain = #list <= 8 and #list < all / 10
+		for _, i in ipairs(plain and list or {}) do
+			local def = FIX.def(records[i].name)
+			if was[i] ~= main or not (def and def.category == "Chassis") then plain = false break end
+		end
+		for _, i in ipairs(plain and list or {}) do
+			fallen = fallen + 1
+			for k = 1, #(FIX.partsOf(records[i].name) or {}) do pose.group[pose.first[i] + k] = 1 end
+		end
+	end
+	return fallen
+end
+
 -- The spawned shape of a saved build: { moves = { CFrame }, group = { number for every part }, size = { [part] = Vector3 }, first = { [block] =
--- its first part - 1 }, seat = CFrame }, or nil when it has none (or one that does not fit the game's blocks any more).
+-- its first part - 1 }, seat = CFrame, missing = parts that were not there when it was seen }, or nil when it has none (or one that does not fit the
+-- game's blocks any more).
 function FIX.poseRead(snap)
 	if not (snap and snap.pose) then return nil end
 	local seen = FIX.poseSeen[snap]
@@ -13564,6 +13667,9 @@ function FIX.poseRead(snap)
 			if rec.name == GAME.SEAT and not out.seat then out.seat = rec.rel end
 		end
 		if total ~= count or not out.seat then error("does not fit", 0) end
+		out.missing = 0
+		for _, g in ipairs(out.group) do if g == 1 then out.missing = out.missing + 1 end end
+		pcall(FIX.poseFallen, snap, out)
 		return out
 	end)
 	pose = ok and pose or nil
@@ -13628,9 +13734,8 @@ function FIX.poseApply(snap, poses)
 		end
 		if gone > #groups * 0.5 or copy and lost > FIX.POSE.LOST * #snap.records then return false end
 		if snap.pose then
-			local old, was = FIX.poseRead(snap), 0
-			for _, g in ipairs(old and old.group or {}) do if g == 1 then was = was + 1 end end
-			if old and gone >= was * 0.9 - 1 then return false end
+			local old = FIX.poseRead(snap)
+			if old and gone >= old.missing * 0.9 - 1 then return false end
 		end
 		snap.pose = FIX.poseWrite(moves, groups, sizes)
 		return true

@@ -15,7 +15,7 @@ if (process.argv[2] === "add") for (let i = 3; i + 1 < process.argv.length; i +=
 const t0 = Date.now(), before = existsSync("seed/list.json") ? (JSON.parse(readFileSync("seed/list.json", "utf8")) as Entry[]) : [], list: Entry[] = [];
 mkdirSync("public/pic", { recursive: true });
 for (const f of readdirSync("seed").filter((f) => f.endsWith(".txt")).sort()) {
-  const code = readFileSync(`seed/${f}`, "utf8"), build = decode(code), rev = createHash("sha256").update(`${LOOK}|${code}`).digest("hex").slice(0, 10);
+  const code = readFileSync(`seed/${f}`, "utf8"), build = decode(code), rev = createHash("sha256").update(`${build.pose ? LOOK.spawned : LOOK.parked}|${code}`).digest("hex").slice(0, 10);
   if (build.source || encode(build) !== code || build.id + ".txt" !== f) throw new Error(`seed/${f} was not written by this script`);
   const facts = describe(catalog, build, build.name), old = before.find((e) => e.id === build.id);
   const name = (view: string) => `public/pic/${build.id}-${rev}-${view}`, views = ["a", "b", ...(facts.spawned ? ["s"] : [])], there = views.every((v) => [".webp", ".png", "-big.png"].every((x) => existsSync(name(v) + x)));

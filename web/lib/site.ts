@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import baked from "../seed/list.json" with { type: "json" };
 import { decode, encode, type Build } from "./codec.ts";
-import { describe, mend, type Entry } from "./facts.ts";
+import { describe, madeUp, mend, type Entry } from "./facts.ts";
 import { pack, unpack } from "./pack.ts";
 import { LOOK, boxesOf, pictures } from "./pictures.ts";
 import { catalog } from "./server-catalog.ts";
@@ -91,8 +91,8 @@ export function prepare(build: Build, title?: string): { code: string; entry: En
   if (Math.max(facts.size[0], facts.size[2]) > 60 || facts.size[1] > 66) throw new Refused(422, "That build is bigger than a plot, so it can't be built.");
   // what goes public carries the title, not the name of the player it was copied from, and no account number (a statue looks like the person whose number it has)
   const blocks = build.blocks.map((b) => (b.set?.UserID ? { ...b, set: Object.fromEntries(Object.entries(b.set).filter(([k]) => k !== "UserID")) } : b));
-  const code = encode({ ...build, blocks, name: facts.title, source: "" });
-  return { code, entry: { ...facts, added: build.stamp * 1000, updated: Date.now(), rev: sha(`${LOOK}|${code}`).toString("hex").slice(0, 10) } };
+  const code = encode({ ...build, blocks, name: facts.title, source: "" }), look = facts.spawned ? LOOK.spawned : LOOK.parked;
+  return { code, entry: { ...facts, added: build.stamp * 1000, updated: Date.now(), rev: sha(`${look}|${code}`).toString("hex").slice(0, 10), ...(look > 1 ? { look } : {}) } };
 }
 
 /** Puts a build on the website, or brings it up to date. One that is there just like that already costs nothing.
@@ -113,6 +113,26 @@ export async function publish(text: string, title?: string, named = false): Prom
   await change((s) => ({ builds: [...(seed ? [] : [entry]), ...s.builds.filter((b) => b.id !== entry.id)], gone: s.gone.filter((id) => id !== entry.id) }));
   if (old && !isSeed(old)) await store.remove([packPath(old.id, old.rev)]).catch(() => {});
   return { entry, fresh: true };
+}
+
+/** Draws the pictures again of builds whose pictures could be better by now, and looks at their facts again. Costs one write each and one for the list. */
+export async function redraw(): Promise<string[]> {
+  const done = new Map<string, Entry>(), old = new Map<string, string>();
+  for (const e of (await load()).builds) {
+    if (!e.spawned || (e.look ?? 1) >= LOOK.spawned) continue;
+    const f = await store.read(packPath(e.id, e.rev));
+    if (!f) continue;
+    const build = decode(unpack(f.data).code.toString("utf8")), { code, entry } = prepare(build, madeUp(e) ? "" : e.title), pics = await pictures(build, entry.type, entry.size);
+    if (entry.rev === e.rev) continue;
+    await store.write(packPath(entry.id, entry.rev), pack({ code: Buffer.from(code), ...pics }), "application/octet-stream");
+    done.set(e.id, { ...entry, added: e.added, ...(e.named ? { named: true } : {}), box: await boxesOf(pics) });
+    old.set(e.id, e.rev);
+  }
+  if (!done.size) return [];
+  // (a build that was sent anew in the meantime stays as it was sent)
+  await change((s) => ({ ...s, builds: s.builds.map((b) => (old.get(b.id) === b.rev ? done.get(b.id)! : b)) }));
+  await store.remove([...old].map(([id, rev]) => packPath(id, rev))).catch(() => {});
+  return [...done.values()].map((e) => e.title);
 }
 
 export async function unpublish(id: string): Promise<boolean> {

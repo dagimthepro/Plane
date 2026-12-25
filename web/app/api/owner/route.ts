@@ -3,7 +3,7 @@ import { DiscordError, bot, change, connect, inviteUrl, places, settings, tellCo
 import { SITE } from "../../../lib/links";
 import { enter, link, mustBeOwner } from "../../../lib/owner";
 import { GROUPS, canGoBack, fix, front, goBack, look, missing, plan, remarks, rightsUrl, tooHigh, tree, type Done, type Group } from "../../../lib/server";
-import { Refused, checkOwner } from "../../../lib/site";
+import { Refused, checkOwner, redraw } from "../../../lib/site";
 
 export const maxDuration = 300;
 /** What the page shows. The token itself never leaves the server. */
@@ -70,6 +70,7 @@ export async function POST(request: Request) {
       case "server": return Response.json(await server());
       case "fix": return Response.json(await server(await fix(Array.isArray(d.steps) ? d.steps : [])));
       case "back": return Response.json(await server(await goBack()));
+      case "redraw": return Response.json({ ok: true, drawn: await redraw() });
       case "forget": return Response.json(await state(await change(() => null)));
       default: throw new Refused(400, "I don't know what that is.");
     }
