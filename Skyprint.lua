@@ -1,4 +1,4 @@
--- Skyprint 4.8, the auto-cloner for Plane Crazy.
+-- Skyprint 4.9, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,13 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.9 (all of it in the Trolling panel, see Options)
+--   * Microbots are made of small parts instead of Seats, up to 2,601 of them, and the script puts them on your plot by itself: one facing up in every cell,
+--     and a block on each. 10 x 10, 20 x 20, 30 x 30 cells or the whole plot; a run that was stopped goes on where it was.
+--   * You can stand on the Platform (E goes up, Q down) and walk over the Bridge now. In 4.8 you fell through both.
+--   * Dragon base: builds everything the dragon script (Drake All-in-One) needs, paints its 52 cylinders, sets the ropes, the engine and the anchored block, and
+--     finds the paint message for it. Your own dragon script starts from the panel too, when it is in the workspace folder as dragon.lua.
 --
 -- New in 4.8
 --   * The Trolling panel is now Microbots: the detached Seats flow into formations you pick (Swarm, Shield, Tornado, Wave, Platform, Bridge, Hunt, Chaos).
@@ -1202,7 +1209,7 @@ local function sortFloors(items, origin)
 		lowest = math.min(lowest, it.bottom)
 	end
 	for _, it in ipairs(items) do
-		it.level = math.floor((it.bottom - lowest) / CFG.FLOOR_HEIGHT + 0.5)
+		it.level = it.stage or math.floor((it.bottom - lowest) / CFG.FLOOR_HEIGHT + 0.5) -- (a build of FIX.make says itself what comes after what)
 	end
 	table.sort(items, function(a, b)
 		if a.level ~= b.level then return a.level < b.level end
@@ -1300,6 +1307,15 @@ function FIX.gridFind(grid, c, h, grow, test)
 	end
 end
 
+-- Is the cell this block hangs on a cell on the ground? (A thin block that is turned over sits at the top of that cell, 2 studs over the plot. It is
+-- placed against the plot all the same.)
+function FIX.onFloor(it, zone)
+	local def = not it.loose and it.target and FIX.def(it.name)
+	if not def then return false end
+	local _, j, _, off = FIX.cellAt(zone, it.target.Position - it.target:VectorToWorldSpace(def.offset))
+	return j == 0 and off <= 0.12
+end
+
 -- Blocks with no chain of contact down to the plot or to one of the support boxes.
 local function floating(items, zone, supports)
 	local top = plotTop(zone)
@@ -1309,7 +1325,7 @@ local function floating(items, zone, supports)
 	for _, sp in ipairs(supports) do FIX.gridAdd(supportGrid, sp) end
 	local held, queue = {}, {}
 	for _, it in ipairs(items) do
-		local ok = it.bottom - top <= gap
+		local ok = it.bottom - top <= gap or FIX.onFloor(it, zone)
 		if not ok then
 			ok = FIX.gridFind(supportGrid, it.center, it.half, gap, function(sp) return touching(it, sp) end) ~= nil
 		end
@@ -2261,7 +2277,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.8"
+FIX.VERSION = "4.9"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -2934,7 +2950,7 @@ function FIX.savedAnchors(snap, mine, ours)
 		for _, r in ipairs(snap.records) do
 			if r.name == GAME.SEAT then a = r.rel break end
 		end
-		if a and b and not FIX.only then
+		if a and b and not FIX.only and not snap.made then -- (one of FIX.make belongs where it is)
 			local lb = ours.CFrame:ToObjectSpace(b:GetPivot())
 			local move = lb * a:Inverse() -- the saved plot space to your plot space
 			local _, score = nearestCardinal(rotOf(move))
@@ -2978,7 +2994,7 @@ function FIX.restore(snap, from)
 				local c = FIX.boxOf(name)
 				items[#items + 1] = {
 					name = name, others = rec.guess and not twin and "?" or nil, size = c.size, tries = 0, off = c.off, dims = c.dims,
-					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set, full = snap.full,
+					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set, full = snap.full, stage = rec.stage,
 				}
 			end
 		end
@@ -7213,13 +7229,15 @@ function FIX.buildUI()
 		end)
 		act(button(options, "Reset size", 454, y + 7, 76, 29, 13.5, "line"), "resetWindow")
 		press(button(options, "Trolling panel", 20, rowY + 7, 150, 29, 13.5, "line"), function()
-			if pcall(FIX.trollPanel) then
-				ui.toast("Add a few Seat blocks to your build, press ON in the panel, then pick a formation")
-			else
+			local ok, open = pcall(FIX.trollPanel)
+			if not ok then
+				warn("[skyprint] " .. tostring(open))
 				ui.toast("Could not open the panel", "bad")
+			elseif open then
+				ui.toast("The panel is on the left side of your screen")
 			end
 		end)
-		label(options, "a prank: it grabs the seats on your build and flings them at the other players", 180, rowY + 14, PW - 200, 12.5, "regular", C.haze)
+		label(options, "Microbots made of small parts, and the base for the dragon script", 180, rowY + 14, PW - 200, 12.5, "regular", C.haze)
 		rowY = rowY + 44
 		box(options, 20, rowY - 1, PW - 40, 1, C.plum)
 		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide") }, "     "),
@@ -8069,6 +8087,8 @@ function FIX.buildUI()
 		end)
 	end
 	function ui.count(n) shown.count = n end
+	-- (the small makers, for a window of its own that looks like this one: FIX.trollPanel)
+	ui.kit = { new = new, box = box, corner = corner, stroke = stroke, label = label, button = button, press = press, style = style, C = C }
 
 	ui.tab("players")
 	ui.show(nil)
@@ -9437,8 +9457,8 @@ end
 
 -- The saved build whose colours are copied: the selected build (a player's live build is read now and kept in the library, which also
 -- adds the colours to an earlier copy of the same blocks), or else the build of the last run. Returns it, or nil and a reason.
-function FIX.paintSource()
-	local src = selected
+function FIX.paintSource(given)
+	local src = given or selected
 	if src == nil then
 		local job = FIX.pending or FIX.jobRead()
 		src = job and FIX.lib[job.id]
@@ -9475,9 +9495,11 @@ function FIX.paintSource()
 	return src
 end
 
-local function run()
-	if not FIX.alive(selected) then out.Text = "Pick a build first." return end
-	if typeof(selected) == "Instance" and FIX.isMine(selected) then
+-- Builds the build that is picked, or `given` (one that FIX.make laid out).
+local function run(given)
+	local picked = given or selected
+	if not FIX.alive(picked) then out.Text = "Pick a build first." return end
+	if typeof(picked) == "Instance" and FIX.isMine(picked) then
 		out.Text = "That is your own plot, so there is nothing to copy onto it. Press Save or Copy code to back it up, then pick another build."
 		return
 	end
@@ -9493,7 +9515,7 @@ local function run()
 	mineRef = myBuild() -- may still be nil: it appears when the first block is placed
 	-- A live build is read once into a saved build first (and kept in the library). The run then works from that copy, so it
 	-- does not matter if the player leaves, and a crashed run can be resumed from the file.
-	local src, saveNote = selected, nil
+	local src, saveNote = picked, nil
 	if typeof(src) == "Instance" and not FIX.only then
 		local snap = FIX.capture(src)
 		if snap then
@@ -9508,8 +9530,10 @@ local function run()
 	if #items == 0 then out.Text = "No block in that build could be identified. Copy report (under Details) says more." return end
 	local capturedUnknown = type(src) == "table" and src.unknown or 0
 	local title = FIX.titleIn(src)
+	local made = type(src) == "table" and src.made or nil
 
-	local plan = supportPlan(items, anchor, mineRef)
+	-- (in the fill everything stands on what is under it, the seat too: no scaffold)
+	local plan = made == "fill" and { tower = {}, notes = {}, loose = 0 } or supportPlan(items, anchor, mineRef)
 	activeZone = anchor.zone
 	local premarked = true
 	do -- blocks that already stand on your plot (a resumed build) count as done from the start
@@ -9524,8 +9548,8 @@ local function run()
 			end
 		end
 	end
-	-- Other blocks on your plot? Resuming a build is fine (its own blocks are "there"); anything else asks first.
-	if not (FIX.pending and type(src) == "table" and FIX.pending.id == src.id) then
+	-- Other blocks on your plot? Resuming a build is fine (its own blocks are "there"); anything else asks first. (FIX.make has asked already.)
+	if not made and not (FIX.pending and type(src) == "table" and FIX.pending.id == src.id) then
 		local warning = FIX.plotWarning(type(src) == "table" and src.id or tostring(src), items, premarked)
 		if warning then
 			out.Text = warning
@@ -9579,7 +9603,9 @@ local function run()
 	-- (A resumed build and the "Remove scaffold" button see what stands as the scaffold of the earlier run.)
 	if not FIX.cleanFirst and not (FIX.pending and type(src) == "table" and FIX.pending.id == src.id) then
 		local theirs = {}
-		for _, m in ipairs((FIX.scaffoldLeft())) do theirs[m] = true end
+		for _, m in ipairs((FIX.scaffoldLeft())) do
+			if not (made and FIX.make.scaffold(src, m, anchor.zone)) then theirs[m] = true end -- (left by a run of it that was stopped)
+		end
 		if next(theirs) then FIX.theirs = theirs end
 	end
 	FIX.typeWrong, FIX.typeLenient, FIX.notes = {}, {}, {}
@@ -10023,8 +10049,8 @@ local function run()
 	end
 	pcall(FIX.checkJob)
 	pcall(FIX.ui.restudy)
-	FIX.lastBuild = { text = out.Text, report = report }
-	if reason == "Finished" then pcall(FIX.autoSettings, src) end
+	FIX.lastBuild = { text = out.Text, report = report, reason = reason, of = src, built = count.placed + count.there, total = #items - count.high }
+	if reason == "Finished" and not made then pcall(FIX.autoSettings, src) end
 end
 
 local function guarded(fn)
@@ -10821,8 +10847,8 @@ end
 
 -- Paints the blocks on your plot with the colors of the selected (or last) build. Needs the blocks to be built
 -- first; the colors are kept with the saved build, so the player can be gone by then. `how` is "fast" (see FIX.paintFast) or anything
--- else for the camera.
-FIX.on.paint = guarded(function(how, force)
+-- else for the camera. `given`: a build of FIX.make instead of the one that is picked.
+FIX.on.paint = guarded(function(how, force, given)
 	local fast = how == "fast"
 	force = force == true
 	if running then out.Text = "A build is running. Wait until it has finished, or stop it first." return end
@@ -10830,7 +10856,7 @@ FIX.on.paint = guarded(function(how, force)
 		out.Text = "Your executor cannot use VirtualInputManager."
 		return
 	end
-	local snap, whySource = FIX.paintSource()
+	local snap, whySource = FIX.paintSource(given)
 	if not snap then
 		out.Text = whySource
 		FIX.ui.toast("Cannot copy colors", "warn")
@@ -13435,7 +13461,7 @@ FIX.on.settings = guarded(function(given, auto)
 	if coming > 0 and sec > 45 then
 		text = text .. ("\n%s: the game's server takes only one text a minute. Stay in this server until then (flying is fine)."):format(FIX.textText())
 	end
-	if not snap.full then text = text .. "\nKeys do not come along: another player's keys never show. Set them with the game's configure tool." end
+	if not snap.full and not snap.made then text = text .. "\nKeys do not come along: another player's keys never show. Set them with the game's configure tool." end
 	if not ok then text = text .. "\n" .. tostring(err) end
 	if auto and FIX.lastBuild then -- (started by itself after a build: the build's own result stays on top)
 		local first = tostring(FIX.lastBuild.text or ""):match("^[^\n]*") or ""
@@ -15605,296 +15631,857 @@ pcall(function()
 	end)
 end)
 
--- Microbots: the trolling tab, rebuilt. It takes the Seats on your aircraft, detaches them (breaks their welds, makes them non-collide and massless, as in the
--- snippet you gave) and then flows them into formations every frame, Big-Hero-6 style. One floating panel (a ScreenGui named "m") with ON/OFF and a formation to pick.
--- The aircraft model name pattern (plr.Name .. " Aircraft") and the UnanchorWelds remote are from your own game/snippet, kept as given. Moving the parts relies on
--- your client owning them once the welds are broken (same as your snippet); if the server fights it in some states the seats can lag — that is the game, not the code.
-FIX.troll = FIX.troll or {
-	SwarmRadius = 14, -- the loose cloud around you
-	ShieldRadius = 7, -- the tight ball, the disc, the hunt sphere
-	Height = 42, -- how tall the tornado climbs
-	Gap = 3, -- spacing for the wave grid and the bridge
-	Smooth = 9, -- higher = the seats snap to the shape faster (frame-rate independent)
-	Spin = 1.2, -- how fast the cloud/ball turns
-	Jail = Vector3.new(-930, 535.4, -960), -- where an occupied seat is parked in Chaos mode
-	Suffix = " Aircraft", -- your parked build is workspace["<your name> Aircraft"] in this game
-}
+---------------------------------------------------------------- builds the script lays out by itself
+-- Two builds that come from nobody's plot and from no library. They are made up as a saved build (see FIX.restore) and go through the same run, paint
+-- and settings as any other:
+--   "fill"    a small part that faces up in every cell of the plot, and a block on each of them (for the Microbots, see 82_troll.lua)
+--   "dragon"  what the dragon script (Drake All-in-One) has to find on the plot before it can start
+-- Facing up is a small part turned over: it sits at the top of its cell, and the side it holds on with is against the block over it. MEASURED in a picture
+-- of a plot filled that way by hand: 2.29 studs over the plot, and 2.28 by the game's block table.
+-- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). ASK: seconds a question stays open.
+FIX.make = { PARTS = 5000, BONES = 52, ASK = 15 }
+do
+	local M, G = FIX.make, CFG.GRID
+	local UP = CFrame.new() -- the way the game's models stand
+	local OVER = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.yAxis) -- upside down
+	local STAND = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.zAxis) -- its own back side up, its own top to the front
 
----- pure helpers (no live executor needed to reason about these) ----
-local function fibDir(i, n) -- an even point on the unit sphere, index 0..n-1
-	if n <= 1 then return Vector3.new(0, 1, 0) end
-	local y = 1 - (i / (n - 1)) * 2
-	local r = math.sqrt(math.max(0, 1 - y * y))
-	local phi = 2.399963229728653 * i
-	return Vector3.new(math.cos(phi) * r, y, math.sin(phi) * r)
+	-- How the dragon's blocks are set. The rope, the cylinders and the anchored block as in the video of the base. The engine only goes on and off, and on
+	-- with 5: the dragon script calls it by that key, and on the game's standard W its flame would come with every step the dragon takes.
+	M.ROPE = { Thickness = 0.1, Speed = 80, Restitution = 0, Transparent = true, ["Events/Decrease Length/KeyBind"] = "B", ["Events/Increase Length/KeyBind"] = "N" }
+	M.BONE = { ["Size X"] = 0.04, ["Size Y"] = 0.04, ["Size Z"] = 0.04 }
+	M.ENGINE = { ["On/Off Only Mode"] = true, ["Events/Increase Power/KeyBind"] = "Five" }
+	M.ANCHOR = { Powered = true, Physics = false, ["Strong Physics"] = false, ["Fix Roblox Crash Temp"] = false, ["Bring Connected"] = false,
+		["Events/Anchor/KeyBind"] = "Six" }
+
+	-- Both layouts are lists of { name, i, j, k = the cell it hangs on (0, 0, 0 = on the ground in the middle), turn, stage, set, cols }. `reach` is the
+	-- number of cells from the middle of the plot to its edge.
+	function M.fill(reach, n)
+		local list, a = {}, -math.floor(math.min(n, 2 * reach + 1) / 2)
+		local z = a + math.min(n, 2 * reach + 1) - 1
+		for i = a, z do
+			for k = a, z do
+				list[#list + 1] = { name = "SmallPart", i = i, j = 0, k = k, turn = OVER, stage = 1 }
+				list[#list + 1] = { name = "BlockStd", i = i, j = 1, k = k, turn = UP, stage = 2 }
+			end
+		end
+		list[#list + 1] = { name = GAME.SEAT, i = 0, j = 2, k = 0, turn = UP, stage = 3 } -- (a plane needs one to come out)
+		return list
+	end
+
+	-- The dragon script takes the ropes, the cylinders and the engine as they stand and welds them somewhere else, without letting go of what they are
+	-- attached to. So on a strip along one side each of them stands on the ground with nothing beside it (the way the base in the video has it).
+	-- The rest of the plot is for the small parts: facing up on the ground, a floor of blocks on them, and small parts on the floor. That is not enough, so
+	-- the farthest cells get a second floor the same way. Four pillars make it one piece with the first (or it would drop onto it when the plane comes out).
+	-- The seat, the anchored block and the motor hang in the air over the strip, one behind the other; the motor holds the anchored block with its plate.
+	function M.dragon(reach)
+		local list, a = {}, -reach
+		local function put(name, i, j, k, turn, stage, set, cols)
+			list[#list + 1] = { name = name, i = i, j = j, k = k, turn = turn, stage = stage, set = set, cols = cols }
+		end
+		for b = 1, M.BONES do -- (bone b is the cylinder with the color 0, 0, b)
+			local column, row = 2 * math.floor((b - 1) / 13), 2 * ((b - 1) % 13)
+			put("Rope", a + column, 0, a + row, OVER, 1, M.ROPE)
+			put("SmallCylinder", a + 1 + column, 0, a + 1 + row, UP, 1, M.BONE, { b })
+		end
+		local x = a + 3
+		put("Cylinder", x, 0, a + 29, UP, 1)
+		put("HugeRocketEngine", x, 0, a + 34, STAND, 1, M.ENGINE)
+		put(GAME.SEAT, x, 3, a + 40, UP, 1)
+		put("AnchoredBlockStd", x, 3, a + 41, UP, 1, M.ANCHOR)
+		put("MotorBlock", x, 3, a + 42, STAND, 1)
+		list.tower = { x, a + 40 } -- (the scaffold under the seat)
+		list.strip = a + 8
+		local cells = {}
+		for i = reach, list.strip + 1, -1 do
+			for k = a, reach do cells[#cells + 1] = { i, k } end
+		end
+		local high = M.PARTS - 2 * #cells
+		high = high > 0 and math.min(high + 4, #cells) or 0 -- (a pillar takes the place of one small part)
+		for n, c in ipairs(cells) do
+			local i, k = c[1], c[2]
+			put("SmallPart", i, 0, k, OVER, 1)
+			put("BlockStd", i, 1, k, UP, 2)
+			if n > high then
+				put("SmallPart", i, 2, k, UP, 3)
+			else
+				if (i == reach or i == reach - 12) and math.abs(k) == reach then
+					put("BlockStd", i, 2, k, UP, 3)
+				else
+					put("SmallPart", i, 2, k, OVER, 3)
+				end
+				put("BlockStd", i, 3, k, UP, 4)
+				put("SmallPart", i, 4, k, UP, 5)
+			end
+		end
+		return list
+	end
+
+	-- One of them as a saved build for this plot, or nil and why not.
+	function M.snap(kind, zone, n)
+		local reach = math.floor((math.min(zone.Size.X, zone.Size.Z) / 2 - G / 2) / G + 0.001)
+		local list = kind == "dragon" and M.dragon(reach) or M.fill(reach, n or 2 * reach + 1)
+		local o, records, types = FIX.cellMiddle(zone), {}, FIX.blockTypes()
+		for i, p in ipairs(list) do
+			local def = types[p.name] and FIX.def(p.name)
+			if not def then return nil, ("The game has no block called %s any more, so this cannot be built."):format(p.name) end
+			records[i] = { name = p.name, rel = CFrame.new(o + Vector3.new(p.i, p.j, p.k) * G) * p.turn * CFrame.new(def.offset), stage = p.stage, set = p.set,
+				cols = p.cols }
+		end
+		return { saved = true, made = kind, name = kind == "dragon" and "Dragon base" or "Plot fill", source = "", mode = 0,
+			stamp = os.time(), version = game.PlaceVersion, unknown = 0, records = records, count = #records, tower = list.tower,
+			strip = list.strip }
+	end
+
+	-- Is this cube the scaffold that an earlier run of it left (in the column under the seat)?
+	function M.scaffold(snap, m, zone)
+		if not snap.tower then return false end
+		local p = zone.CFrame:PointToObjectSpace(m:GetPivot().Position)
+		return math.floor(p.X / G + 0.5) == snap.tower[1] and math.floor(p.Z / G + 0.5) == snap.tower[2]
+	end
+
+	-- Compares it with what stands on your plot (`mine`, nil for an empty one). What has another block of yours in its cell is left out of the build.
+	-- Returns { there = how many of its blocks stand, out = how many were left out, others = how many blocks stand that are not part of it, strip = how
+	-- many of those are on the strip that has to be free for the dragon }.
+	function M.fit(snap, zone, mine)
+		activeZone = zone -- (the map of the cells is made for it)
+		local S = mine and FIX.cellMap(mine) or nil
+		local seat = mine and mine:FindFirstChild(GAME.SEAT)
+		local r, keep, used = { there = 0, out = 0, others = 0, strip = 0 }, {}, {}
+		for _, rec in ipairs(snap.records) do
+			local def, at = FIX.def(rec.name), zone.CFrame * rec.rel
+			local cell = at.Position - at:VectorToWorldSpace(def.offset)
+			local same, other
+			for _, v in ipairs(S and def.voxels or {}) do
+				local i, j, k = FIX.cellAt(zone, cell + at:VectorToWorldSpace(v * G))
+				local e = S.cells[FIX.cellKey(i, j, k)]
+				if e and e.name == rec.name and (e.cf.Position - at.Position).Magnitude < CFG.POS_TOL then same = e elseif e then other = e end
+			end
+			if same then
+				r.there, used[same] = r.there + 1, true
+				keep[#keep + 1] = rec
+			elseif rec.name == GAME.SEAT and seat then
+				-- (the seat you have will do)
+			elseif other then
+				r.out = r.out + 1
+			else
+				keep[#keep + 1] = rec
+			end
+		end
+		for _, e in ipairs(S and S.entries or {}) do
+			if not used[e] and not M.scaffold(snap, e.m, zone) then
+				r.others = r.others + 1
+				if snap.strip and zone.CFrame:PointToObjectSpace(e.center).X / G < snap.strip + 0.5 then r.strip = r.strip + 1 end
+			end
+		end
+		snap.records, snap.count = keep, #keep
+		return r
+	end
+
+	-- "about 25 min" for one of them. (`n`: cells along one side of the fill)
+	function M.time(kind, n)
+		local count = kind == "dragon" and M.PARTS * 1.6 or 2 * n * n
+		return FIX.rangeText(FIX.estimate(count, 8), FIX.estimate(count, 8))
+	end
+
+	-- What is going on, for the panel (and a note in the window).
+	function M.say(text, kind)
+		keepIdentity()
+		M.status = { text = text, kind = kind }
+		if M.look then pcall(M.look) end
+		print("[skyprint] " .. text)
+		return kind == nil
+	end
+
+	-- The dragon script looks through the game's Remotes for something called paintRemote and takes what it lies in for the paint message. So the message
+	-- that fast painting found (FIX.paintLearn) gets an empty folder of that name, on this computer only. False when no message is known yet.
+	function M.mark()
+		local r = FIX.paintRemoteNow()
+		if not r then return false end
+		for _, d in ipairs(ReplicatedStorage.Remotes:GetDescendants()) do
+			if d.Name == "paintRemote" and d.Parent ~= r and d:GetAttribute("Skyprint") then d:Destroy() end -- (it was another one before)
+		end
+		if not r:FindFirstChild("paintRemote") then
+			local mark = Instance.new("Folder")
+			mark.Name = "paintRemote"
+			mark:SetAttribute("Skyprint", true)
+			mark.Parent = r
+		end
+		return true
+	end
+
+	-- Finds the paint message with one click of the game's own brush, on one of the dragon's cylinders. When all of them have their colors, nothing would be
+	-- sent, so they are painted once more.
+	function M.findPaint(snap)
+		FIX.on.paint("fast", false, snap)
+		if not cancel and not FIX.paintRemoteNow() then FIX.on.paint("fast", true, snap) end
+		return M.mark()
+	end
+
+	-- What comes after the dragon's blocks: colors, paint message, settings. Returns what is still missing (a list of texts, empty when all is well), or nil
+	-- when it was stopped.
+	function M.finish(snap)
+		local gaps = {}
+		local marked = M.findPaint(snap)
+		if cancel then return nil end
+		if not marked then gaps[#gaps + 1] = "paint message not found" end
+		FIX.on.settings(snap)
+		if cancel then return nil end
+		local mine = myBuild()
+		local anchor, items = FIX.io.prepare(snap, mine)
+		if anchor and mine then
+			local cylinders, blocks = {}, {}
+			for _, j in ipairs((FIX.paintJobs(items, mine))) do cylinders[j.m] = true end
+			for _, j in ipairs((FIX.setJobs(items, mine))) do blocks[j.m] = true end
+			local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+			if next(cylinders) then gaps[#gaps + 1] = plural(count(cylinders), "color") .. " missing" end
+			if next(blocks) then gaps[#gaps + 1] = "settings missing on " .. plural(count(blocks), "block") end
+		end
+		return gaps
+	end
+
+	-- Builds one of them. What stands already counts, so another press goes on where the last one stopped. Returns false when it does not start.
+	function M.start(kind, n)
+		if busy or running then return M.say("Something is still running. Wait until it is done, or stop it with End.", "warn") end
+		local zone = findZone(lp.Name)
+		if not zone then return M.say("You have no building plot yet. Claim one first.", "warn") end
+		if workspace:FindFirstChild(lp.Name .. " Aircraft") then return M.say("Your plane is out. Go back to building first.", "warn") end
+		local snap, why = M.snap(kind, zone, n)
+		if not snap then return M.say(why, "bad") end
+		local fit = M.fit(snap, zone, myBuild())
+		if fit.strip > 0 then
+			return M.say("The dragon base needs an empty plot. The game's delete tool (key 2) has a button that clears it all.", "warn")
+		end
+		local key, asked = kind .. tostring(n), M.asked
+		M.asked = nil
+		if fit.others > 0 and not (asked and asked.key == key and os.clock() - asked.at < M.ASK) then
+			M.asked = { key = key, at = os.clock() }
+			return M.say(("Your plot has %s. What is there stays, and this is built around it. Press again to go ahead."):format(plural(fit.others, "other block")), "warn")
+		end
+		M.say(fit.there > 0 and ("%s of %s blocks are there already, going on."):format(FIX.commas(fit.there), FIX.commas(snap.count))
+			or ("Placing %s blocks."):format(FIX.commas(snap.count)))
+		task.spawn(function()
+			keepIdentity()
+			guarded(run)(snap)
+			local b = FIX.lastBuild
+			if not (b and b.of == snap) then return M.say(out.Text, "bad") end -- (it did not get as far as the first block)
+			local placed = ("%s of %s blocks are placed"):format(FIX.commas(b.built), FIX.commas(b.total))
+			if b.reason ~= "Finished" then return M.say(b.reason .. ". " .. placed .. ". Press again to go on.", "warn") end
+			if kind == "fill" then
+				return M.say((b.built == b.total and "The plot is filled" or placed) .. ". Spawn your plane, switch the microbots on and pick a shape.")
+			end
+			local gaps = M.finish(snap)
+			if not gaps then return M.say("Stopped. " .. placed .. ". Press again: only colors and settings that are missing are done.", "warn") end
+			if b.built < b.total then table.insert(gaps, 1, plural(b.total - b.built, "block") .. " missing") end
+			if #gaps > 0 then return M.say("Not all of the dragon base is there: " .. table.concat(gaps, ", ") .. ". Press again to try that once more.", "warn") end
+			M.say("The dragon base is ready. Start the dragon script: its button 1 now, then spawn your plane, then 2 to 5.")
+		end)
+		return true
+	end
+
+	-- Your own dragon script, from the executor's workspace folder.
+	M.FILES = { FIX.ROOT .. "/dragon.lua", FIX.ROOT .. "/dragon.txt", "dragon.lua", "dragon.txt" }
+	function M.dragonScript()
+		if not FIX.canSave() then return nil end
+		for _, path in ipairs(M.FILES) do
+			local ok, text = pcall(function() return isfile(path) and readfile(path) or nil end)
+			if ok and text then return text end
+		end
+	end
+	function M.dragonGo()
+		if busy or running then return M.say("Something is still running. Wait until it is done, or stop it with End.", "warn") end
+		local text = M.dragonScript()
+		if not text then
+			return M.say(("Put the dragon script into the folder %s of your executor's workspace, under the name dragon.lua."):format(FIX.ROOT), "warn")
+		end
+		local go, why = loadstring(text, "=dragon")
+		if not go then return M.say("The dragon script does not load: " .. tostring(why), "bad") end
+		task.spawn(function()
+			keepIdentity()
+			if not M.mark() and not workspace:FindFirstChild(lp.Name .. " Aircraft") then -- (the base stands since an earlier visit: the message is looked for again)
+				local zone = findZone(lp.Name)
+				local snap = zone and M.snap("dragon", zone)
+				if snap and myBuild() then
+					M.say("Finding the paint message first.")
+					M.findPaint(snap)
+				end
+			end
+			local marked = M.mark()
+			M.say(marked and "The dragon script is on. Its button 1 before you spawn, 2 to 5 after." or
+				"The dragon script is on, but its button 1 will not work: the paint message is not known. Build the base first.", not marked and "warn" or nil)
+			go()
+		end)
+		return true
+	end
 end
-local function spinY(v, a) -- turn a vector around the Y axis by a radians
-	local c, s = math.cos(a), math.sin(a)
-	return Vector3.new(v.X * c - v.Z * s, v.Y, v.X * s + v.Z * c)
-end
-local function aim(pos, at) -- a CFrame at pos looking at `at`, safe when they coincide
-	if (pos - at).Magnitude < 0.05 then return CFrame.new(pos) end
-	return CFrame.lookAt(pos, at)
-end
 
--- each returns the world position a seat should flow toward. ctx = { center, forward, right, target }
-local FORMS = {
-	swarm = function(i, n, t, ctx, cfg)
-		return ctx.center + Vector3.new(0, 6, 0) + spinY(fibDir(i, n), t * cfg.Spin) * cfg.SwarmRadius
-	end,
-	shield = function(i, n, t, ctx, cfg)
-		return ctx.center + spinY(fibDir(i, n), t * cfg.Spin * 2) * cfg.ShieldRadius
-	end,
-	tornado = function(i, n, t, ctx, cfg)
-		local f = (n > 1) and (i / (n - 1)) or 0
-		local ang = i * 0.6 + t * 4
-		local rad = 3 + f * 10
-		return ctx.center + Vector3.new(math.cos(ang) * rad, f * cfg.Height, math.sin(ang) * rad)
-	end,
-	wave = function(i, n, t, ctx, cfg)
-		local cols = math.max(1, math.ceil(math.sqrt(n)))
-		local rows = math.ceil(n / cols)
-		local col, row = i % cols, math.floor(i / cols)
-		local base = ctx.center + ctx.forward * ((col + 1) * cfg.Gap) + ctx.right * ((row - rows / 2) * cfg.Gap)
-		return base + Vector3.new(0, math.sin((col + 1) * 0.6 - t * 3) * 3, 0)
-	end,
-	platform = function(i, n, t, ctx, cfg) -- a filled disc under your feet to stand or sit on
-		local f = (n > 1) and (i / (n - 1)) or 0
-		local rad = cfg.ShieldRadius * math.sqrt(f)
-		local ang = 2.399963229728653 * i
-		return ctx.center + Vector3.new(math.cos(ang) * rad, -3.5, math.sin(ang) * rad)
-	end,
-	bridge = function(i, n, t, ctx, cfg) -- a path laid out ahead of where you look
-		local side = (i % 2 == 0) and 1 or -1
-		return ctx.center + ctx.forward * (i * cfg.Gap * 0.8) + ctx.right * (side * 1.2) - Vector3.new(0, 3, 0)
-	end,
-	hunt = function(i, n, t, ctx, cfg) -- a pulsing ball that engulfs the nearest other player
-		local c = ctx.target or ctx.center
-		return c + spinY(fibDir(i, n), t * cfg.Spin * 3) * (cfg.ShieldRadius + math.sin(t * 4) * 2)
-	end,
-}
-local FLAT = { platform = true, bridge = true } -- these sit upright (flat top); the rest point inward
+---------------------------------------------------------------- Microbots
+-- The small parts of your spawned plane, let loose and flown in shapes around you. (The first version used Seats.)
+-- A part is let go with the message the game's own parachute uses (Remotes.UnanchorWelds, part, "Break"). From then on it is a piece of its own that your
+-- game moves, so where it is put here is where everybody sees it. Only parts that nothing holds any more are moved.
+-- All plates are click-through and walk-through for you. What you can stand on (Platform, Bridge) is an invisible floor of your own game under the plates:
+-- a plate itself would be pushed away by your feet. (In 4.8 there was no floor at all, so you fell through both.)
+-- MOST: how many fly (nil = all). TILE: studs from plate to plate in a floor (a small part is 1.5 wide). BATCH: let go in one frame. AGAIN, LATEST: seconds after
+-- which a part that is still held is asked for once more, and given up. REACH: most studs a plate flies in a second. LAND: seconds they get to lie down.
+FIX.bots = { shape = "swarm", most = 800, TILE = 1.55, BATCH = 60, AGAIN = 3, LATEST = 9, REACH = 700, LAND = 1.3, KINDS = { SmallPart = true, SmallCylinder = true, SmallWedge = true } }
+do
+	local B = FIX.bots
+	local V, GOLD, UP, SOUTH = Vector3.new, 2.399963229728653, Vector3.new(0, 1, 0), Vector3.new(0, 0, 1)
+	local cos, sin, sqrt, floor, exp, pi = math.cos, math.sin, math.sqrt, math.floor, math.exp, math.pi
 
-local MODES = {
-	{ "swarm", "Swarm" }, { "shield", "Shield" }, { "tornado", "Tornado" }, { "wave", "Wave" },
-	{ "platform", "Platform" }, { "bridge", "Bridge" }, { "hunt", "Hunt" }, { "chaos", "Chaos" },
-}
+	-- An even spread of n directions over a ball.
+	local function ball(n)
+		local dirs = {}
+		for i = 1, n do
+			local y = n > 1 and 1 - (i - 1) / (n - 1) * 2 or 1
+			local r, a = sqrt(math.max(0, 1 - y * y)), GOLD * i
+			dirs[i] = V(cos(a) * r, y, sin(a) * r)
+		end
+		return dirs
+	end
+	local function turned(v, a) -- around the upright axis
+		local c, s = cos(a), sin(a)
+		return V(v.X * c - v.Z * s, v.Y, v.X * s + v.Z * c)
+	end
+	-- 0..1, always the same for the same i and k
+	local function luck(i, k) return (sin(i * 12.9898 + k * 78.233) * 43758.5453) % 1 end
+	-- The radius of a ball that n plates cover.
+	function B.shell(n) return math.max(6, sqrt(n * 2.7 / (4 * pi))) end
 
-local function nearest(plr, from) -- the closest other player's HumanoidRootPart, or nil
-	local best, bestD
-	for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
-		if p ~= plr and p.Character then
-			local h = p.Character:FindFirstChild("HumanoidRootPart")
-			if h then
-				local d = (h.Position - from).Magnitude
-				if not bestD or d < bestD then best, bestD = h, d end
+	-- The shapes. Each is made once for n plates and `c`, what is around you when it begins: { at = your middle, feet, ahead, right (level, one stud long), climb = how
+	-- far you look up (0..0.6), ground }. It gives back a function (i, t, c) -> where plate i has to be, which way its flat side faces and (optional) which way its
+	-- edge runs, and for some shapes the floor to stand on: a function (c) -> CFrame, size. c is kept up to date, with target = the nearest player and
+	-- targets = all of them. The shape is made again when plates come or go; what has to stay where it is then (height, bridge) is kept in c until the next pick.
+	B.SHAPES = {
+		{ id = "swarm", name = "Swarm", note = "A loose cloud around you.", make = function(n)
+			local R, a, w, q, h = 6 + 2 * n ^ (1 / 3), {}, {}, {}, {}
+			for i = 1, n do a[i], w[i], q[i], h[i] = luck(i, 1) * 2 * pi, 0.35 + luck(i, 2) * 0.8, 0.45 + 0.55 * sqrt(luck(i, 3)), luck(i, 4) * 2 - 1 end
+			return function(i, t, c)
+				local at = a[i] + t * w[i]
+				local r = R * q[i]
+				return c.at + V(cos(at) * r, 5 + R * 0.5 * h[i] + sin(t * 1.7 + a[i] * 3) * 1.5, sin(at) * r), V(cos(at * 2), 0.7, sin(at * 3))
+			end
+		end },
+		{ id = "shield", name = "Shield", note = "A ball of plates with you in the middle.", make = function(n)
+			local R, dirs = B.shell(n), ball(n)
+			return function(i, t, c)
+				local d = turned(dirs[i], t * 0.7)
+				return c.at + d * R, d
+			end
+		end },
+		{ id = "tornado", name = "Tornado", note = "A funnel that spins around you.", make = function(n)
+			local H = 14 + 1.1 * sqrt(n)
+			return function(i, t, c)
+				local f = n > 1 and (i - 1) / (n - 1) or 0
+				local a, r = i * GOLD + t * (5 - 3 * f), 3 + 0.35 * H * f ^ 1.5
+				local out = V(cos(a), 0, sin(a))
+				return c.feet + out * r + V(sin(t + f * 4) * f * 3, f * H + 0.3, cos(t * 0.9 + f * 4) * f * 3), out + V(0, -0.5, 0)
+			end
+		end },
+		{ id = "wave", name = "Wave", note = "A wave that rolls ahead of you.", make = function(n)
+			local wide = math.ceil(sqrt(n * 2))
+			local T = B.TILE * 1.15
+			return function(i, t, c)
+				local col, row = (i - 1) % wide, floor((i - 1) / wide)
+				local s = row * T
+				local p = s * 0.26 - t * 3
+				local slope = 4 * 0.26 * cos(p)
+				return c.feet + c.ahead * (5 + s) + c.right * ((col - (wide - 1) / 2) * T) + V(0, 4.5 + 4 * sin(p), 0), UP - c.ahead * slope, c.right
+			end
+		end },
+		-- Every plate has its place in a square of `side` x `side` and stays where it lies until you have walked too far: then it goes over to the front.
+		{ id = "platform", name = "Platform", note = "A floor that goes with you. E up, Q down.", make = function(n, c)
+			local side = math.max(1, floor(sqrt(n)))
+			local T = B.TILE
+			c.height = c.height or c.feet.Y
+			return function(i, _, now)
+				local k = i - 1
+				local a, b, under = k % side, floor(k / side) % side, k >= side * side
+				local x, z = now.at.X / T, now.at.Z / T
+				return V((a + side * floor((x - a) / side + 0.5)) * T, now.height - (under and 0.5 or 0.13), (b + side * floor((z - b) / side + 0.5)) * T), UP
+			end, function(now)
+				return CFrame.new(floor(now.at.X / T + 0.5) * T, now.height - 0.5, floor(now.at.Z / T + 0.5) * T), V(side * T, 1, side * T)
+			end
+		end },
+		{ id = "bridge", name = "Bridge", note = "A path from your feet to where you look (look up and it climbs). Pick it again for a new one.", make = function(n, c)
+			local wide = math.max(4, math.ceil(n / 140))
+			local T, rows = B.TILE, math.ceil(n / wide)
+			c.bridge = c.bridge or { dir = (c.ahead + V(0, c.climb, 0)).Unit, right = c.right, from = c.feet - c.ahead * 2 }
+			local b = c.bridge
+			local dir, right, from = b.dir, b.right, b.from
+			local face = right:Cross(dir).Unit
+			local long = rows * T
+			return function(i, t)
+				b.began = b.began or t
+				local row, col = floor((i - 1) / wide), (i - 1) % wide
+				local s = math.min(row, (t - b.began) * 90) * T -- (it grows ahead: 90 rows a second)
+				return from + dir * (s + T / 2) + right * ((col - (wide - 1) / 2) * T) - face * 0.13, face, right
+			end, function()
+				return CFrame.fromMatrix(from + dir * (long / 2) - face * 0.5, right, face), V(wide * T, 1, long)
+			end
+		end },
+		{ id = "hunt", name = "Hunt", note = "A ball that closes in on the nearest player.", others = true, make = function(n)
+			local R, dirs = math.max(4.5, B.shell(n) * 0.55), ball(n)
+			return function(i, t, c)
+				local d = turned(dirs[i], t * 2.2)
+				return c.target.Position + d * (R * (1 + 0.25 * sin(t * 3))), d
+			end
+		end },
+		{ id = "chaos", name = "Chaos", note = "They fly around all other players at once.", others = true, make = function(n)
+			local dirs = ball(n)
+			return function(i, t, c)
+				local who = c.targets[i % #c.targets + 1]
+				local d = turned(dirs[i], t * 6 + i)
+				return who.Position + who.AssemblyLinearVelocity * 0.15 + d * (4 + 2 * sin(t * 5 + i)), d
+			end
+		end },
+	}
+	-- (not on a button: they lie down on the ground around you when they are switched off)
+	B.REST = { id = "rest", make = function(n, c)
+		local side, T, o = math.ceil(sqrt(n)), B.TILE * 1.1, c.at
+		return function(i, _, now)
+			local a, b = (i - 1) % side, floor((i - 1) / side)
+			return V(o.X + (a - (side - 1) / 2) * T, now.ground + 0.15, o.Z + (b - (side - 1) / 2) * T), UP
+		end
+	end }
+	function B.shapeNamed(id)
+		for _, s in ipairs(B.SHAPES) do if s.id == id then return s end end
+	end
+
+	-- One step of the flight. `S` = { n, pos, face, cf, lag } (one entry per plate); `at` is the function of the shape. Fills S.cf (where every plate goes)
+	-- and S.go (how fast). Every plate follows at its own speed, so that they stream from one shape into the next instead of jumping.
+	function B.step(S, at, c, t, dt)
+		local pos, face, cf, go, lag = S.pos, S.face, S.cf, S.go, S.lag
+		local most, share = B.REACH * dt, {}
+		for k = 1, 8 do share[k] = 1 - exp(-(4 + k) * dt) end
+		for i = 1, S.n do
+			local goal, side, edge = at(i, t, c)
+			local d = goal - pos[i]
+			local s = share[lag[i]]
+			local long = d.Magnitude * s
+			d = d * (long > most and s * most / long or s)
+			local p = pos[i] + d
+			side = side.Unit
+			if side:Dot(face[i]) < 0 then side = -side end -- (a plate has two sides that look the same: it turns the short way)
+			local u = (face[i] + (side - face[i]) * s).Unit
+			-- (without an edge of its own it lies along the axes of the map)
+			local x = edge and edge - u * edge:Dot(u) or SOUTH:Cross(u)
+			if x.Magnitude < 0.2 then x = UP:Cross(u) end
+			pos[i], face[i], go[i] = p, u, d / dt
+			cf[i] = CFrame.fromMatrix(p, x.Unit, u)
+		end
+	end
+
+	-- Nothing holds this part any more. (A joint that is switched off holds nothing, and a NoCollisionConstraint never does.)
+	function B.free(part)
+		for _, j in ipairs(part:GetJoints()) do
+			if not j:IsA("NoCollisionConstraint") and j.Enabled ~= false then return false end
+		end
+		return true
+	end
+
+	function B.plane() return workspace:FindFirstChild(lp.Name .. " Aircraft") end
+	-- The small parts of the plane, at most `most` of them.
+	function B.find(plane, most)
+		local list = {}
+		for _, d in ipairs(plane:GetDescendants()) do
+			if d.Name == "SPart" and d:IsA("BasePart") and d.Parent and B.KINDS[d.Parent.Name] then
+				list[#list + 1] = d
+				if most and #list >= most then break end
+			end
+		end
+		return list
+	end
+
+	-- What is around you right now, written into `c`. False while you have no body.
+	function B.around(c)
+		local char = lp.Character
+		local root, hum = char and char:FindFirstChild("HumanoidRootPart"), char and char:FindFirstChildOfClass("Humanoid")
+		if not root then return false end
+		local look = workspace.CurrentCamera.CFrame.LookVector
+		local flat = V(look.X, 0, look.Z)
+		c.at, c.seated = root.Position, hum ~= nil and hum.SeatPart ~= nil
+		local legs = hum and hum.HipHeight + (hum.RigType == Enum.HumanoidRigType.R6 and 2 or 0) or 2 -- (the old bodies have their legs on top of that)
+		c.feet = c.at - V(0, legs + root.Size.Y / 2, 0)
+		c.ahead = flat.Magnitude > 0.01 and flat.Unit or c.ahead or V(0, 0, -1)
+		c.right = c.ahead:Cross(UP)
+		c.climb = math.clamp(look.Y / math.max(flat.Magnitude, 0.01), 0, 0.6)
+		c.targets, c.target = {}, nil
+		local best = math.huge
+		for _, p in ipairs(Players:GetPlayers()) do
+			local r = p ~= lp and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			if r then
+				c.targets[#c.targets + 1] = r
+				local d = (r.Position - c.at).Magnitude
+				if d < best then best, c.target = d, r end
+			end
+		end
+		return true
+	end
+	function B.groundUnder(c, plane)
+		local ray = RaycastParams.new()
+		ray.FilterType = Enum.RaycastFilterType.Exclude
+		ray.FilterDescendantsInstances = { lp.Character, plane, B.board }
+		local hit = workspace:Raycast(c.at, V(0, -2000, 0), ray)
+		return hit and hit.Position.Y or c.feet.Y
+	end
+
+	-- Starts a shape (`s` = one of B.SHAPES, or B.REST). Shapes that need another player are the swarm while there is none.
+	local function begin(R, s)
+		if s.others and not R.c.target then s = B.shapeNamed("swarm") end
+		R.now, R.n = s, R.S.n
+		R.at, R.floor = s.make(math.max(R.S.n, 1), R.c)
+	end
+
+	-- The invisible floor for the shapes that have one.
+	local function board(R)
+		local cf, size
+		if R.floor and not R.c.seated then cf, size = R.floor(R.c) end -- (in your plane it would push the plane around)
+		if not cf then
+			if B.board then B.board.CanCollide = false end
+			return
+		end
+		if not (B.board and B.board.Parent) then
+			local p = Instance.new("Part")
+			p.Name, p.Anchored, p.Transparency, p.CastShadow, p.CanTouch = "SkyprintFloor", true, 1, false, false
+			p.Parent = workspace
+			B.board = p
+		end
+		B.board.Size, B.board.CFrame, B.board.CanCollide = size, cf, true
+	end
+
+	local function handBack(R, part)
+		local was = R.was[part]
+		R.was[part] = nil
+		if not (was and part.Parent) then return end
+		pcall(function()
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.CanCollide, part.CanTouch, part.CanQuery = was[1], was[2], was[3]
+		end)
+	end
+	-- A part that has come off joins the flight.
+	local function join(R, part)
+		local S = R.S
+		S.n = S.n + 1
+		local i = S.n
+		R.was[part] = { part.CanCollide, part.CanTouch, part.CanQuery }
+		part.CanCollide, part.CanTouch, part.CanQuery = false, false, false
+		S.part[i], S.pos[i], S.face[i], S.lag[i] = part, part.Position, part.CFrame.UpVector, i % 8 + 1
+		S.cf[i], S.go[i] = part.CFrame, Vector3.zero
+	end
+	-- Plates that are gone leave it. So do those that something holds again (a plane that was still being put together when they were let go): moving
+	-- one of them would move the whole plane.
+	local function sweep(R)
+		local S, k = R.S, 0
+		for i = 1, S.n do
+			local part = S.part[i]
+			if part.Parent and B.free(part) then
+				k = k + 1
+				if k ~= i then S.part[k], S.pos[k], S.face[k], S.lag[k], S.cf[k], S.go[k] = part, S.pos[i], S.face[i], S.lag[i], S.cf[i], S.go[i] end
+			else
+				handBack(R, part)
+				if part.Parent then R.held[#R.held + 1], R.ask[#R.ask + 1], R.askedAt = part, part, nil end
+			end
+		end
+		for i = k + 1, S.n do S.part[i], S.pos[i], S.face[i], S.lag[i], S.cf[i], S.go[i] = nil, nil, nil, nil, nil, nil end
+		S.n = k
+	end
+
+	-- Asks for the parts that are still held, a few in every frame, and takes over the ones that came off.
+	local function letGo(R, now)
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local remote = remotes and remotes:FindFirstChild("UnanchorWelds")
+		for _ = 1, B.BATCH do
+			local part = R.ask[R.asked + 1]
+			if not part then break end
+			R.asked = R.asked + 1
+			if remote and part.Parent then remote:FireServer(part, "Break") end
+			if R.asked == #R.ask then R.askedAt = now end
+		end
+		if now < R.look then return end
+		R.look = now + 0.1
+		local held = {}
+		for _, part in ipairs(R.held) do
+			if part.Parent then
+				if B.free(part) then join(R, part) else held[#held + 1] = part end
+			end
+		end
+		R.held = held
+		if #held > 0 and R.askedAt then
+			if not R.again and now - R.askedAt > B.AGAIN then
+				R.again, R.ask, R.asked, R.askedAt = true, held, 0, nil
+			elseif R.again and now - R.askedAt > B.LATEST - B.AGAIN then
+				R.stuck, R.held = #held, {}
 			end
 		end
 	end
-	return best
+
+	local function frame(R, dt)
+		dt = math.clamp(dt, 1 / 240, 0.1)
+		local now = os.clock()
+		local S, c = R.S, R.c
+		if not R.plane.Parent then return B.off("Your plane is gone, and the microbots with it.", true) end
+		if not B.around(c) then return end
+		if #R.held > 0 or R.asked < #R.ask then letGo(R, now) end
+		if now > R.swept + 0.5 then
+			R.swept = now
+			sweep(R)
+			B.tell()
+		end
+		if S.n == 0 then
+			if #R.held > 0 or R.asked < #R.ask then return end
+			return B.off((R.stuck or 0) > 0 and "The game did not let the small parts go. Spawn your plane again and try once more." or "The microbots are gone.", true)
+		end
+		if R.n ~= S.n or (R.want ~= R.now and not (R.want.others and not c.target)) or (R.now.others and not c.target) then begin(R, R.want) end
+		if R.now.id == "platform" then
+			-- (up and down with the keys; in your plane it stays under you, and when you fall past it, it catches you)
+			local typing = UIS:GetFocusedTextBox() ~= nil
+			local move = (not typing and UIS:IsKeyDown(Enum.KeyCode.E) and 1 or 0) - (not typing and UIS:IsKeyDown(Enum.KeyCode.Q) and 1 or 0)
+			c.height = c.height + move * 18 * dt
+			if c.seated then c.height = c.feet.Y - 2 elseif move == 0 and c.feet.Y < c.height - 6 then c.height = c.feet.Y - 1 end
+		end
+		B.step(S, R.at, c, now, dt)
+		for i = 1, S.n do
+			local part = S.part[i]
+			part.CFrame = S.cf[i]
+			part.AssemblyLinearVelocity = S.go[i] -- (as fast as it really goes: gravity does not add up, and the others see it glide)
+		end
+		board(R)
+		if R.want == B.REST and now > R.restAt then B.off(nil, true) end
+	end
+
+	-- How it stands, for the panel.
+	function B.tell()
+		local R = B.run
+		local text
+		if not R then
+			text = nil
+		elseif R.want == B.REST then
+			text = "They are landing."
+		elseif #R.held > 0 then
+			text = ("%s of %s small parts are loose."):format(FIX.commas(R.S.n), FIX.commas(R.S.n + #R.held))
+		else
+			text = ("%s microbots."):format(FIX.commas(R.S.n)) .. ((R.stuck or 0) > 0 and (" %d small parts would not come off."):format(R.stuck) or "")
+		end
+		if text then FIX.make.status = { text = text } end
+		if FIX.make.look then pcall(FIX.make.look) end
+	end
+
+	-- Your game looks after loose parts only near you. This makes it "near" for as long as they fly (the dragon script does the same).
+	local function reach(on)
+		pcall(function()
+			if not sethiddenproperty then return end
+			if on then
+				B.reachWas = B.reachWas or (gethiddenproperty and gethiddenproperty(lp, "SimulationRadius")) or nil
+				sethiddenproperty(lp, "SimulationRadius", 1e9)
+			elseif B.reachWas then
+				sethiddenproperty(lp, "SimulationRadius", B.reachWas)
+				B.reachWas = nil
+			end
+		end)
+	end
+
+	-- Switches them on. False (and the reason on the panel) when there is nothing to fly.
+	function B.on()
+		if B.run then
+			B.run.want = B.shapeNamed(B.shape) -- (they were just landing)
+			B.tell()
+			return true
+		end
+		local plane = B.plane()
+		if not plane then return FIX.make.say("Spawn your plane first, the microbots are the small parts on it.", "warn") end
+		local parts = B.find(plane, B.most)
+		if #parts == 0 then return FIX.make.say("There are no small parts on your plane. Step 1 puts them on your plot.", "warn") end
+		local R = { plane = plane, held = {}, ask = {}, asked = 0, look = 0, swept = 0, was = {}, c = {}, n = -1, want = B.shapeNamed(B.shape),
+			S = { n = 0, part = {}, pos = {}, face = {}, cf = {}, go = {}, lag = {} } }
+		for i, part in ipairs(parts) do
+			R.held[i] = part
+			if not B.free(part) then R.ask[#R.ask + 1] = part end
+		end
+		B.run = R
+		reach(true)
+		R.conn = RunService.Heartbeat:Connect(function(dt)
+			local ok, err = pcall(frame, R, dt)
+			if not ok then
+				warn("[skyprint] microbots: " .. tostring(err))
+				B.off("The microbots stopped: " .. tostring(err), true)
+			end
+		end)
+		conns[#conns + 1] = R.conn
+		B.tell()
+		return true
+	end
+
+	-- Switches them off: they lie down first, then the game has them back. With `now` at once.
+	function B.off(why, now)
+		local R = B.run
+		if not R then return end
+		if not now and R.S.n > 0 and R.want ~= B.REST then
+			if B.around(R.c) then
+				R.c.ground = B.groundUnder(R.c, R.plane)
+				R.want, R.restAt = B.REST, os.clock() + B.LAND
+				B.tell()
+				return
+			end
+		end
+		B.run = nil
+		R.conn:Disconnect()
+		reach(false)
+		for i = 1, R.S.n do handBack(R, R.S.part[i]) end
+		if B.board then B.board:Destroy() end
+		B.board = nil
+		FIX.make.say(why or "The microbots are off.", why and "warn" or nil)
+	end
+
+	function B.pick(id)
+		B.shape = id
+		local R = B.run
+		if R and R.want ~= B.REST then
+			R.want, R.n, R.c.height, R.c.bridge = B.shapeNamed(id), -1, nil, nil -- (also the one that is on: a new bridge)
+		end
+		if FIX.make.look then pcall(FIX.make.look) end
+	end
+end
+
+---------------------------------------------------------------- the panel
+-- A small window of its own: fill the plot, let the small parts fly, pick a shape, and the dragon base. It is out of the way while the script builds (the
+-- script clicks in the game with your mouse, and must not click in here).
+function FIX.trollOff()
+	if FIX.trollGui then pcall(function() FIX.trollGui:Destroy() end) end
+	FIX.trollGui, FIX.make.look = nil, nil
 end
 
 function FIX.trollPanel()
-	local plr = game.Players.LocalPlayer
-	local rs = game:GetService("RunService")
-	local uis = game:GetService("UserInputService")
-	local cfg = FIX.troll
-	local G = getgenv()
-
-	-- clean up a panel left from before (connections and the GUI), so re-opening never stacks loops
-	if G.AeroTroll then
-		pcall(function() for _, c in ipairs(G.AeroTroll.conns) do c:Disconnect() end end)
-		pcall(function() G.AeroTroll.gui:Destroy() end)
-	end
-	pcall(function() plr.PlayerGui:FindFirstChild("m"):Destroy() end) -- the old snippet's GUI, if any
-
-	local host = plr:FindFirstChildOfClass("PlayerGui") or plr.PlayerGui
-	pcall(function() local h = gethui() if h then host = h end end) -- use the executor's hidden GUI parent when there is one
-
-	local sg = Instance.new("ScreenGui")
-	sg.Name = "m"
-	sg.ResetOnSpawn = false
-	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	sg.Parent = host
-
-	G.AeroTroll = { conns = {}, gui = sg }
-	local function track(c) table.insert(G.AeroTroll.conns, c) return c end
-
-	local frame = Instance.new("Frame", sg)
-	frame.Size = UDim2.new(0, 168, 0, 0)
-	frame.AutomaticSize = Enum.AutomaticSize.Y
-	frame.Position = UDim2.new(0.5, -84, 0.62, 0)
-	frame.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-	frame.BorderSizePixel = 0
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-	local pad = Instance.new("UIPadding", frame)
-	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
-	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
-	local list = Instance.new("UIListLayout", frame)
-	list.Padding = UDim.new(0, 5)
-	list.SortOrder = Enum.SortOrder.LayoutOrder
-	list.HorizontalAlignment = Enum.HorizontalAlignment.Center
-
-	local title = Instance.new("TextLabel", frame)
-	title.LayoutOrder = 0
-	title.Size = UDim2.new(1, 0, 0, 22)
-	title.BackgroundTransparency = 1
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 15
-	title.TextColor3 = Color3.fromRGB(235, 235, 240)
-	title.Text = "Microbots"
-
-	-- drag the window by its title (Draggable is deprecated, so do it by hand too)
-	pcall(function() frame.Active = true frame.Draggable = true end)
-	local drag, start, origin
-	track(title.InputBegan:Connect(function(io)
-		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then
-			drag, start, origin = true, io.Position, frame.Position
-		end
-	end))
-	track(title.InputEnded:Connect(function(io)
-		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then drag = false end
-	end))
-	track(uis.InputChanged:Connect(function(io)
-		if drag and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) then
-			local d = io.Position - start
-			frame.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
-		end
-	end))
-
-	local on = false
-	local mode = "swarm"
-	local seats = {}
-	local modeButtons = {}
-
-	local function button(text, order, h)
-		local b = Instance.new("TextButton", frame)
-		b.LayoutOrder = order
-		b.Size = UDim2.new(1, 0, 0, h or 26)
-		b.BackgroundColor3 = Color3.fromRGB(44, 44, 54)
-		b.BorderSizePixel = 0
-		b.AutoButtonColor = true
-		b.Font = Enum.Font.GothamMedium
-		b.TextSize = 13
-		b.TextColor3 = Color3.fromRGB(230, 230, 236)
-		b.Text = text
-		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-		return b
-	end
-
-	local power = button("OFF", 1, 30)
-	power.Font = Enum.Font.GothamBold
-
-	local function paintModes()
-		for id, b in pairs(modeButtons) do
-			b.BackgroundColor3 = (id == mode) and Color3.fromRGB(70, 120, 210) or Color3.fromRGB(44, 44, 54)
+	keepIdentity()
+	do -- (the panel of 4.8, from an older load of the script)
+		local old = env.AeroTroll
+		if type(old) == "table" then
+			for _, c in ipairs(old.conns or {}) do pcall(function() c:Disconnect() end) end
+			pcall(function() old.gui:Destroy() end)
+			env.AeroTroll = nil
 		end
 	end
+	if FIX.trollGui then FIX.trollOff() return false end -- (the button in Options opens and closes it)
+	local B, M, K = FIX.bots, FIX.make, FIX.ui.kit
+	local C, box, label, button, press, style = K.C, K.box, K.label, K.button, K.press, K.style
+	local W, H, X, IN = 324, 562, 18, 288
+	local sg = K.new("ScreenGui", { Name = "SkyprintTrolling", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
+	sg.Parent = gethui and gethui() or game:GetService("CoreGui")
+	FIX.trollGui = sg
+	local win = box(sg, 18, 64, W, H, C.sheet, { Name = "Panel", Active = true })
+	K.corner(win, 8)
+	K.stroke(win, C.faint, 1)
+	local scale = K.new("UIScale", { Name = "Scale", Scale = 1 }, win)
+	pcall(function() scale.Scale = FIX.fitScale(FIX.settings.scale, sg.AbsoluteSize.Y, H) end)
 
-	local function detach() -- re-read the aircraft's seats and cut them loose, as your snippet does
-		seats = {}
-		local ac = workspace:FindFirstChild(plr.Name .. cfg.Suffix)
-		if not ac then return end
-		for _, v in ipairs(ac:GetDescendants()) do
-			if v:IsA("Seat") or v:IsA("VehicleSeat") then
-				pcall(function() game.ReplicatedStorage.Remotes.UnanchorWelds:FireServer(v, "Break") end)
-				v.Anchored = false
-				v.CanCollide = false
-				v.Massless = true
-				table.insert(seats, v)
-			end
+	-- head: drag it here, close it there
+	local head = box(win, 0, 0, W, 40, nil, { Name = "Head", Active = true })
+	label(head, "Trolling panel", X, 10, 200, 17, "heavy")
+	press(button(head, "Close", W - 70, 8, 56, 25, 13, "quiet"), function() FIX.trollOff() end)
+	local from, origin
+	head.InputBegan:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then from, origin = io.Position, win.Position end
+	end)
+	head.InputEnded:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then from = nil end
+	end)
+	local drag = UIS.InputChanged:Connect(function(io)
+		if from and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) then
+			local d = io.Position - from
+			win.Position = UDim2.fromOffset(origin.X.Offset + d.X, origin.Y.Offset + d.Y)
 		end
+	end)
+	sg.Destroying:Connect(function() drag:Disconnect() end)
+
+	local function rule(y) box(win, X, y, IN, 1, C.faint) end
+	-- a row of choices; `mark(value)` shows which one is on
+	local function row(y, wide, gap, x, list, fn)
+		local all = {}
+		for i, e in ipairs(list) do
+			local b = button(win, e[1], x + (i - 1) * (wide + gap), y, wide, 26, 13, "line")
+			all[i] = { b, e[2] }
+			press(b, function() fn(e[2]) end)
+		end
+		return function(value) for _, e in ipairs(all) do style(e[1], e[2] == value and "pick" or "line") end end
 	end
 
-	local function setPower(v)
-		on = v
-		power.Text = on and ("ON  (" .. #seats .. ")") or "OFF"
-		power.BackgroundColor3 = on and Color3.fromRGB(46, 160, 86) or Color3.fromRGB(120, 120, 130)
+	-- 1: the plot
+	label(win, "1  Fill your plot", X, 46, IN, 14.5, "semi")
+	label(win, "Small parts facing up, with a block on each.", X, 66, IN, 12.5, "regular", C.haze)
+	local size = 51
+	local time
+	local sizeMark
+	local function sizeTo(n)
+		size = n
+		sizeMark(n)
+		time.Text = M.time("fill", n)
 	end
+	sizeMark = row(90, 69, 4, X, { { "10 x 10", 10 }, { "20 x 20", 20 }, { "30 x 30", 30 }, { "All of it", 51 } }, sizeTo)
+	press(button(win, "Fill the plot", X, 122, 160, 32, 14.5, "next"), function() M.start("fill", size) end)
+	time = label(win, "", X + 172, 128, IN - 172, 13, "regular", C.haze)
+	sizeTo(size)
+	rule(166)
 
-	track(power.MouseButton1Click:Connect(function()
-		if not on then
-			detach()
-			if #seats == 0 then
-				power.Text = "No seats"
-				power.BackgroundColor3 = Color3.fromRGB(170, 70, 70)
-				return
-			end
-			setPower(true)
-		else
-			setPower(false)
+	-- 2: on and off
+	label(win, "2  Spawn your plane, then let them fly", X, 175, IN, 14.5, "semi")
+	local power = button(win, "Switch on", X, 199, 112, 32, 14.5, "line")
+	press(power, function() if B.run and B.run.want ~= B.REST then B.off() else B.on() end end)
+	local mostMark = row(202, 52, 4, X + 124, { { "300", 300 }, { "800", 800 }, { "All", 0 } }, function(n)
+		B.most = n > 0 and n or nil
+		if M.look then M.look() end
+		if B.run then M.say("That counts from the next time you switch them on.") end
+	end)
+	rule(243)
+
+	-- 3: the shape
+	label(win, "3  Pick a shape", X, 252, IN, 14.5, "semi")
+	local marks = {}
+	for half = 0, 1 do
+		local list = {}
+		for i = 1, 4 do
+			local s = B.SHAPES[half * 4 + i]
+			list[i] = { s.name, s.id }
 		end
-	end))
-
-	for k, m in ipairs(MODES) do
-		local id, label = m[1], m[2]
-		local b = button(label, k + 1)
-		modeButtons[id] = b
-		track(b.MouseButton1Click:Connect(function() mode = id paintModes() end))
+		marks[half + 1] = row(276 + half * 30, 69, 4, X, list, B.pick)
 	end
-	paintModes()
+	local note = label(win, "", X, 336, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top,
+		Size = UDim2.fromOffset(IN, 34) })
+	rule(376)
 
-	-- the one loop: every frame, flow each seat toward its spot in the chosen formation
-	track(rs.Heartbeat:Connect(function(dt)
-		if not on then return end
-		local char = plr.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
+	-- the dragon
+	label(win, "Dragon base", X, 385, IN, 14.5, "semi")
+	label(win, ("What the dragon script needs: %s small parts, %d ropes, %d cylinders in their colors, the engine and the rest. Needs an empty plot, takes %s."):format(
+		FIX.commas(M.PARTS), M.BONES, M.BONES, M.time("dragon")), X, 405, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(IN, 50) })
+	press(button(win, "Build the base", X, 460, 138, 30, 13.5, "line"), function() M.start("dragon") end)
+	press(button(win, "Start dragon script", X + 146, 460, 142, 30, 13.5, "line"), function() M.dragonGo() end)
 
-		-- drop any seat that got destroyed
-		for i = #seats, 1, -1 do
-			if not (seats[i] and seats[i].Parent) then table.remove(seats, i) end
-		end
-		local n = #seats
-		if n == 0 then setPower(false) return end
+	-- what is going on
+	local say = label(win, "", X, 498, IN, 12.5, "semi", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top,
+		Size = UDim2.fromOffset(IN, 56) })
+	function M.look()
+		keepIdentity()
+		local on = B.run ~= nil and B.run.want ~= B.REST
+		power.Text = on and "Switch off" or "Switch on"
+		style(power, on and "pick" or "line")
+		mostMark(B.most or 0)
+		for _, mark in ipairs(marks) do mark(B.shape) end
+		note.Text = B.shapeNamed(B.shape).note
+		local s = M.status
+		say.Text = s and s.text or ""
+		say.TextColor3 = s and (s.kind == "bad" and C.red or s.kind == "warn" and C.trace) or C.haze
+	end
+	M.look()
+	if running then sg.Enabled = false end
+	return true
+end
 
-		local cam = workspace.CurrentCamera
-		local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
-		local flat = Vector3.new(look.X, 0, look.Z)
-		flat = (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1)
-		local right = Vector3.new(flat.Z, 0, -flat.X)
-		local ctx = { center = hrp.Position, forward = flat, right = right, target = nil }
-		if mode == "hunt" then
-			local tg = nearest(plr, hrp.Position)
-			ctx.target = tg and tg.Position
-		end
-
-		local t = os.clock()
-		local a = 1 - math.exp(-cfg.Smooth * math.min(dt, 0.1)) -- frame-rate-independent lerp factor
-
-		if mode == "chaos" then
-			-- your original: parked seats fling at other players, occupied ones go to jail
-			local targets = {}
-			for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
-				if p ~= plr and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
-					table.insert(targets, p.Character.HumanoidRootPart)
-				end
-			end
-			for i, s in ipairs(seats) do
-				if s.Occupant then
-					s.CFrame = CFrame.new(cfg.Jail + Vector3.new(i * 3, 0, 0))
-				elseif #targets > 0 then
-					local tg = targets[(i % #targets) + 1]
-					local off = spinY(fibDir(i, n), t * 2) * 3
-					s.CFrame = CFrame.lookAt(tg.Position + tg.AssemblyLinearVelocity * 0.5 + off, tg.Position)
-				end
-				pcall(function() s.AssemblyLinearVelocity = tg and tg.AssemblyLinearVelocity or Vector3.zero end)
-			end
-			return
-		end
-
-		local form = FORMS[mode] or FORMS.swarm
-		local flatFace = FLAT[mode]
-		local lookAt = (mode == "hunt") and (ctx.target or ctx.center) or ctx.center
-		for i, s in ipairs(seats) do
-			local goal = form(i - 1, n, t, ctx, cfg)
-			local goalCF = flatFace and CFrame.new(goal) or aim(goal, lookAt)
-			s.CFrame = s.CFrame:Lerp(goalCF, a)
-			pcall(function() s.AssemblyLinearVelocity = Vector3.zero end)
-		end
-	end))
-
-	setPower(false)
+do
+	local mode = FIX.ui.mode
+	FIX.ui.mode = function(on)
+		mode(on)
+		if FIX.trollGui then FIX.trollGui.Enabled = not on end
+	end
 end
 
 ---------------------------------------------------------------- the game's pop-up window
@@ -15990,6 +16577,8 @@ local function destroy()
 	pcall(FIX.textsLeave)
 	FIX.dead = true -- (the plane watchers stop, and the settings file is no longer written)
 	pcall(FIX.introStop)
+	pcall(FIX.bots.off, nil, true)
+	pcall(FIX.trollOff)
 	pcall(FIX.showBlockers)
 	pcall(FIX.showGhosts)
 	pcall(FIX.showPlanOff)
