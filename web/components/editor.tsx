@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Build, Value } from "../lib/codec.ts";
 import { encode } from "../lib/codec.ts";
+import { mine } from "../lib/mine.ts";
 import { configOf, fit, keyName, type Config } from "../lib/configs.ts";
 import { copy, hasWebGL, loadBuild, loadCatalog } from "./data";
 import type { Catalog } from "../lib/catalog.ts";
@@ -184,7 +185,7 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
     step({ edits: e });
   };
 
-  const code = useCallback(() => { const b = buildOf(true); if (!b) throw new Error("Nothing to copy yet."); return encode(b); }, [buildOf]);
+  const code = useCallback(() => { const b = buildOf(true); if (!b) throw new Error("Nothing to copy yet."); return encode(mine(b, title)); }, [buildOf, title]);
   const save = async () => {
     try { const url = URL.createObjectURL(new Blob([code()], { type: "text/plain" })), a = document.createElement("a"); a.href = url; a.download = `${title.replace(/[^\w ()-]+/g, "").trim() || id} (edited).txt`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000); }
     catch (e) { setDone(e instanceof Error ? e.message : "It could not be saved."); }
