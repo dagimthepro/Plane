@@ -1,4 +1,4 @@
--- Skyprint 4.9, the auto-cloner for Plane Crazy.
+-- Skyprint 4.10, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,10 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.10
+--   * Dragon base: the game no longer has the huge rocket engine, so the fire comes from seven super rocket engines now. A base from 4.9 only gets the 14 blocks
+--     that are new. (The dragon script has to be a copy that takes any rocket engine: the first one only knows the huge one.)
 --
 -- New in 4.9 (all of it in the Trolling panel, see Options)
 --   * Microbots are made of small parts instead of Seats, up to 2,601 of them, and the script puts them on your plot by itself: one facing up in every cell,
@@ -2277,7 +2281,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.9"
+FIX.VERSION = "4.10"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -15638,21 +15642,31 @@ end)
 --   "dragon"  what the dragon script (Drake All-in-One) has to find on the plot before it can start
 -- Facing up is a small part turned over: it sits at the top of its cell, and the side it holds on with is against the block over it. MEASURED in a picture
 -- of a plot filled that way by hand: 2.29 studs over the plot, and 2.28 by the game's block table.
--- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). ASK: seconds a question stays open.
-FIX.make = { PARTS = 5000, BONES = 52, ASK = 15 }
+-- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). FIRE: rocket engines for its breath. ASK: seconds
+-- a question stays open.
+FIX.make = { PARTS = 5000, BONES = 52, FIRE = 7, ASK = 15 }
 do
 	local M, G = FIX.make, CFG.GRID
 	local UP = CFrame.new() -- the way the game's models stand
 	local OVER = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.yAxis) -- upside down
 	local STAND = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.zAxis) -- its own back side up, its own top to the front
 
-	-- How the dragon's blocks are set. The rope, the cylinders and the anchored block as in the video of the base. The engine only goes on and off, and on
-	-- with 5: the dragon script calls it by that key, and on the game's standard W its flame would come with every step the dragon takes.
+	-- How the dragon's blocks are set. The rope, the cylinders and the anchored block as in the video of the base. The engines only go on and off, and on
+	-- with 5: the dragon script calls them by that key, and on the game's standard W the flame would come with every step the dragon takes.
 	M.ROPE = { Thickness = 0.1, Speed = 80, Restitution = 0, Transparent = true, ["Events/Decrease Length/KeyBind"] = "B", ["Events/Increase Length/KeyBind"] = "N" }
 	M.BONE = { ["Size X"] = 0.04, ["Size Y"] = 0.04, ["Size Z"] = 0.04 }
 	M.ENGINE = { ["On/Off Only Mode"] = true, ["Events/Increase Power/KeyBind"] = "Five" }
 	M.ANCHOR = { Powered = true, Physics = false, ["Strong Physics"] = false, ["Fix Roblox Crash Temp"] = false, ["Bring Connected"] = false,
 		["Events/Anchor/KeyBind"] = "Six" }
+
+	-- The engine the fire comes from. The game no longer has the huge one. Of the ones of a single block the super rocket engine comes first: its flame sits on
+	-- a small invisible part of its own (as with the huge one), which the dragon script can take to the mouth without the rest of the engine.
+	function M.engine()
+		for _, name in ipairs({ "OPRocketEngine", "RocketEngine" }) do
+			if FIX.blockTypes()[name] and FIX.def(name) then return name end
+		end
+		return "RocketEngine"
+	end
 
 	-- Both layouts are lists of { name, i, j, k = the cell it hangs on (0, 0, 0 = on the ground in the middle), turn, stage, set, cols }. `reach` is the
 	-- number of cells from the middle of the plot to its edge.
@@ -15669,8 +15683,9 @@ do
 		return list
 	end
 
-	-- The dragon script takes the ropes, the cylinders and the engine as they stand and welds them somewhere else, without letting go of what they are
-	-- attached to. So on a strip along one side each of them stands on the ground with nothing beside it (the way the base in the video has it).
+	-- The dragon script takes the ropes and the cylinders as they stand and welds them somewhere else, without letting go of what they are attached to. So on
+	-- a strip along one side each of them stands on the ground with nothing beside it (the way the base in the video has it). The engines stay where they are,
+	-- only their flames go; each stands on a block with its nozzle up, so when they burn they push down and not away.
 	-- The rest of the plot is for the small parts: facing up on the ground, a floor of blocks on them, and small parts on the floor. That is not enough, so
 	-- the farthest cells get a second floor the same way. Four pillars make it one piece with the first (or it would drop onto it when the plane comes out).
 	-- The seat, the anchored block and the motor hang in the air over the strip, one behind the other; the motor holds the anchored block with its plate.
@@ -15686,7 +15701,11 @@ do
 		end
 		local x = a + 3
 		put("Cylinder", x, 0, a + 29, UP, 1)
-		put("HugeRocketEngine", x, 0, a + 34, STAND, 1, M.ENGINE)
+		local engine = M.engine()
+		for n = 1, M.FIRE do
+			put("BlockStd", a + n, 0, a + 34, UP, 1)
+			put(engine, a + n, 1, a + 34, STAND, 2, M.ENGINE)
+		end
 		put(GAME.SEAT, x, 3, a + 40, UP, 1)
 		put("AnchoredBlockStd", x, 3, a + 41, UP, 1, M.ANCHOR)
 		put("MotorBlock", x, 3, a + 42, STAND, 1)
@@ -15874,7 +15893,7 @@ do
 			if not gaps then return M.say("Stopped. " .. placed .. ". Press again: only colors and settings that are missing are done.", "warn") end
 			if b.built < b.total then table.insert(gaps, 1, plural(b.total - b.built, "block") .. " missing") end
 			if #gaps > 0 then return M.say("Not all of the dragon base is there: " .. table.concat(gaps, ", ") .. ". Press again to try that once more.", "warn") end
-			M.say("The dragon base is ready. Start the dragon script: its button 1 now, then spawn your plane, then 2 to 5.")
+			M.say("The dragon base is ready. Start the dragon script, press its 1 and wait until it says Done. Then spawn your plane and press 2 to 5.")
 		end)
 		return true
 	end
@@ -15907,7 +15926,7 @@ do
 				end
 			end
 			local marked = M.mark()
-			M.say(marked and "The dragon script is on. Its button 1 before you spawn, 2 to 5 after." or
+			M.say(marked and "The dragon script is on. Press its 1 and wait until it says Done (about a minute). Then spawn your plane and press 2 to 5." or
 				"The dragon script is on, but its button 1 will not work: the paint message is not known. Build the base first.", not marked and "warn" or nil)
 			go()
 		end)
@@ -16450,8 +16469,8 @@ function FIX.trollPanel()
 
 	-- the dragon
 	label(win, "Dragon base", X, 385, IN, 14.5, "semi")
-	label(win, ("What the dragon script needs: %s small parts, %d ropes, %d cylinders in their colors, the engine and the rest. Needs an empty plot, takes %s."):format(
-		FIX.commas(M.PARTS), M.BONES, M.BONES, M.time("dragon")), X, 405, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
+	label(win, ("What the dragon script needs: %s small parts, %d ropes, %d cylinders in their colors, %d rocket engines and the rest. Needs an empty plot, takes %s."):format(
+		FIX.commas(M.PARTS), M.BONES, M.BONES, M.FIRE, M.time("dragon")), X, 405, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
 		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(IN, 50) })
 	press(button(win, "Build the base", X, 460, 138, 30, 13.5, "line"), function() M.start("dragon") end)
 	press(button(win, "Start dragon script", X + 146, 460, 142, 30, 13.5, "line"), function() M.dragonGo() end)

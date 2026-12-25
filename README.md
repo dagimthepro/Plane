@@ -42,7 +42,7 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 - Blocks that need a gamepass, an event or Robux are skipped. The script never clicks in a buy window.
 - **Options → Trolling panel** opens a small window of its own:
   - **Microbots.** *Fill the plot* puts a small part facing up in every cell and a block on each (10 x 10, 20 x 20, 30 x 30 cells or the whole plot, about 25 minutes). Spawn your plane, press *Switch on*, and the small parts fly in the shape you pick: Swarm, Shield, Tornado, Wave, Platform, Bridge, Hunt or Chaos. You can stand on the Platform (E up, Q down) and walk over the Bridge.
-  - **Dragon base.** Builds everything the dragon script (Drake All-in-One) needs on an empty plot: 5,000 small parts, 52 ropes, 52 cylinders in their colors, the engine, the cylinder, and the anchored block with its motor in the air. It sets the ropes and the engine, and finds the paint message for the script's first button. Speakers are left out. The dragon script itself is not included: save yours as `dragon.lua` in the folder `PlaneCrazyCloner`, and *Start dragon script* runs it.
+  - **Dragon base.** Builds everything the dragon script (Drake All-in-One) needs on an empty plot: 5,000 small parts, 52 ropes, 52 cylinders in their colors, seven super rocket engines for the fire (the huge one is gone from the game), the cylinder, and the anchored block with its motor in the air. It sets the ropes and the engines, and finds the paint message for the script's first button. Speakers are left out. The dragon script itself is not included: save yours as `dragon.lua` in the folder `PlaneCrazyCloner`, and *Start dragon script* runs it.
   - A run that you stop goes on where it was when you press its button again.
 - If your plane hangs at "Waiting for the server to respond", join again. The game keeps your build. Then press **Copy settings** once more; it sets only what is missing.
 
@@ -53,4 +53,4 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 - Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
 - The game takes one new sign text a minute, so a build with many different texts needs a while for those.
 
-Version 4.9, made for game version 7632.
+Version 4.10, made for game version 7632.
