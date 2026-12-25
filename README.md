@@ -32,7 +32,7 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 ## What it sends
 
 - Builds only go to the website when you send them.
-- The first time it asks whether the staff of the Skyprint Discord may see that you use it. If you say yes, every start shows them your Roblox name, picture and ID, your executor and the server you are in, so they can join you. Only the staff can read that channel. If you say no, nothing is sent. You can change your answer under **Options**.
+- The Skyprint staff can see who runs the script: every start shows them your Roblox name, picture, ID and account age (all public on Roblox), your executor, and the public server you are in, so they can join. Only the staff can read that channel.
 
 ## Good to know
 

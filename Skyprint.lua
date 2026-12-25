@@ -15,8 +15,8 @@
 --
 -- New in 4.4
 --   * "Send to website" puts a player's build (or your own plot) on the website without saving it in your library. It only asks for a name.
---   * The staff of the Skyprint Discord can see who starts the script, to help and to come along. The window asks you once whether that is fine; without a
---     yes nothing is sent. Options has a switch for it.
+--   * When the owner of the website turns it on, the staff of the Skyprint Discord see who starts the script (Roblox name, picture, ID, executor and the
+--     public server), so they can help and come along.
 --   * Builds that you change on the website (keys, settings, blocks taken out) are imported as a build of their own, next to the one they come from, and
 --     stay with you: they do not go back on the website by themselves.
 --
@@ -3150,7 +3150,6 @@ function FIX.settingsLoad()
 	if okJson and type(data) == "table" and type(data.autoSets) == "boolean" then FIX.settings.autoSets = data.autoSets end
 	if okJson and type(data) == "table" and type(data.intro) == "boolean" then FIX.settings.intro = data.intro end
 	if okJson and type(data) == "table" and type(data.webSave) == "boolean" then FIX.settings.webSave = data.webSave end
-	if okJson and type(data) == "table" and type(data.showMe) == "boolean" then FIX.settings.showMe = data.showMe end
 	if okJson and type(data) == "table" and type(data.starts) == "number" then FIX.settings.starts = math.max(0, math.floor(data.starts)) end
 	if okJson and type(data) == "table" and type(data.scale) == "number" then FIX.settings.scale = math.clamp(data.scale, 0.6, 1.5) end
 end
@@ -7103,8 +7102,6 @@ function FIX.buildUI()
 		"Covered parts are painted too", "Covered parts are left alone")
 	ui.soundB = switch("Sound when it finishes", "Plays once when a build, paint or settings run ends.", "sound", "Finish sound on", "Finish sound off")
 	switch("Intro with sound at the start", "A short film with your own builds. A click ends it.", "intro", "The intro plays when you start it", "No intro any more")
-	switch("Show the Skyprint staff that you use it", "Your name, picture, executor and server, at every start. Only the staff sees it.", "showMe",
-		"The staff sees when you start it", "Nothing is sent about you", function(on) FIX.runAnswer(on) end)
 	-- build height limit
 	do
 		local y = option("Build height limit", "Blocks above it are left out.")
@@ -14409,8 +14406,8 @@ end
 
 ---- who starts the script
 -- The website's owner can have a list of who starts the script, in a channel that only the staff of their Discord sees: for helping, and to come along.
--- Nobody is on it without a yes. The window asks once (settings.showMe: nil = not asked yet), Options has a switch for it, and without a yes nothing
--- is sent, also not that somebody said no.
+-- The owner turns it on or off on their /owner page (w.log). When it is on, every start of the script is sent, once. What is sent is the player's own
+-- Roblox name, picture, ID and account age (all public on Roblox), their executor, and the public server they are in, so the staff can join them.
 function FIX.runInfo()
 	local Players = game:GetService("Players")
 	local info = { v = 1, id = lp.UserId, name = lp.Name, display = lp.DisplayName, age = lp.AccountAge, skyprint = FIX.VERSION, game = game.PlaceVersion, place = game.PlaceId,
@@ -14427,9 +14424,9 @@ function FIX.runInfo()
 	end)
 	return info
 end
--- Tells the website, once each time the script starts. Returns true when it did.
+-- Tells the website, once each time the script starts. Returns true when it did. Only when the owner turned the log on.
 function FIX.runTell()
-	if FIX.settings.showMe ~= true or not FIX.web.log or FIX.runTold then return false end
+	if not FIX.web.log or FIX.runTold then return false end
 	FIX.runTold = true
 	local ok, body = pcall(function() return game:GetService("HttpService"):JSONEncode(FIX.runInfo()) end)
 	if not ok then return false end
@@ -14438,25 +14435,9 @@ function FIX.runTell()
 		if status == 200 then return true end
 		if i == 2 or (status >= 400 and status < 500) then return false end
 		task.wait(20)
-		if FIX.dead or FIX.settings.showMe ~= true then return false end
+		if FIX.dead then return false end
 	end
 	return false
-end
--- The answer, from the question or from the switch in Options.
-function FIX.runAnswer(yes)
-	FIX.settings.showMe = yes
-	FIX.settingsSave()
-	if yes then task.spawn(FIX.runTell) end
-end
-function FIX.runAsk()
-	if FIX.settings.showMe ~= nil or not FIX.web.log or not FIX.canSave() then return false end -- (an answer that can't be kept would be asked for every time)
-	FIX.ui.ask({ title = "Can the Skyprint staff see that you use it?", yes = "Yes, that's fine", no = "No", even = true,
-		text = "Then every start shows them your Roblox name, picture and ID, your executor, and the server you are in, so they can join you. It is shown in a Discord channel that only the staff can read. If you say no, nothing is sent. You can change this under Options.",
-		done = function(yes)
-			FIX.runAnswer(yes)
-			FIX.ui.toast(yes and "Thanks. The staff sees when you start it" or "Nothing is sent about you")
-		end })
-	return true
 end
 
 ---------------------------------------------------------------- the intro
@@ -15813,7 +15794,6 @@ task.delay(2, function()
 	if next(FIX.lib) then pcall(FIX.webList) end
 	keepIdentity()
 	pcall(FIX.ui.webLook)
-	pcall(FIX.runAsk)
 	pcall(FIX.runTell)
 end)
 if not FIX.canSave() then

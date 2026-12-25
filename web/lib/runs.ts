@@ -58,7 +58,7 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
       ...field("Job ID", "```\n" + r.job + "\n```", false),
       ...field(r.closed ? "This is a private server" : "To join them, run this in Plane Crazy", r.closed ? "You can only get in with an invite." : "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance(" + r.place + ", \"" + r.job + "\", game:GetService(\"Players\").LocalPlayer)\n```", false),
     ],
-    footer: { text: "They said yes to being shown here." },
+    footer: { text: r.closed ? "Only you and the staff see this." : "Only you and the staff see this. The server is public." },
   };
   const link = (label: string, url: string) => ({ type: 2, style: 5, label, url });
   try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [...(r.closed ? [] : [link("Join their server", joinUrl(r.place, r.job))]), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
