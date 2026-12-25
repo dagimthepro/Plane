@@ -1,0 +1,72 @@
+// Who starts the script. Only people who said yes to that in the script are sent here: one message each in the staff's channel on Discord, with
+// what the staff needs to know them again and to join them. Nothing of it is kept on the website.
+import { DiscordError, bot, change, settings } from "./discord.ts";
+import { SITE } from "./links.ts";
+import { Refused } from "./site.ts";
+
+/** The places where the script works. */
+export const PLACES: Record<string, string> = { "166986752": "Plane Crazy", "844929123": "Plane Crazy Arena" };
+export type Run = { id: number; name: string; display: string; age?: number; executor: string; skyprint: string; game?: number; place: string; job: string; closed: boolean; players?: number; max?: number; device: string; starts?: number };
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The page that opens Roblox in that very server. (Discord only takes web addresses, and Roblox's own web address for it leaves out which server.) */
+export const joinUrl = (place: string, job: string) => `${SITE}/join?place=${place}&job=${job}`;
+/** What Roblox opens for it, or undefined when that is no server of the game. */
+export const joinApp = (place = "", job = ""): string | undefined => (PLACES[place] && GUID.test(job) ? `roblox://experiences/start?placeId=${place}&gameInstanceId=${job}` : undefined);
+
+export function readRun(raw: unknown): Run {
+  const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const words = (k: string, max: number) => (typeof d[k] === "string" ? (d[k] as string) : "").replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, max);
+  const count = (k: string, max: number) => { const n = d[k]; return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max ? n : undefined; };
+  const id = count("id", 1e13), name = words("name", 20), place = String(count("place", 1e13) ?? ""), job = words("job", 36);
+  if (!id || !/^\w{3,20}$/.test(name)) throw new Refused(400, "That is no Roblox account.");
+  if (!PLACES[place] || !GUID.test(job)) throw new Refused(400, "That is no server of Plane Crazy.");
+  return { id, name, display: words("display", 20) || name, age: count("age", 20000), executor: words("executor", 40), skyprint: words("skyprint", 12), game: count("game", 1e7), place, job, closed: d.closed === true, players: count("players", 200), max: count("max", 200), device: words("device", 20), starts: count("starts", 1e7) };
+}
+
+/** What Roblox itself says about an account. Without an answer the script's word has to do. */
+async function account(id: number): Promise<{ name?: string; display?: string; since?: number; face?: string; body?: string; gone?: boolean }> {
+  const get = async (url: string) => { const r = await fetch(url, { signal: AbortSignal.timeout(4000), cache: "no-store" }); return { status: r.status, d: (await r.json().catch(() => null)) as { name?: string; displayName?: string; created?: string; data?: { state?: string; imageUrl?: string }[] } | null }; };
+  const users = process.env.ROBLOX_USERS ?? "https://users.roblox.com", thumbs = process.env.ROBLOX_THUMBS ?? "https://thumbnails.roblox.com";
+  const pic = (kind: string, size: string) => get(`${thumbs}/v1/users/${kind}?userIds=${id}&size=${size}&format=Png&isCircular=false`).then(({ d }) => (d?.data?.[0]?.state === "Completed" ? d.data[0].imageUrl : undefined)).catch(() => undefined);
+  const [who, face, body] = await Promise.all([get(`${users}/v1/users/${id}`).catch(() => ({ status: 0, d: null })), pic("avatar-headshot", "150x150"), pic("avatar", "420x420")]);
+  const since = Date.parse(who.d?.created ?? "");
+  return { name: who.d?.name, display: who.d?.displayName, since: Number.isFinite(since) ? since : undefined, face, body, gone: who.status === 404 };
+}
+
+const last = new Map<string, number>(), often = new Map<string, number[]>(); // for as long as this server lives
+const plain = (s: string) => s.replace(/([\\*_~`|>#\[\]()<@:-])/g, "\\$1");
+/** One start of the script. `from`: a short number for where it came from (see senderOf), so that nobody can fill the channel. */
+export async function logRun(raw: unknown, from: string): Promise<{ shown: boolean }> {
+  const s = await settings(), channel = s?.server?.runs;
+  if (!s?.guild || !channel || s.log === false) throw new Refused(403, "There is no log at the moment.");
+  const r = readRun(raw), now = Date.now(), lately = (often.get(from) ?? []).filter((t) => now - t < 60_000), key = `${r.id}|${r.job}`;
+  if (lately.length >= 5) throw new Refused(429, "That was a lot in one minute.");
+  if (often.size > 500) often.clear();
+  often.set(from, [...lately, now]);
+  if (now - (last.get(key) ?? 0) < 600_000) return { shown: false }; // (the same person started it again in the same server)
+  if (last.size > 2000) last.clear();
+  const a = await account(r.id);
+  if (a.gone || (a.name && a.name.toLowerCase() !== r.name.toLowerCase())) throw new Refused(400, "That is no Roblox account.");
+  last.set(key, now);
+  const page = `https://www.roblox.com/users/${r.id}/profile`, since = a.since ?? (r.age !== undefined ? now - r.age * 864e5 : undefined), field = (name: string, value: string | undefined | false, inline = true) => (value ? [{ name, value, inline }] : []);
+  const embed = {
+    color: 0xffd54a, author: { name: `${a.display ?? r.display} (@${a.name ?? r.name})`, url: page, ...(a.face ? { icon_url: a.face } : {}) }, ...(a.body ? { thumbnail: { url: a.body } } : {}),
+    description: `Started Skyprint${r.skyprint ? " " + plain(r.skyprint) : ""} in ${PLACES[r.place]} <t:${Math.floor(now / 1000)}:R>`,
+    fields: [
+      ...field("Roblox ID", `\`${r.id}\``), ...field("Executor", plain(r.executor) || "It does not say"), ...field("Account made", since !== undefined && `<t:${Math.floor(since / 1000)}:D>, <t:${Math.floor(since / 1000)}:R>`),
+      ...field("Device", plain(r.device)), ...field("Players there", r.players !== undefined && `${r.players}${r.max ? ` of ${r.max}` : ""}`), ...field("Times started", r.starts !== undefined && r.starts > 0 && r.starts.toLocaleString("en-US")),
+      ...field("Job ID", "```\n" + r.job + "\n```", false),
+      ...field(r.closed ? "This is a private server" : "To join them, run this in Plane Crazy", r.closed ? "You can only get in with an invite." : "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance(" + r.place + ", \"" + r.job + "\", game:GetService(\"Players\").LocalPlayer)\n```", false),
+    ],
+    footer: { text: "They said yes to being shown here." },
+  };
+  const link = (label: string, url: string) => ({ type: 2, style: 5, label, url });
+  try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [...(r.closed ? [] : [link("Join their server", joinUrl(r.place, r.job))]), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
+  catch (e) {
+    last.delete(key);
+    // (the channel was deleted: then nobody is asked in the script any more either)
+    if (e instanceof DiscordError && e.status === 404) { await change((x) => x && x.server?.runs === channel ? { ...x, server: { ...x.server, runs: undefined } } : x); throw new Refused(403, "There is no log at the moment."); }
+    throw e;
+  }
+  return { shown: true };
+}

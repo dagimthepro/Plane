@@ -34,6 +34,14 @@ export default function Script() {
           </ul>
         </section>
         <section>
+          <h2>What it sends</h2>
+          <ul>
+            <li>A build only goes on this website when you send it.</li>
+            <li>The first time it asks if the Skyprint staff may see that you use it. If you say yes, they see your Roblox name, picture and ID, your executor and your server, so they can join you.</li>
+            <li>If you say no, nothing is sent. You can change it under Options.</li>
+          </ul>
+        </section>
+        <section>
           <h2>Keys</h2>
           <table className="keys"><tbody>
             <tr><th scope="row">Insert</th><td>Shows or hides the window</td></tr>

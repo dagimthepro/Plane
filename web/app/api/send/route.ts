@@ -5,10 +5,10 @@ import { Refused } from "../../../lib/site";
 export const maxDuration = 60;
 const CORS = { "Access-Control-Allow-Origin": "*" };
 
-/** Can builds be sent in, and which ones were declined lately (id:rev)? */
+/** Can builds be sent in, which ones were declined lately (id:rev), and does the staff want to know who starts the script? */
 export async function GET() {
   const s = await settings().catch(() => null);
-  return Response.json({ v: 1, open: connected(s) && s.people, declined: s?.declined ?? [] }, { headers: { ...CORS, "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=300" } });
+  return Response.json({ v: 1, open: connected(s) && s.people, declined: s?.declined ?? [], log: !!s?.server?.runs && s.log !== false }, { headers: { ...CORS, "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=300" } });
 }
 
 /** Anyone sends a build in to be looked at: the code as text, a title (percent-encoded) in x-skyprint-title when there is one. */

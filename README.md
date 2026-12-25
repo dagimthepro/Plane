@@ -14,7 +14,7 @@ It always loads the newest version in this repo.
 
 Builds to pick from, in 3D: **https://skyprint-builds.vercel.app**. Copy a code there, or open the **Website** tab in the script and pick one.
 
-Got a good one? Set the tick **Put it on the website** next to **Save to library**. The build is sent in, somebody looks at it, and then everyone can copy it. The link under your saved build says how far it is. Without the tick nothing is sent.
+Got a good one? Press **Send to website** under the build. It asks for a name, and your library stays as it is. Or set the tick **Website too** next to **Save to library** to do both. The build is sent in, somebody looks at it, and then everyone can copy it.
 
 ## Use it
 
@@ -28,6 +28,11 @@ Got a good one? Set the tick **Put it on the website** next to **Save to library
 | End | Stop |
 | Page Down | Skip this kind of block |
 | Insert or Right Ctrl | Show or hide the window |
+
+## What it sends
+
+- Builds only go to the website when you send them.
+- The first time it asks whether the staff of the Skyprint Discord may see that you use it. If you say yes, every start shows them your Roblox name, picture and ID, your executor and the server you are in, so they can join you. Only the staff can read that channel. If you say no, nothing is sent. You can change your answer under **Options**.
 
 ## Good to know
 
@@ -43,4 +48,4 @@ Got a good one? Set the tick **Put it on the website** next to **Save to library
 - Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
 - The game takes one new sign text a minute, so a build with many different texts needs a while for those.
 
-Version 4.3, made for game version 7632.
+Version 4.4, made for game version 7632.

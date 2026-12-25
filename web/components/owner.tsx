@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FixServer } from "./server";
 
-type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; invites: string; blocked: number };
+type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; log?: boolean; invites: string; blocked: number };
 type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
 
 export function Owner() {
@@ -66,6 +66,7 @@ export function Owner() {
       {step === 4 && <>
         <label className="tick"><input type="checkbox" checked={bot!.people} disabled={!!busy} onChange={(e) => ask({ do: "set", people: e.target.checked }, "set")} />Other people can send builds in from the script and from this website</label>
         <label className="tick"><input type="checkbox" checked={bot!.ask} disabled={!!busy} onChange={(e) => ask({ do: "set", ask: e.target.checked }, "set")} />Ask me about my own library too, before it goes on the website</label>
+        {bot!.log !== undefined && <label className="tick"><input type="checkbox" checked={bot!.log} disabled={!!busy} onChange={(e) => ask({ do: "set", log: e.target.checked }, "set")} />Show in the script-log channel who starts the script. The script asks people first, and only those who say yes are shown</label>}
         <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "channel", channel }, "channel"); }}>
           <select value={channel || bot!.channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel for new builds">{where.map((g) => <optgroup key={g.id} label={g.name}>{g.channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}</optgroup>)}</select>
           <button type="submit" className="line" disabled={!!busy || !channel || channel === bot!.channel}>{busy === "channel" ? "Trying it" : "Move there"}</button>
