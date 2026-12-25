@@ -17,8 +17,8 @@ export type Settings = {
   blocked: string[];
   /** the last builds that got a no: id:rev for that version, id:* for the build whatever becomes of it (taken off, or from the owner's own library) */
   declined: string[];
-  /** what was set up on the server: the role that Verify gives and the one it takes away, where new builds are shown, where tickets are opened, the staff's roles, what was posted where, and rights the bot turned out to need on top */
-  server?: { member?: string; unverified?: string; feed?: string; ticket?: string; staff?: string[]; posts?: Record<string, string>; extra?: string };
+  /** what was set up on the server: the role that Verify gives and the one it takes away, where new builds are shown, where it says who runs the script, where tickets are opened, the staff's roles, what was posted where, and rights the bot turned out to need on top */
+  server?: { member?: string; unverified?: string; feed?: string; runs?: string; ticket?: string; staff?: string[]; posts?: Record<string, string>; extra?: string };
   /** the link that the website invites people with */
   invite?: string;
   /** which version of the commands Discord knows */

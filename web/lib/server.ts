@@ -19,8 +19,8 @@ export type Role = { id: string; name: string; permissions: string; position: nu
 export type Guild = { id: string; name: string; icon: string | null; owner_id: string; verification_level: number; default_message_notifications: number; explicit_content_filter: number; system_channel_id: string | null; system_channel_flags: number; features: string[]; approximate_member_count?: number };
 export type Auto = { id: string; name: string; trigger_type: number; enabled: boolean };
 type Saved = NonNullable<Settings["server"]>;
-/** `written`: who has posted in a channel already ("bots": only other bots, "shut": our bot cannot look into it), `by`: their names, `greeted`: another bot posts in the welcome channel */
-export type Live = { guild: Guild; roles: Role[]; channels: Channel[]; me: { id: string; avatar: string | null; roles: string[] }; auto: Auto[] | null; written: Record<string, "nobody" | "us" | "bots" | "people" | "shut">; by: Record<string, string[]>; greeted: boolean; saved: Saved };
+/** `written`: who has posted in a channel already ("bots": only other bots, "shut": our bot cannot look into it), `by`: their names, `greeted`: another bot posts in the welcome channel, `gate`: the other bot that lets people in at the verify channel, and its roles */
+export type Live = { guild: Guild; roles: Role[]; channels: Channel[]; me: { id: string; avatar: string | null; roles: string[] }; auto: Auto[] | null; written: Record<string, "nobody" | "us" | "bots" | "people" | "shut">; by: Record<string, string[]>; greeted: boolean; saved: Saved; gate?: { name: string; roles: string[] } };
 
 const plainName = (n: string) => n.toLowerCase().replace(/[^a-z0-9-]/g, "").replace(/^-+|-+$/g, "");
 type Kind = "read" | "talk" | "staff" | "ticket" | "free";
@@ -43,6 +43,7 @@ export const KNOWN = {
   ticket: { match: ["ticket", "tickets", "open-a-ticket"], emoji: "🎫", name: "ticket", topic: "Open a ticket to talk to the staff in private.", kind: "ticket", near: ["support", "general"], make: true },
   staff: { match: ["staff-chat", "staff", "admin-chat", "mod-chat"], emoji: "⭐", name: "staff-chat", topic: "Only the staff can read this.", kind: "staff", near: ["logs"] },
   logs: { match: ["logs", "log", "bot-logs"], emoji: "📋", name: "logs", topic: "New builds to allow or decline, and new tickets.", kind: "staff", near: ["staff"] },
+  runs: { match: ["script-log", "script-logs", "executions"], emoji: "📡", name: "script-log", topic: "Who started Skyprint, and where to join them.", kind: "staff", near: ["logs", "staff"], make: true },
 } satisfies Record<string, Known>;
 export type Key = keyof typeof KNOWN;
 const KEYS = Object.keys(KNOWN) as Key[], know = (k: Key): Known => KNOWN[k];
@@ -53,6 +54,7 @@ export const GROUPS = {
   order: "Channels in the right place, and the ones that are missing",
   posts: "Welcome, rules, script and tickets, nicely written",
   verify: "The Verify button. Only people who pressed it can write",
+  talk: "Who is verified can write where people talk",
   read: "Only the staff and the bots can write in welcome, rules, news and so on",
   safe: "Discord blocks spam, slurs and invite ads by itself",
   topics: "A line under every channel that says what it is for",
@@ -121,7 +123,12 @@ function reading(l: Live, ticket: boolean, c?: Channel): Edit {
   };
 }
 /** The staff's own channels: known by their name, or because they are in the staff's category. */
-const forStaff = (l: Live, is: Which) => l.channels.filter((c) => c === is.staff || c === is.logs || staffName.test(c.name.replace(/[^\x20-\x7e]+/g, " ")) || (c.parent_id && staffName.test(l.channels.find((x) => x.id === c.parent_id)?.name ?? "")));
+const forStaff = (l: Live, is: Which) => l.channels.filter((c) => c === is.staff || c === is.logs || c === is.runs || staffName.test(c.name.replace(/[^\x20-\x7e]+/g, " ")) || (c.parent_id && staffName.test(l.channels.find((x) => x.id === c.parent_id)?.name ?? "")));
+/** Only the staff and the bots see it. */
+function hidden(l: Live, c?: Channel, text = true): Edit {
+  const own = ofBot(l), can = text ? P.VIEW | P.SEND | P.HISTORY : P.VIEW, them = [...staffRoles(l), ...otherBots(l)].filter((r) => !has(r, P.ADMIN));
+  return { deny: [[l.guild.id, P.VIEW]], clear: c && cleared(l, c, P.VIEW), allow: [...them.map((r): [string, bigint] => [r.id, can]), ...(own ? [[own.id, text ? OURS : P.VIEW] as [string, bigint]] : [])] };
+}
 /** Rights that nobody should have just for being on the server. */
 const TOO_MUCH = P.ADMIN | P.GUILD | P.CHANNELS | P.ROLES | P.KICK | P.BAN | P.MESSAGES | P.HOOKS | P.EVERYONE;
 
@@ -163,7 +170,7 @@ export function plan(l: Live): Step[] {
   for (const [k, t] of TEXT) if (empty(l, k, is)) add("posts", `#${is[k]?.name ?? nameOf(k)}: ${t}`, { do: "post", key: k }, `/discord/${k}.jpg?1`);
 
   // the button. Another bot's button gives another role: then all of this stays as it is
-  const m = memberRole(l), member = m.role?.id ?? "member", verified = m.role?.name ?? "Member";
+  const m = memberRole(l), member = m.role?.id ?? "member", verified = m.role?.name ?? "Member", known = m.role ?? m.tooHigh, less = (c: Channel, r: Role) => !!(may(l, c) & P.SEND) && !(may(l, c, [r.id]) & P.SEND);
   if (!m.tooHigh && (empty(l, "verify", is) || l.written[is.verify!.id] === "us")) {
     if (!m.role) add("verify", "Add the role Member, for everybody who pressed Verify", { do: "role", name: "Member", color: 0xffd54a });
     if (empty(l, "verify", is)) add("verify", `#${is.verify?.name ?? nameOf("verify")}: the button that gives the role ${verified}`, { do: "post", key: "verify" }, "/discord/verify.jpg?1");
@@ -173,19 +180,23 @@ export function plan(l: Live): Step[] {
       if (may(l, c) & P.SEND) add("verify", `${at(c)}: everybody can read it, and write after pressing Verify`, { do: "edit", id: c.id, edit: { deny: [[g, TALK]], allow: [[member, TALK], ...staff.map((r): [string, bigint] => [r.id, TALK]), ...bots.map((r): [string, bigint] => [r.id, TALK]), ...(own ? [[own.id, OURS | P.THREAD_SEND] as [string, bigint]] : [])] } });
       else if (m.role && !(may(l, c, [m.role.id]) & P.SEND)) add("verify", `${at(c)}: ${verified} can see it and write`, { do: "edit", id: c.id, edit: { allow: [[member, P.VIEW | P.HISTORY | TALK]] } });
     }
+  } else if (known) {
+    // (then who may write stays as it is, but whoever is verified must not be able to do less than somebody without a role)
+    for (const k of KEYS) { const c = is[k]; if (c && know(k).kind === "talk" && less(c, known)) add("talk", `${at(c)}: ${known.name} can write there, not only people without a role`, { do: "edit", id: c.id, edit: { allow: [[known.id, P.VIEW | P.HISTORY | TALK]] } }); }
   }
 
   // who may do what
   const START: Key[] = ["welcome", "rules", "verify"];
   for (const k of KEYS) {
     const c = is[k], kind = know(k).kind;
+    if (c && kind === "free" && known && less(c, known) && may(l, c, [known.id]) & P.VIEW) add("read", `${at(c)}: only the staff and the bots can write (now people without a role can, and ${known.name} can't)`, { do: "edit", id: c.id, edit: reading(l, false, c) });
     if (!c || (kind !== "read" && kind !== "ticket")) continue;
     if (anybody(l, c, P.SEND)) add("read", `${at(c)}: only the staff and the bots can write`, { do: "edit", id: c.id, edit: reading(l, kind === "ticket", c) });
     else if (own && WRITES.includes(k) && !(may(l, c, l.me.roles) & P.SEND)) add("read", `${at(c)}: ${own.name} can post there`, { do: "edit", id: c.id, edit: { allow: reading(l, kind === "ticket").allow!.slice(-1) } });
     if (START.includes(k) && !(may(l, c) & P.VIEW)) add("read", `${at(c)}: new people can see it`, { do: "edit", id: c.id, edit: { allow: [[g, P.VIEW | P.HISTORY]] } });
   }
   const hide = [...cats.filter((c) => staffName.test(c.name)), ...forStaff(l, is).filter((c) => c.type !== 4)].filter((c) => anybody(l, c, P.VIEW));
-  for (const c of hide) add("staff", `Hide ${label(c)} from everybody but the staff and the bots`, { do: "edit", id: c.id, edit: { deny: [[g, P.VIEW]], clear: cleared(l, c, P.VIEW), allow: [...staff.map((r): [string, bigint] => [r.id, c.type === 0 ? P.VIEW | P.SEND | P.HISTORY : P.VIEW]), ...bots.map((r): [string, bigint] => [r.id, c.type === 0 ? P.VIEW | P.SEND | P.HISTORY : P.VIEW]), ...(own ? [[own.id, c.type === 0 ? OURS : P.VIEW] as [string, bigint]] : [])] } });
+  for (const c of hide) add("staff", `Hide ${label(c)} from everybody but the staff and the bots`, { do: "edit", id: c.id, edit: hidden(l, c, c.type === 0) });
 
   // the server's own protection
   const every = l.roles.find((r) => r.id === g), much = every ? BigInt(every.permissions) & TOO_MUCH : 0n;
@@ -218,6 +229,12 @@ export function remarks(l: Live): string[] {
   if (weak.length) out.push(`${and(weak)} ${weak.length > 1 ? "are" : "is"} called staff, but Discord lets them do nothing special yet. If they should help you, tick Kick Members, Ban Members, Timeout Members and Manage Messages for them in Server Settings, Roles.`);
   const w = (k: Key) => (is[k] ? l.written[is[k]!.id] : undefined), who = (k: Key) => and((l.by[is[k]!.id] ?? []).slice(0, 3)) || "Somebody";
   if (w("verify") === "people" || w("verify") === "bots") out.push(`${who("verify")} posted in #${is.verify!.name} already, so the Verify button and who can write stay as they are. Delete that post and the button shows up in this list.`);
+  // (a bot can only give out roles that stand below its own, and only with the right for it)
+  const v = memberRole(l), member = v.role ?? v.tooHigh, its = l.gate ? l.roles.filter((r) => r.id === l.guild.id || l.gate!.roles.includes(r.id)) : [], own = its.find((r) => r.managed)?.name ?? l.gate?.name;
+  if (l.gate?.roles.length && member) {
+    if (!its.some((r) => below(member, r))) out.push(`${l.gate.name} lets people in at #${is.verify!.name}, but it can't give them the role ${member.name}: a bot can only give out roles that stand below its own. In Discord, open Server Settings, then Roles, and drag ${own} above ${member.name}.`);
+    else if (!its.some((r) => has(r, P.ADMIN | P.ROLES))) out.push(`${l.gate.name} lets people in at #${is.verify!.name}, but it may not give out roles. In Discord, open Server Settings, then Roles, pick ${own} and tick Manage Roles.`);
+  }
   for (const k of ["welcome", "rules", "script", "ticket"] as Key[]) if (is[k] && !empty(l, k, is) && w(k) !== "us" && w(k) !== "shut") out.push(`${who(k)} posted in #${is[k]!.name} already, so that stays as it is.`);
   const shut = POSTS.filter((k) => w(k) === "shut").map((k) => `#${is[k]!.name}`);
   if (shut.length) out.push(`The bot cannot look into ${and(shut)}, so nothing is posted there.`);
@@ -230,7 +247,7 @@ export async function look(s: Settings): Promise<Live> {
   if (!g) throw new Refused(400, "Pick a channel first.");
   const [me, guild, channels] = await Promise.all([bot<{ id: string; avatar: string | null }>(s, "GET", "/users/@me"), bot<Guild & { roles: Role[] }>(s, "GET", `/guilds/${g}?with_counts=true`), bot<Channel[]>(s, "GET", `/guilds/${g}/channels`)]);
   const [member, auto] = await Promise.all([bot<{ roles: string[] }>(s, "GET", `/guilds/${g}/members/${me.id}`), bot<Auto[]>(s, "GET", `/guilds/${g}/auto-moderation/rules`).catch(() => null)]);
-  const is = whichIs(channels), written: Live["written"] = {}, by: Live["by"] = {}, saved = s.server ?? {}; let greeted = false;
+  const is = whichIs(channels), written: Live["written"] = {}, by: Live["by"] = {}, saved = s.server ?? {}; let greeted = false, gate: Live["gate"];
   await Promise.all(POSTS.map(async (k) => {
     const c = is[k];
     if (!c) return;
@@ -240,8 +257,10 @@ export async function look(s: Settings): Promise<Live> {
     by[c.id] = [...new Set(others.map((x) => x.author.global_name || x.author.username || "somebody"))];
     const us = real.length > others.length || (!!old && !!m && (await bot(s, "GET", `/channels/${c.id}/messages/${old}`).then(() => true, () => false)));
     written[c.id] = !m ? "shut" : us ? "us" : others.some((x) => !x.author.bot) ? "people" : others.length ? "bots" : "nobody";
+    const other = k === "verify" && !us ? others.find((x) => x.author.bot)?.author : undefined;
+    if (other) gate = { name: other.global_name || other.username || "Another bot", roles: await bot<{ roles: string[] }>(s, "GET", `/guilds/${g}/members/${other.id}`).then((x) => x.roles, () => []) };
   }));
-  return { guild, roles: guild.roles, channels, me: { ...me, roles: member.roles }, auto, written, by, greeted, saved };
+  return { guild, roles: guild.roles, channels, me: { ...me, roles: member.roles }, auto, written, by, greeted, saved, gate };
 }
 
 /** The channel people should arrive in. */
@@ -332,7 +351,7 @@ export async function fix(wanted: string[]): Promise<Done[]> {
   }
   for (const { text, act } of steps) if (act.do === "channel") {
     const parent = act.parent === "skyprint" ? ids.skyprint : act.parent;
-    await attempt(text, async () => { is[act.key] = await bot<Channel>(s, "POST", `${g}/channels`, { name: act.name, type: 0, topic: KNOWN[act.key].topic, ...(parent ? { parent_id: parent } : {}), permission_overwrites: mix([], reading(l, act.key === "ticket")).all }); });
+    await attempt(text, async () => { is[act.key] = await bot<Channel>(s, "POST", `${g}/channels`, { name: act.name, type: 0, topic: KNOWN[act.key].topic, ...(parent ? { parent_id: parent } : {}), permission_overwrites: mix([], know(act.key).kind === "staff" ? hidden(l) : reading(l, act.key === "ticket")).all }); });
   }
   // Discord allows only two changes of a name or a topic in ten minutes, so a channel gets all of them in one go
   const locks = steps.filter((x) => x.group === "verify" && x.act.do === "edit"), edits = new Map<string, { edit: Edit; texts: string[] }>();
@@ -359,7 +378,7 @@ export async function fix(wanted: string[]): Promise<Done[]> {
   for (const { text, act } of locks) if (act.do === "edit") await attempt(text, async () => { if (!button || !ids.member) throw new Error("Not done, because the Verify button is not there."); await settle(act.id, {}, l.channels.find((x) => x.id === act.id)?.permission_overwrites, act.edit); });
   // (last: the bot itself may have one of these rights only because everybody has it)
   for (const { text, act } of steps) if (act.do === "everyone") await attempt(text, () => bot(s, "PATCH", `${g}/roles/${s.guild}`, { permissions: act.permissions }));
-  await change((x) => x && { ...x, server: { ...saved, feed: is.builds?.id ?? saved.feed, ticket: is.ticket?.id ?? saved.ticket, staff: staffRoles(l).map((r) => r.id).slice(0, 5) } });
+  await change((x) => x && { ...x, server: { ...saved, feed: is.builds?.id ?? saved.feed, runs: is.runs?.id ?? saved.runs, ticket: is.ticket?.id ?? saved.ticket, staff: staffRoles(l).map((r) => r.id).slice(0, 5) } });
   return done;
 }
 
