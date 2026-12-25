@@ -6345,7 +6345,7 @@ function FIX.galleryUI(k)
 		for _, b in pairs(lines) do b.Visible = on end
 		over = nil
 		find.PlaceholderText = tab == "library" and "Search, or paste a build code" or "Search the website"
-		if on then fill() end
+		if on then fill() elseif ui.wakeLists then ui.wakeLists() end -- (the list under it draws its small pictures now)
 	end
 	-- Something on it changed (a build was saved, deleted, renamed; the website's list came).
 	function ui.galleryLook()
@@ -6849,14 +6849,14 @@ function FIX.buildUI()
 	end
 	local bigL, bigSay = giant(board, PW / 2, B.NUMBER, PW - 40, B.CAP, C.trace, { Name = "Number" })
 	local skyNow = "dusk"
-	local function setSky(name)
+	local function setSky(name, color) -- (color: of the letters, when they are not a number)
+		tween(bigL, { TextColor3 = color or rgb(FIX.SKIES[name].number) }, 0.6)
 		if name == skyNow then return end
 		skyNow = name
 		local under, over = skies[1], skies[2]
 		under.colors.Color, over.colors.Color = over.colors.Color, FIX.skyColors(name, B.LINE)
 		over.o.BackgroundTransparency = 1
 		tween(over.o, { BackgroundTransparency = 0 }, 0.6)
-		tween(bigL, { TextColor3 = rgb(FIX.SKIES[name].number) }, 0.6)
 	end
 	-- the shadow a build throws on the ground
 	local function shadow()
@@ -7239,7 +7239,7 @@ function FIX.buildUI()
 			clearPicture()
 			hint.Text = kind == "none" and "" or "Drawing it"
 			shown.seed = owner and #owner * 7 + owner:byte(-1) or 0
-			if kind == "none" then setSky("dusk") end
+			if kind == "none" then setSky("dusk", C.trace) end
 			if type(x) == "table" then drawPicture(x) end
 		end
 		if s and s.snap and type(x) ~= "table" and not view3.model and shown.drawn ~= s.snap then
@@ -7779,6 +7779,7 @@ function FIX.buildUI()
 			new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, 0.75 * w), Image = asset, ScaleType = Enum.ScaleType.Stretch }, row.picture)
 		end })
 	listO:GetPropertyChangedSignal("CanvasPosition"):Connect(wakeWeb)
+	function ui.wakeLists() wakeLib() wakeWeb() end
 	local webGen = 0
 	function ui.refreshWebsite(again)
 		webGen = webGen + 1

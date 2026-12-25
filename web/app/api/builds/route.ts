@@ -4,14 +4,20 @@ import { connected, settings } from "../../../lib/discord";
 import { newerOf } from "../../../lib/facts";
 import { forget, post, refused, sendIn } from "../../../lib/review";
 import { announce } from "../../../lib/visitors";
-import { checkOwner, codeOf, find, list, publish, Refused } from "../../../lib/site";
+import { checkOwner, codeOf, find, list, publish, Refused, withBox } from "../../../lib/site";
 
 export const maxDuration = 60;
 
-/** The list, for the script and for anyone who wants to build something with it. `newer`: a build that was saved again later has the number of its newest version. */
+/** The list, for the script and for anyone who wants to build something with it. `newer`: a build that was saved again later has the number of its newest version.
+ *  `at`: what part of its picture (spawned, or else from the front) the build fills: left, top, right, bottom (0..1). */
 export async function GET() {
   const all = await list(), newer = newerOf(all);
-  return Response.json({ v: 1, builds: all.map(({ box: _, ...e }) => (newer.has(e.id) ? { ...e, newer: newer.get(e.id) } : e)) }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=300", "Access-Control-Allow-Origin": "*" } });
+  const builds = await Promise.all(all.map(async ({ box: had, ...e }) => {
+    if (newer.has(e.id)) return { ...e, newer: newer.get(e.id) };
+    const at = (await withBox({ ...e, box: had })).box?.[e.spawned ? "s" : "a"];
+    return at ? { ...e, at } : e;
+  }));
+  return Response.json({ v: 1, builds }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=300", "Access-Control-Allow-Origin": "*" } });
 }
 
 /** The owner's script sends a build: the code as text, its key in x-skyprint-key, a title (percent-encoded) in x-skyprint-title when there is one,

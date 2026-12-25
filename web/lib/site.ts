@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import baked from "../seed/list.json" with { type: "json" };
 import { decode, encode, type Build } from "./codec.ts";
-import { describe, type Entry } from "./facts.ts";
+import { describe, mend, type Entry } from "./facts.ts";
 import { pack, unpack } from "./pack.ts";
 import { LOOK, boxesOf, pictures } from "./pictures.ts";
 import { catalog } from "./server-catalog.ts";
@@ -30,7 +30,7 @@ const stored = unstable_cache(async (): Promise<Stored> => { const { builds, gon
 export async function list(): Promise<Entry[]> {
   const s = await stored().catch((e): Stored => { console.error("the file store does not answer", e); return { builds: [], gone: [] }; });
   const sent = new Set([...s.builds.map((b) => b.id), ...s.gone]);
-  return [...s.builds, ...[...SEEDS.values()].filter((e) => !sent.has(e.id))].sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1));
+  return [...s.builds.map((e) => mend(catalog, e)), ...[...SEEDS.values()].filter((e) => !sent.has(e.id))].sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1));
 }
 export const find = async (id: string) => (await list()).find((b) => b.id === id);
 const isSeed = (e: Entry) => SEEDS.get(e.id)?.rev === e.rev;

@@ -11,8 +11,8 @@ export default function Script() {
       <p>Paste this into your executor while you are in Plane Crazy. It always loads the newest version.</p>
       <div className="grab"><pre><code>{LOADSTRING}</code></pre><CopyScript big /></div>
       <div className="shots">
-        <img src="/film/window-library.webp?2" alt="The Skyprint window with a gallery of saved builds" width={1460} height={960} loading="lazy" />
-        <img src="/film/window-build.webp?2" alt="One build in the Skyprint window, with its picture, its facts and the Build button" width={1460} height={960} loading="lazy" />
+        <img src="/film/window-library.webp?3" alt="The Skyprint window with a gallery of saved builds" width={1312} height={864} loading="lazy" />
+        <img src="/film/window-build.webp?3" alt="One build in the Skyprint window, with its picture, its facts and the Build button" width={1312} height={864} loading="lazy" />
       </div>
       <div className="cols">
         <section>

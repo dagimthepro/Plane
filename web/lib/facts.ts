@@ -53,21 +53,27 @@ const WORDS: [Type, RegExp][] = [
 
 export function typeOf(cat: Catalog, build: Build, title = ""): Type {
   for (const [t, words] of WORDS) if (words.test(title)) return t;
-  const n = (...names: string[]) => build.blocks.reduce((a, b) => a + (names.includes(b.n) ? 1 : 0), 0);
-  const cats: Record<string, number> = {};
-  let water = 0;
-  for (const b of build.blocks) { const c = cat.blocks[b.n]?.[1] ?? ""; cats[c] = (cats[c] ?? 0) + 1; if (/^(WaterPropeller|WaterWheel|Floaty|BallastTank)/.test(b.n)) water++; }
-  const [w, h, l] = sizeOf(build), wings = (cats.Wings ?? 0) - n("Trail", "PropellorBlade"), motors = n("MotorBlock", "MotorBlock2"), wheels = n("Wheel", "WinterWheel", "BallWheel"), springs = n("SuspensionBlock");
+  const uses = new Map<string, number>();
+  for (const b of build.blocks) uses.set(b.n, (uses.get(b.n) ?? 0) + 1);
+  return kindOf(cat, [...uses], sizeOf(build), build.blocks.length);
+}
+/** What a build is, told from the blocks it uses and how big it is. */
+function kindOf(cat: Catalog, uses: [string, number][], [w, h, l]: [number, number, number], blocks: number): Type {
+  const n = (...names: string[]) => uses.reduce((a, [k, c]) => a + (names.includes(k) ? c : 0), 0), group = (g: string) => uses.reduce((a, [k, c]) => a + (cat.blocks[k]?.[1] === g ? c : 0), 0);
+  const water = uses.reduce((a, [k, c]) => a + (/^(WaterPropeller|WaterWheel|Floaty|BallastTank)/.test(k) ? c : 0), 0), power = group("Propulsion") - water;
+  const wings = group("Wings") - n("Trail", "PropellorBlade"), motors = n("MotorBlock", "MotorBlock2"), wheels = n("Wheel", "WinterWheel", "BallWheel"), springs = n("SuspensionBlock");
   if (n("TrainWheel2") > 1) return "train";
-  if (water > 0) return "boat";
+  if (water > 0 && !(wings >= 20 && wings > 6 * water && power > 0)) return "boat"; // (a plane can have a water propeller too)
   if (n("PropellorBlade") >= 4 && motors && wings < 60) return "helicopter";
   if (n("HingeBlock") >= 40 && motors >= 2) return "tank";
-  if (h > 1.4 * Math.max(w, l) && build.blocks.length > 150) return "mech";
-  if (wings >= 12 || wings / build.blocks.length > 0.06) return "plane";
+  if (h > 1.4 * Math.max(w, l) && blocks > 150) return "mech";
+  if (wings >= 12 || wings / blocks > 0.06) return "plane";
+  if (n("CompressionBlock") > FOLDED * blocks) return "other"; // (nearly all of it is there to pull it into shape: parked, nobody can tell)
   if (wheels >= 2 || springs >= 2 || motors >= 4) return "car";
-  if (!motors && !(cats.Propulsion ?? 0)) return "building";
+  if (!motors && !group("Propulsion")) return "building";
   return "other";
 }
+const FOLDED = 0.45;
 
 function sizeOf(build: Build): [number, number, number] {
   if (!build.blocks.length) return [0, 0, 0];
@@ -116,9 +122,21 @@ export function titleOf(wish: string | undefined, build: Build, type: Type, colo
   const name = clean(wish ?? build.name), low = name.toLowerCase(), who = build.source.toLowerCase();
   const plain = !name || /^(rescued build|imported build|my plot|unnamed)/i.test(name) || /['’]s (build|plane|plot)$/i.test(name) || (who.length > 2 && low.includes(who));
   if (!plain) return name;
+  if (type === "other" && build.blocks.filter((b) => b.n === "CompressionBlock").length > FOLDED * build.blocks.length) return "Compressed build";
   const n = build.blocks.length, big = n >= 5000 ? "Giant" : n >= 1500 ? "Big" : n <= 150 ? "Small" : "", color = colors[0] && colors[0][1] >= 35 ? colorName(colors[0][0]) : "";
   const t = [big, color, ONE[type]].filter(Boolean).join(" ");
   return t[0].toUpperCase() + t.slice(1);
+}
+
+const GIVEN = new RegExp(`^((?:(?:Giant|Big|Small) )?(?:(?:white|grey|black|dark red|red|brown|orange|olive|yellow|dark green|green|dark blue|blue|purple|pink) ?)?)(${Object.values(ONE).join("|")})$`, "i");
+/** A build that got its kind and its name from the rules above before they were as good as now: it gets them again. A name that somebody gave it stays. */
+export function mend(cat: Catalog, e: Entry): Entry {
+  const m = e.named ? null : GIVEN.exec(e.title);
+  if (!m) return e;
+  const type = kindOf(cat, e.uses, e.size, e.blocks);
+  if (type === e.type) return e;
+  const t = type === "other" && (e.uses.find(([n]) => n === "CompressionBlock")?.[1] ?? 0) > FOLDED * e.blocks ? "Compressed build" : `${m[1]}${ONE[type]}`;
+  return { ...e, type, title: t[0].toUpperCase() + t.slice(1) };
 }
 
 /** How much of two builds is the same blocks (0..1). */
