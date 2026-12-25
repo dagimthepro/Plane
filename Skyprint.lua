@@ -1,4 +1,4 @@
--- Skyprint 4.2, the auto-cloner for Plane Crazy.
+-- Skyprint 4.3, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,14 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.3
+--   * Cylinders and half cylinders come out right. The game has two kinds of them that look the same: one sits on a corner of the grid, the other in the
+--     middle of a cell. In other players' builds the second kind was taken for the first and ended up 1.77 studs over. Now the place it stands on says
+--     which one it is. Builds you saved before are put right when you use them, and Build again on an old copy swaps the wrong ones.
+--   * A new window that looks like the website: every build stands in its own piece of sky with its number of blocks behind it, what comes next has the
+--     big yellow button, and Library and Website are walls of posters.
+--   * The card of a run says in big numbers how many percent are done.
 --
 -- New in 4.2
 --   * A tick next to Save: "Put it on the website". The build is sent in, somebody looks at it, and then it is on the website for everyone. The link under a
@@ -1091,10 +1099,17 @@ end
 local function mapBuild(src, from)
 	if type(src) == "table" then return FIX.restore(src, from) end -- a saved build
 	local items, unknown = {}, {}
+	local plot = FIX.isPlotBuild(src) and findZone(src.Name) or nil
+	local middle = plot and FIX.cellMiddle(plot) or nil
 	for _, m in ipairs(partsOf(src)) do
 		local inside = not FIX.only or FIX.inWindow(from, m)
-		local name, others
+		local name, others, twin
 		if inside then name, others = identify(m) end
+		if middle and name and m.Name ~= name then
+			-- (another player's block: its type was told from how it looks, and where it sits tells it from its lookalike)
+			twin = FIX.twinFor(name, plot.CFrame:ToObjectSpace(m:GetPivot()), middle)
+			if twin then name, others = twin, nil end
+		end
 		if inside and name and FIX.only and FIX.only.skip and FIX.only.skip[name] then inside = false end
 		if not inside then
 			-- outside the window chosen with FIX.only: left out
@@ -1105,6 +1120,10 @@ local function mapBuild(src, from)
 			local boxCF, size = m:GetBoundingBox()
 			local pivot = m:GetPivot()
 			local off = pivot:ToObjectSpace(boxCF) -- pivot to box centre
+			if twin then
+				local c = FIX.boxOf(twin)
+				boxCF, size, off = pivot * c.off, c.size, c.off
+			end
 			local cols
 			if FIX.wantColors then -- (only a save reads colours: walking every part of every block is not needed for a build)
 				local okCols, got = pcall(FIX.blockColors, m, name)
@@ -1913,10 +1932,134 @@ end
 -- Maps the build and chooses how it is lined up on your plot.
 -- Returns anchor, items, unknown, floors, note   (or nil and the reason).
 
+---------------------------------------------------------------- blocks that look the same but sit differently on the grid
+-- "Cylinder 2x2" has its middle on a corner of the cells and "Cylinder 2 2x2" in the middle of a cell, and they look exactly the same. So do the two
+-- X1.5 cylinders and the two kinds of the half ones. The blocks of other players carry no name, so which of the two it is only shows in where it sits.
+-- (MEASURED in 40 saved builds: 116 of the 160 such blocks were the second kind. Before 4.3 all of them were taken for the first kind, which cannot
+-- go there, and so they were built half a cell over.)
+do
+	local groups -- block type -> the types whose visible parts are the same but that sit differently on the grid
+
+	-- The block types of the game: name -> { model, part, ... }.
+	function FIX.blockTypes() return loadCatalog().byName end
+
+	-- the parts of a block that can be seen (the invisible hitbox that one of the two has is not there on other players' blocks)
+	local function visibleKey(model)
+		local list = {}
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BasePart") and d.Transparency < 1 then list[#list + 1] = partKey(d) end
+		end
+		table.sort(list)
+		return table.concat(list, "+")
+	end
+	-- where the pivot of a block of this type sits within a cell, along each of its own axes
+	local function phase(name)
+		local def = FIX.def(name)
+		if not def then return nil end
+		local function part(v) return math.abs(math.floor(FIX.cellOff(v) * 100 + 0.5)) end
+		return part(def.offset.X) .. "," .. part(def.offset.Y) .. "," .. part(def.offset.Z)
+	end
+
+	-- The types this one can be mistaken for (itself among them), or nil when there is none.
+	function FIX.twinsOf(name)
+		if not groups then
+			local by = {}
+			groups = {}
+			for n, rec in pairs(FIX.blockTypes()) do
+				local key = visibleKey(rec.model)
+				local ph = key ~= "" and phase(n)
+				if ph then
+					local g = by[key]
+					if not g then
+						g = { names = {}, phases = {}, n = 0 }
+						by[key] = g
+					end
+					g.names[#g.names + 1] = n
+					if not g.phases[ph] then g.phases[ph], g.n = true, g.n + 1 end
+				end
+			end
+			for _, g in pairs(by) do
+				if g.n > 1 then
+					table.sort(g.names, plainFirst)
+					for _, n in ipairs(g.names) do groups[n] = g.names end
+				end
+			end
+		end
+		return groups[name]
+	end
+	function FIX.twinsAnew() groups = nil end
+
+	-- Can the game put a block of this type here? `cf` is its pivot and `o` the middle of some cell, both seen from something that stands straight on
+	-- the grid (a plot, a PilotSeat). nil when the game's block table says nothing about this type.
+	function FIX.onGrid(name, cf, o)
+		local def = FIX.def(name)
+		if not def then return nil end
+		local a = cf.Position - cf:VectorToWorldSpace(def.offset) - o
+		return math.abs(FIX.cellOff(a.X)) <= 0.12 and math.abs(FIX.cellOff(a.Y)) <= 0.12 and math.abs(FIX.cellOff(a.Z)) <= 0.12
+	end
+
+	-- What a block that looks like `name` really is, when `name` itself could not be where it is: the lookalike that can. nil when `name` is right, and
+	-- when none of them fits.
+	function FIX.twinFor(name, cf, o)
+		local list = o and FIX.twinsOf(name)
+		if not list or FIX.onGrid(name, cf, o) ~= false then return nil end
+		for _, n in ipairs(list) do
+			if n ~= name and FIX.onGrid(n, cf, o) then return n end
+		end
+		return nil
+	end
+
+	-- The middle of a cell seen from the plot, and seen from the PilotSeat (for an aircraft that is not on a plot). (See FIX.cellAt.)
+	function FIX.cellMiddle(zone) return Vector3.new(0, (zone and zone.Size.Y or 4.7) / 2 + 1.15, 0) end
+	function FIX.seatMiddle()
+		local def = FIX.def(GAME.SEAT)
+		return def and def.offset * -1 or nil
+	end
+
+	-- The box around a block of this type, as its template has it.
+	local boxes = {}
+	function FIX.boxOf(name)
+		local c = boxes[name]
+		if not c then
+			local model = FIX.blockTypes()[name].model
+			local boxCF, size = model:GetBoundingBox()
+			local off = model:GetPivot():ToObjectSpace(boxCF) -- pivot to box centre
+			c = { off = off, size = size, dims = halfExtent(off, size) * 2, anyRot = anyRotation(name) }
+			boxes[name] = c
+		end
+		return c
+	end
+
+	-- Blocks on your plot that an older version put half a cell over: the lookalike of a block of this build, turned the same way, 1.77 studs beside its
+	-- spot. The right one cannot go in before they are out. (One that is right for some spot of the build is never among them.)
+	function FIX.halfOver(items, mine)
+		local out, seen = {}, {}
+		local snap
+		for _, it in ipairs(items) do
+			local list = not it.state and not it.free and not it.loose and it.target and FIX.twinsOf(it.name)
+			if list then
+				snap = snap or snapshot(mine)
+				local axis = FIX.cylAxis(it.name)
+				for _, n in ipairs(list) do
+					for _, e in ipairs(n ~= it.name and snap[n] or {}) do
+						local d = (e.cf.Position - it.target.Position).Magnitude
+						local same = sameRot(e.cf, it.target)
+							or axis and math.abs(e.cf:VectorToWorldSpace(axis):Dot(it.target:VectorToWorldSpace(axis))) > 0.99
+						if not seen[e.m] and math.abs(d - CFG.GRID * math.sqrt(0.5)) < 0.1 and same and FIX.safeToErase(e.m) then
+							seen[e.m] = true
+							out[#out + 1] = e.m
+						end
+					end
+				end
+			end
+		end
+		return out
+	end
+end
+
 ---------------------------------------------------------------- blocks half a cell off the game's grid
 -- Some old builds hold a block at a spot the game itself could never have given it: the anchor cell it would need is half a cell
--- off the plot's grid (seen with "Cylinder X1.5" and "Cylinder 2x2": they fill 2 x 2 cells, so their pivot can only sit on a cell
--- corner, but the saved pivot sits on a cell centre). No click can put such a block on its spot, so it is moved to the nearest spot
+-- off the plot's grid, and no lookalike fits there either (see above). No click can put such a block on its spot, so it is moved to the nearest spot
 -- the game does allow and placed like every other block, exactly. The move goes the same way for all of them (towards -x, -y, -z
 -- when two ways are equally short), so a row of them stays straight; a block of that type that already stands on your plot decides
 -- the way instead (an earlier run, or the nearest-spot fallback of an older version, put it there). After misses the next nearest
@@ -2094,7 +2237,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.2"
+FIX.VERSION = "4.3"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -2790,9 +2933,11 @@ end
 
 -- What mapBuild() does for a saved build. Sizes come from the block templates the game has loaded.
 function FIX.restore(snap, from)
-	local items, unknown, cache = {}, {}, {}
-	local byName = loadCatalog().byName
+	local items, unknown = {}, {}
+	local byName = FIX.blockTypes()
 	local inv, only = from:Inverse(), FIX.only
+	-- (codes made before 4.3 can have a cylinder down as its lookalike: where it sits says which one it is)
+	local okMiddle, middle = pcall(function() return snap.mode == 0 and FIX.cellMiddle(findZone(lp.Name)) or snap.mode == 1 and FIX.seatMiddle() or nil end)
 	for _, rec in ipairs(snap.records) do
 		local inside = true
 		if only then
@@ -2801,19 +2946,14 @@ function FIX.restore(snap, from)
 				and p.Z >= only.min.Z and p.Z <= only.max.Z and not (only.skip and only.skip[rec.name])
 		end
 		if inside then
-			local t = byName[rec.name]
-			if not t then
+			if not byName[rec.name] then
 				unknown[#unknown + 1] = rec.name
 			else
-				local c = cache[rec.name]
-				if not c then
-					local boxCF, size = t.model:GetBoundingBox()
-					local off = t.model:GetPivot():ToObjectSpace(boxCF) -- pivot to box centre
-					c = { off = off, size = size, dims = halfExtent(off, size) * 2, anyRot = anyRotation(rec.name) }
-					cache[rec.name] = c
-				end
+				local twin = okMiddle and middle and not rec.loose and FIX.twinFor(rec.name, rec.rel, middle)
+				local name = twin or rec.name
+				local c = FIX.boxOf(name)
 				items[#items + 1] = {
-					name = rec.name, others = rec.guess and "?" or nil, size = c.size, tries = 0, off = c.off, dims = c.dims,
+					name = name, others = rec.guess and not twin and "?" or nil, size = c.size, tries = 0, off = c.off, dims = c.dims,
 					anyRot = c.anyRot, rel = inv * rec.rel, painted = rec.painted, looseHint = rec.loose, cols = rec.cols, set = rec.set, full = snap.full,
 				}
 			end
@@ -5786,9 +5926,116 @@ local function attempt(it, hits, label)
 	return status, failure, cleared
 end
 
----------------------------------------------------------------- the gallery
--- The builds of the Library and of the website as cards with a big picture, over the whole window. Pick one and the window shows it.
-FIX.GALLERY = { W = 188, H = 154, GAP = 10, PIC = 108, PARTS = 1500, KEEP = 24000 } -- (PARTS: most blocks in one picture; KEEP: in all pictures that are kept)
+---------------------------------------------------------------- skies and the gallery
+-- Every build is shown in a piece of sky, as on the website: a time of day that its colours stand out from. (The same rule as there, web/lib/sky.ts.)
+FIX.SKIES = { -- the sky from top to bottom, the ground from the line to the bottom, the number behind the build
+	noon = { up = 0x0B74DC, mid = 0x49ABF6, low = 0xC4E9FF, ground = 0x2B78BD, deep = 0x134A8C, number = 0xFFD54A },
+	gold = { up = 0xE4652F, mid = 0xFFA64F, low = 0xFFE6A8, ground = 0xB45541, deep = 0x742F43, number = 0xFFF2CC },
+	rose = { up = 0x4F73EE, mid = 0xBD80E0, low = 0xFFA99C, ground = 0xA05EB3, deep = 0x5A40A0, number = 0xFFD54A },
+	dusk = { up = 0x32238C, mid = 0x9F4AAE, low = 0xFF8D80, ground = 0x72368C, deep = 0x3A2672, number = 0xFFC19C },
+	night = { up = 0x0B1046, mid = 0x2A40AA, low = 0x7C93F0, ground = 0x222B7C, deep = 0x11164D, number = 0xA9C0FF },
+	lagoon = { up = 0x077087, mid = 0x39B8AA, low = 0xD3F6C8, ground = 0x1A7F80, deep = 0x0D4F62, number = 0xECFCC2 },
+}
+do
+	-- a colour as brightness and two tint numbers, spaced the way eyes see it
+	local function lab(n)
+		local r, g, b = FIX.colRGB(n)
+		local function lin(v) v = v / 255 return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4 end
+		r, g, b = lin(r), lin(g), lin(b)
+		local l, m, s = (0.4122 * r + 0.5363 * g + 0.0515 * b) ^ (1 / 3), (0.2119 * r + 0.6807 * g + 0.1074 * b) ^ (1 / 3), (0.0883 * r + 0.2817 * g + 0.63 * b) ^ (1 / 3)
+		return { 0.2105 * l + 0.7936 * m - 0.0041 * s, 1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s }
+	end
+	local behind = {} -- (what is right behind the build)
+	for name, s in pairs(FIX.SKIES) do
+		local a, b = lab(s.mid), lab(s.low)
+		behind[name] = { a[1] * 0.6 + b[1] * 0.4, a[2] * 0.6 + b[2] * 0.4, a[3] * 0.6 + b[3] * 0.4 }
+	end
+	-- The sky for a build: `colors` = { { colour, share in percent }, ... }, `seed` = any whole number (of the skies that fit it takes one).
+	function FIX.skyOf(colors, seed)
+		local list = {}
+		for name, b in pairs(behind) do
+			local sum = 0
+			for _, c in ipairs(colors) do
+				local a = lab(c[1])
+				sum = sum + c[2] / 100 * math.min(0.5, math.sqrt((a[1] - b[1]) ^ 2 + ((a[2] - b[2]) * 2.2) ^ 2 + ((a[3] - b[3]) * 2.2) ^ 2))
+			end
+			list[#list + 1] = { name = name, sum = sum }
+		end
+		table.sort(list, function(a, b)
+			if a.sum ~= b.sum then return a.sum > b.sum end
+			return a.name < b.name
+		end)
+		local good = 0
+		for i, e in ipairs(list) do if e.sum > list[1].sum * 0.72 then good = i end end
+		return list[good > 0 and seed % good + 1 or 1].name
+	end
+end
+-- The colours most of a saved build has: { { colour, share in percent }, ... }. (Every block counts the same; of a very big one some blocks are left out.)
+function FIX.mainColors(snap)
+	local n, list, all = {}, {}, 0
+	local step = math.max(1, math.floor(#snap.records / 1500))
+	for i = 1, #snap.records, step do
+		local r = snap.records[i]
+		local c = r.cols and r.cols[1] or 0xA3A2A5
+		if type(c) == "number" then
+			-- (colours that are nearly the same count as one)
+			local a, g, b = FIX.colRGB(c)
+			local k = math.floor(a / 24) * 65536 + math.floor(g / 24) * 256 + math.floor(b / 24)
+			if not n[k] then
+				n[k] = { c, 0 }
+				list[#list + 1] = n[k]
+			end
+			n[k][2], all = n[k][2] + 1, all + 1
+		end
+	end
+	table.sort(list, function(a, b)
+		if a[2] ~= b[2] then return a[2] > b[2] end
+		return a[1] < b[1]
+	end)
+	local out = {}
+	for i = 1, math.min(6, #list) do out[i] = { list[i][1], list[i][2] / all * 100 } end
+	return out
+end
+-- The sky of a saved build, of one from the website (b = what its list says) or of a player's build (`seed` then).
+FIX.skyKnown = setmetatable({}, { __mode = "k" })
+function FIX.skyFor(x, seed)
+	if FIX.skyKnown[x] then return FIX.skyKnown[x] end
+	local known = FIX.web and FIX.web.known
+	local there = x.records and known and known[x.id] or x
+	local id = type(x.id) == "string" and tonumber(x.id:sub(3, 8), 16) or seed or 0
+	local ok, name = pcall(function() return FIX.skyOf(type(there.colors) == "table" and there.colors or FIX.mainColors(x), id) end)
+	name = ok and name or "dusk"
+	if known or not x.records then FIX.skyKnown[x] = name end -- (before the website's list is here it may still get the sky it has there)
+	return name
+end
+-- A sky as the colours of a UIGradient from top to bottom, with the ground from `line` (0..1) on.
+function FIX.skyColors(name, line)
+	local s, K = FIX.SKIES[name] or FIX.SKIES.dusk, ColorSequenceKeypoint.new
+	local function c(n) return Color3.fromRGB(FIX.colRGB(n)) end
+	return ColorSequence.new({ K(0, c(s.up)), K(line * 0.64, c(s.mid)), K(line - 0.004, c(s.low)), K(line, c(s.ground)), K(1, c(s.deep)) })
+end
+-- How big the letters of a number (or a word in capitals) can be in `wide` x `cap` pixels: the size of the font.
+FIX.HEAVY = { [","] = 0.289, S = 0.578, K = 0.609, Y = 0.59, P = 0.612, R = 0.617, I = 0.292, N = 0.688, T = 0.519, ["%"] = 0.666 } -- (widths of the heavy letters; a digit: 0.55)
+function FIX.heavySize(str, wide, cap)
+	local ems = 0
+	for c in str:gmatch(".") do ems = ems + (FIX.HEAVY[c] or 0.55) end
+	return math.min(cap / 0.67, wide / math.max(ems, 0.1))
+end
+
+-- Where a picture from the website goes (4:3; `at` = the part of it that the build fills: left, top, right, bottom), so that the build is as big as it can be in
+-- `wide` x `tall`, its middle at x and its foot on the line y. Returns left, top and width of the picture (it is three quarters as high), and where the
+-- build begins and ends.
+function FIX.lay(at, x, y, wide, tall)
+	local q = type(at) == "table" and #at == 4 and at or { 0.08, 0.14, 0.92, 0.86 }
+	if q[3] - q[1] < 0.05 or q[4] - q[2] < 0.05 then q = { 0.08, 0.14, 0.92, 0.86 } end
+	local w = math.min(wide / (q[3] - q[1]), tall / (0.75 * (q[4] - q[2])), wide * 2.2)
+	local left = x - (q[1] + q[3]) / 2 * w
+	return left, y - q[4] * 0.75 * w, w, left + q[1] * w, left + q[3] * w
+end
+
+-- The builds of the Library and of the website as posters with a big picture, over the whole window. Pick one and the window shows it.
+-- (PARTS: most blocks in one picture; KEEP: in all pictures that are kept; LINE: where the ground begins; FOOT: where a build stands; CAP: how high the number is)
+FIX.GALLERY = { W = 188, H = 174, GAP = 10, LINE = 0.69, FOOT = 131, CAP = 62, PARTS = 1500, KEEP = 24000 }
 
 -- What a saved build is called in the lists, and who it was copied from: the name you gave it, or the one it has on the website, or its owner's.
 function FIX.buildTitle(s)
@@ -5866,8 +6113,9 @@ function FIX.drawInSight(o)
 	end
 end
 
--- The picture of a saved build in a ViewportFrame: vf gets the model and a camera. Returns { cam, points } for turning it, or nil.
-function FIX.drawBuild(vf, snap, cap, aspect, yaw, pitch)
+-- The picture of a saved build in a ViewportFrame: vf gets the model and a camera (foot, head: see FIX.orbitCamera). Returns { cam, points, model, x0, x1 }
+-- for turning it, or nil.
+function FIX.drawBuild(vf, snap, cap, aspect, yaw, pitch, foot, head)
 	local ok, model = pcall(FIX.previewModel, snap, cap, true) -- (spawned, when it was seen that way)
 	if not (ok and model and #model:GetChildren() > 0) then ok, model = pcall(FIX.previewModel, snap, cap) end
 	if not (ok and model) then return nil end
@@ -5876,11 +6124,12 @@ function FIX.drawBuild(vf, snap, cap, aspect, yaw, pitch)
 	local cam = Instance.new("Camera")
 	cam.FieldOfView = 32
 	local points = FIX.outlineOf(model, 40)
-	cam.CFrame = FIX.orbitCamera(points, cam.FieldOfView, aspect, yaw, pitch)
+	local at, x0, x1 = FIX.orbitCamera(points, cam.FieldOfView, aspect, yaw, pitch, foot, head)
+	cam.CFrame = at
 	cam.Parent = vf
 	vf.CurrentCamera = cam
 	model.Parent = vf
-	return { cam = cam, points = points, model = model }
+	return { cam = cam, points = points, model = model, x0 = x0, x1 = x1 }
 end
 
 -- Makes the gallery. k: the window's sizes, colors and small makers.
@@ -5915,22 +6164,33 @@ function FIX.galleryUI(k)
 	local note = label(page, "", 0, 150, k.W, 14, "regular", C.haze, { Name = "Note", TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = true, Size = UDim2.fromOffset(k.W, 60), TextTruncate = Enum.TextTruncate.None })
 	local decks, shown, tab = { library = {}, website = {} }, {}, "library" -- (every card there is, by its key; the ones that are up now, in order)
 	local over -- the card under the pointer: it turns
+	local VIEW = G.FOOT + 16 -- (how high a picture is that is drawn here)
 
 	local function look(card)
 		local on = card.key == (type(selected) == "table" and selected.id or nil)
-		card.edge.Color = card == over and C.line or on and C.trace or C.ink2
-		card.card.BackgroundColor3 = card == over and C.faint or C.ink2
+		card.edge.Enabled = on or card == over
+		card.edge.Color = on and C.trace or C.paper
+		card.sub.TextTransparency = card.item and card.item.late and 0 or 0.12
+	end
+	-- The shadow under the build: x0..x1 is where the build is (pixels), nil: no build, no shadow.
+	local function shade(card, x0, x1)
+		card.shadow.Visible = x0 ~= nil
+		if x0 then card.shadow.Position, card.shadow.Size = UDim2.fromOffset((x0 + x1) / 2, G.FOOT + 1), UDim2.fromOffset((x1 - x0) * 0.92, 9) end
 	end
 	local function makeCard(item)
-		local o = new("TextButton", { Name = "Card", Text = "", AutoButtonColor = false, BackgroundColor3 = C.ink2, BorderSizePixel = 0, Size = UDim2.fromOffset(G.W, G.H) }, nil)
-		k.corner(o, 5)
-		local card = { card = o, key = item.key, edge = k.stroke(o, C.ink2, 1.5) }
-		card.sheet = box(o, 0, 0, G.W, G.PIC, C.paper)
-		k.corner(card.sheet, 5)
-		new("UIGradient", { Rotation = 90, Color = ColorSequence.new(k.rgb(0x1A6090), k.rgb(0x0E4368)) }, card.sheet)
-		card.title = label(o, "", 10, G.PIC + 6, G.W - 66, 14, "semi")
-		card.number = label(o, "", G.W - 60, G.PIC + 6, 50, 14, "semi", C.paper, { TextXAlignment = Enum.TextXAlignment.Right })
-		card.sub = label(o, "", 10, G.PIC + 25, G.W - 20, 12, "regular", C.haze)
+		local o = new("TextButton", { Name = "Card", Text = "", AutoButtonColor = false, BackgroundColor3 = k.rgb(0xFFFFFF), BorderSizePixel = 0, Size = UDim2.fromOffset(G.W, G.H) }, nil)
+		k.corner(o, 6)
+		local sky = FIX.skyFor(item.snap or item.online)
+		new("UIGradient", { Rotation = 90, Color = FIX.skyColors(sky, G.LINE) }, o)
+		local card = { card = o, key = item.key, item = item, edge = k.stroke(o, C.paper, 2) }
+		card.sheet = box(o, 0, 0, G.W, G.H, nil, { ClipsDescendants = true })
+		card.big, card.say = k.giant(card.sheet, G.W / 2, 12 + G.CAP / 2, G.W - 20, G.CAP, k.rgb(FIX.SKIES[sky].number))
+		card.shadow = box(card.sheet, 0, 0, 10, 9, k.rgb(0x0A0628), { AnchorPoint = Vector2.new(0.5, 0.5), Visible = false })
+		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, card.shadow)
+		local K = NumberSequenceKeypoint.new
+		new("UIGradient", { Transparency = NumberSequence.new({ K(0, 1), K(0.3, 0.62), K(0.7, 0.62), K(1, 1) }) }, card.shadow)
+		card.title = label(o, "", 10, G.H - 40, G.W - 20, 15, "heavy")
+		card.sub = label(o, "", 10, G.H - 20, G.W - 20, 12, "semi", C.paper)
 		o.MouseEnter:Connect(function()
 			local was = over
 			over = card
@@ -5949,6 +6209,7 @@ function FIX.galleryUI(k)
 		if card.view then card.view.model:Destroy() end
 		if card.pic then card.pic:Destroy() end
 		card.view, card.pic, card.drawn = nil, nil, false
+		shade(card)
 	end
 	-- (a very big build of yours that is on the website: the picture from there has all of it)
 	local function online(item) return item.online or item.count > G.PARTS and FIX.web.known and FIX.web.known[item.key] or nil end
@@ -5957,12 +6218,16 @@ function FIX.galleryUI(k)
 		if asset then
 			if not card.card.Parent then return end
 			keepIdentity()
-			card.pic = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, card.sheet)
+			local x, y, w, x0, x1 = FIX.lay(online(card.item).at, G.W / 2, G.FOOT, G.W - 16, G.FOOT - 24)
+			card.pic = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, 0.75 * w),
+				Image = asset, ScaleType = Enum.ScaleType.Stretch }, card.sheet)
+			shade(card, x0, x1)
 		elseif card.item.snap then
-			card.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(158, 164, 174),
+			card.pic = new("ViewportFrame", { Size = UDim2.fromOffset(G.W, VIEW), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(158, 164, 174),
 				LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, card.sheet)
 			card.yaw = k.YAW
-			card.view = FIX.drawBuild(card.pic, card.item.snap, G.PARTS, G.W / G.PIC, k.YAW, k.PITCH)
+			card.view = FIX.drawBuild(card.pic, card.item.snap, G.PARTS, G.W / VIEW, k.YAW, k.PITCH, 1 - G.FOOT / VIEW, 20 / VIEW)
+			if card.view then shade(card, card.view.x0 * G.W, card.view.x1 * G.W) end
 			-- (when there are too many, the ones furthest away go)
 			local have, sum, at = {}, 0, 0
 			for i, c in ipairs(shown) do
@@ -6036,7 +6301,8 @@ function FIX.galleryUI(k)
 				drop(card) -- (the build changed: a new picture)
 			end
 			card.item = it
-			card.title.Text, card.number.Text, card.sub.Text, card.sub.TextColor3 = it.title, FIX.commas(it.count), it.sub, it.late and C.trace or C.haze
+			card.title.Text, card.sub.Text, card.sub.TextColor3 = it.title, it.sub, it.late and C.trace or C.paper
+			card.say(FIX.commas(it.count))
 			card.card.Position = UDim2.fromOffset(SIDE + (i - 1) % ACROSS * (G.W + G.GAP), 2 + math.floor((i - 1) / ACROSS) * (G.H + G.GAP))
 			card.card.Visible = true
 			look(card)
@@ -6110,7 +6376,9 @@ function FIX.galleryUI(k)
 		local c = over
 		if not (c and c.view and page.Visible) then return end
 		c.yaw = c.yaw + math.min(dt, 0.1) * 0.9
-		c.view.cam.CFrame = FIX.orbitCamera(c.view.points, c.view.cam.FieldOfView, G.W / G.PIC, c.yaw, k.PITCH)
+		local at, x0, x1 = FIX.orbitCamera(c.view.points, c.view.cam.FieldOfView, G.W / VIEW, c.yaw, k.PITCH, 1 - G.FOOT / VIEW, 20 / VIEW)
+		c.view.cam.CFrame = at
+		shade(c, x0 * G.W, x1 * G.W)
 	end)
 end
 
@@ -6139,7 +6407,7 @@ function FIX.route(kind, s, job, read)
 	local blocks, colors, sets = { state = "" }, { state = "" }, { state = "" }
 	local route = { blocks, colors, sets }
 	if kind == "none" then
-		blocks.fact, colors.fact, sets.fact = "Every block, floor by floor", "Every painted part", "Motors, texts and more"
+		blocks.fact, colors.fact, sets.fact = "Built floor by floor", "Every painted part", "Motors, texts and more"
 		return route
 	elseif kind == "own" then
 		blocks.fact, colors.fact, sets.fact = "This is your own plot", "Saved with it", "Saved with it"
@@ -6281,7 +6549,9 @@ function FIX.outlineOf(model, n)
 end
 
 -- Where a camera has to be to show all of `points`: `yaw` and `pitch` in radians around them, `aspect` = width / height of the picture.
-function FIX.orbitCamera(points, fov, aspect, yaw, pitch)
+-- With `foot` they stand on a line: that share of the picture's height is left free under them, and `head` over them.
+-- Behind the camera's place it returns from where to where they reach in the picture (0 = its left edge, 1 = its right one).
+function FIX.orbitCamera(points, fov, aspect, yaw, pitch, foot, head)
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), -math.cos(pitch) * math.cos(yaw))
 	local look = -dir
 	local right = look:Cross(Vector3.new(0, 1, 0)).Unit
@@ -6296,13 +6566,27 @@ function FIX.orbitCamera(points, fov, aspect, yaw, pitch)
 	local target = right * ((x0 + x1) / 2) + up * ((y0 + y1) / 2) + look * ((z0 + z1) / 2)
 	local tanY = math.tan(math.rad(fov / 2))
 	local tanX = tanY * aspect
-	local dist = 2
+	local dist, room = 2, foot and 1 - foot - (head or 0) or 1
 	for _, p in ipairs(points) do
 		local c = p - target
-		dist = math.max(dist, math.max(math.abs(c:Dot(right)) / tanX, math.abs(c:Dot(up)) / tanY) - c:Dot(look))
+		dist = math.max(dist, math.max(math.abs(c:Dot(right)) / tanX, math.abs(c:Dot(up)) / (tanY * room)) - c:Dot(look))
 	end
-	return CFrame.lookAt(target + dir * (dist * 1.05), target)
+	local at, shift = target + dir * (dist * 1.05), big
+	local left, wide = big, -big
+	for _, p in ipairs(points) do
+		local c = p - at
+		local d = math.max(0.1, c:Dot(look))
+		local x = c:Dot(right) / d / tanX
+		left, wide = math.min(left, x), math.max(wide, x)
+		if foot then shift = math.min(shift, c:Dot(up) + (1 - 2 * foot) * tanY * d) end -- (the camera goes up or down until the lowest point is on the line)
+	end
+	if shift == big then shift = 0 end
+	return CFrame.lookAt(at + up * shift, target + up * shift), 0.5 + left / 2, 0.5 + wide / 2
 end
+
+-- The board with the picture of the picked build: its height, where the ground begins (0..1), how high the picture is, where the build stands in it and how
+-- much stays free over it, the middle and the height of the number behind it, the height of the shadow.
+FIX.BOARD = { H = 282, LINE = 0.72, PIC = 236, STAND = 216, FREE = 26, NUMBER = 92, CAP = 118, SHADOW = 16 }
 
 -- Builds the whole window. The pieces other parts of the script use are kept on FIX.ui; buttons call FIX.on[name].
 function FIX.buildUI()
@@ -6312,10 +6596,10 @@ function FIX.buildUI()
 	local PW, PH = W - LEFT, H - HEAD -- the right side
 	local function rgb(n) return Color3.fromRGB(FIX.colRGB(n)) end
 	local C = {
-		ink = rgb(0x07243A), ink2 = rgb(0x0D3350), sheet = rgb(0x11507A), deep = rgb(0x0C4166), faint = rgb(0x1D5B85), rule = rgb(0x3F779B),
-		line = rgb(0x8FC3E0), haze = rgb(0xA5C8DD), paper = rgb(0xEEF7FC), trace = rgb(0xFFD54A), red = rgb(0xFF7A6B), done = rgb(0x7FE0B0),
+		ink = rgb(0x0C092C), ink2 = rgb(0x1D1756), sheet = rgb(0x14103F), plum = rgb(0x221B63), faint = rgb(0x322987), rule = rgb(0x4A40A3),
+		line = rgb(0x9A8FE6), haze = rgb(0xC0B8F2), paper = rgb(0xF6F3FF), trace = rgb(0xFFD54A), red = rgb(0xFF8F8F), done = rgb(0x8DF0B4),
 	}
-	local HAZE, RED = "#A5C8DD", "#FF7A6B"
+	local HAZE, RED = "#C0B8F2", "#FF8F8F"
 
 	---- small makers
 	local function tween(o, props, t)
@@ -6339,14 +6623,14 @@ function FIX.buildUI()
 		return new("UIStroke", { Color = color, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
 	end
 	local FACES = {}
-	for name, weight in pairs({ regular = "Regular", semi = "SemiBold", bold = "Bold" }) do
+	for name, weight in pairs({ regular = "Regular", semi = "SemiBold", bold = "Bold", heavy = "Heavy" }) do
 		pcall(function() FACES[name] = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight[weight]) end)
 	end
 	local function face(o, name)
-		if FACES[name] then o.FontFace = FACES[name] else o.Font = name == "bold" and Enum.Font.GothamBold or Enum.Font.GothamMedium end
+		if FACES[name] then o.FontFace = FACES[name] else o.Font = (name == "bold" or name == "heavy") and Enum.Font.GothamBold or Enum.Font.GothamMedium end
 	end
 	local function px(size) return math.floor(size * 1.52 + 0.5) end -- (Roblox counts the height of the whole line)
-	-- One line of text: `size` as on the drawing, `weight` = "regular", "semi" or "bold".
+	-- One line of text: `size` as on the drawing, `weight` = "regular", "semi", "bold" or "heavy".
 	local function label(parent, str, x, y, w, size, weight, color, props)
 		local o = new("TextLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Text = str, TextSize = px(size), TextColor3 = color or C.paper,
 			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, math.ceil(size * 1.3)), TextXAlignment = Enum.TextXAlignment.Left,
@@ -6356,17 +6640,31 @@ function FIX.buildUI()
 		o.Parent = parent
 		return o
 	end
+	-- Letters as big as they can be in `wide` x `cap` pixels, their middle at x, y. (The game draws no letters over 100, so the label itself is made
+	-- bigger.) Returns the label and a function that writes on it.
+	local function giant(parent, x, y, wide, cap, color, props)
+		local o = label(parent, "", x, y, wide, 10, "heavy", color, { Name = "Giant", AnchorPoint = Vector2.new(0.5, 0.5), TextXAlignment = Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.None, TextSize = 100 })
+		local zoom = new("UIScale", { Name = "Zoom", Scale = 1 }, o)
+		for k, v in pairs(props or {}) do o[k] = v end
+		return o, function(str)
+			local k = FIX.heavySize(str, wide, cap) * 1.52 / 100
+			zoom.Scale = k
+			o.Size = UDim2.fromOffset(math.ceil(wide / k) + 30, 120)
+			o.Text = str
+		end
+	end
 	local STYLE = {
-		next = { bg = C.trace, over = rgb(0xFFE58C), text = C.ink, face = "bold" }, -- what comes next
-		line = { bg = C.sheet, over = C.faint, text = C.paper, face = "semi", edge = C.rule, clear = true },
+		next = { bg = C.trace, over = rgb(0xFFE68C), text = C.ink, face = "bold" }, -- what comes next
+		line = { bg = C.plum, over = C.faint, text = C.paper, face = "semi" },
 		quiet = { bg = C.sheet, over = C.sheet, text = C.haze, textOver = C.paper, face = "semi", clear = true, still = true },
-		link = { bg = C.sheet, over = C.sheet, text = C.paper, textOver = C.line, face = "semi", clear = true, still = true },
-		head = { bg = C.ink2, over = C.ink2, text = C.haze, textOver = C.paper, face = "semi", clear = true },
-		headOn = { bg = C.sheet, over = C.sheet, text = C.paper, face = "semi" },
-		pick = { bg = C.paper, over = C.paper, text = C.ink, face = "bold" }, -- the chosen one of a few
-		small = { bg = C.sheet, over = C.faint, text = C.paper, face = "semi" },
-		stop = { bg = C.ink, over = C.ink2, text = C.red, face = "semi", edge = C.red, clear = true },
-		dark = { bg = C.ink, over = C.ink2, text = C.paper, face = "semi", edge = C.rule, clear = true },
+		link = { bg = C.ink, over = C.ink, text = C.paper, textOver = C.trace, face = "semi", clear = true, still = true },
+		head = { bg = C.faint, over = C.faint, text = C.haze, textOver = C.paper, face = "semi", clear = true },
+		headOn = { bg = C.faint, over = C.faint, text = C.paper, face = "semi" },
+		pick = { bg = C.rule, over = C.rule, text = C.paper, face = "bold" }, -- the chosen one of a few
+		small = { bg = C.faint, over = C.rule, text = C.paper, face = "semi" },
+		stop = { bg = C.ink, over = rgb(0x3A1B45), text = C.red, face = "semi", edge = C.red, clear = true },
+		dark = { bg = C.plum, over = C.faint, text = C.paper, face = "semi" },
 	}
 	local styleOf, edgeOf = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
 	local function style(b, kind)
@@ -6431,8 +6729,8 @@ function FIX.buildUI()
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
 	gui.Parent = gethui and gethui() or game:GetService("CoreGui")
 	local win = box(gui, 0, 0, W, H, C.ink, { Name = "Window", Active = true, Position = UDim2.new(1, -W - 18, 0, 64) })
-	corner(win, 6)
-	stroke(win, rgb(0x031523), 1)
+	corner(win, 8)
+	stroke(win, rgb(0x322987), 1)
 	ui.win = win
 	-- One scale for the window and one for the card. A UIScale grows its window from the top-left corner and leaves the position alone.
 	local scaleObj = new("UIScale", { Name = "Scale", Scale = 1 }, win)
@@ -6447,12 +6745,13 @@ function FIX.buildUI()
 	---- header: name, speed, options
 	local header = box(win, 0, 0, W, HEAD, nil, { Name = "Header", Active = true })
 	plane(header, 13, 11, 24, 45, C.trace)
-	ui.nameTag = label(header, "Skyprint", 46, 12, 80, 16.5, "bold") -- (the last word of the intro lands on it)
-	label(header, FIX.VERSION, 117, 15, 60, 12.5, "regular", C.haze)
-	label(header, "Speed", 330, 14, 44, 13, "regular", C.haze)
+	ui.nameTag = label(header, "Skyprint", 44, 11, 80, 18.5, "heavy") -- (the last word of the intro lands on it)
+	label(header, FIX.VERSION, 123, 16, 60, 12.5, "regular", C.haze)
+	label(header, "Speed", 322, 15, 44, 13, "regular", C.haze)
+	corner(box(header, 366, 9, 232, 28, C.ink2), 5)
 	local speedB = {}
 	for i = 0, 7 do
-		local b = button(header, i == 0 and "Auto" or tostring(i), i == 0 and 374 or 393 + i * 25, 11, i == 0 and 44 or 25, 24, 13.5, "head")
+		local b = button(header, i == 0 and "Auto" or tostring(i), i == 0 and 368 or 389 + i * 26, 11, i == 0 and 46 or 25, 24, 13.5, "head")
 		speedB[i] = b
 		press(b, function()
 			FIX.setSpeed(i == 0 and "auto" or i)
@@ -6484,7 +6783,7 @@ function FIX.buildUI()
 		local x = ({ 14, 88, 160 })[i]
 		tabB[name] = button(left, "", x, 6, 78, 28, 14.5, "head", { TextXAlignment = Enum.TextXAlignment.Left, RichText = true })
 		styleOf[tabB[name]] = STYLE.quiet
-		tabLine[name] = box(left, x, 35, ({ 62, 62, 72 })[i], 2, C.paper, { Visible = false })
+		tabLine[name] = box(left, x, 34, ({ 62, 62, 72 })[i], 3, C.trace, { Visible = false })
 	end
 	box(left, 0, 36, LEFT, 1, C.ink2)
 	local counted = { players = 0, library = 0, website = "" }
@@ -6510,7 +6809,7 @@ function FIX.buildUI()
 	local importFrame = box(pageL, 12, 405, 246, 34, C.ink)
 	corner(importFrame, 4)
 	stroke(importFrame, C.rule, 1)
-	local importBox = new("TextBox", { Text = "", PlaceholderText = "Paste a build code", PlaceholderColor3 = rgb(0x7FA6BE), ClearTextOnFocus = false,
+	local importBox = new("TextBox", { Text = "", PlaceholderText = "Paste a build code", PlaceholderColor3 = rgb(0x9388D6), ClearTextOnFocus = false,
 		TextSize = px(13.5), TextColor3 = C.paper, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
 		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(164, 34) }, nil)
 	face(importBox, "regular")
@@ -6526,7 +6825,7 @@ function FIX.buildUI()
 	local findFrame = box(pageO, 12, 405, 246, 34, C.ink)
 	corner(findFrame, 4)
 	stroke(findFrame, C.rule, 1)
-	local findBox = new("TextBox", { Text = "", PlaceholderText = "Search the website", PlaceholderColor3 = rgb(0x7FA6BE), ClearTextOnFocus = false,
+	local findBox = new("TextBox", { Text = "", PlaceholderText = "Search the website", PlaceholderColor3 = rgb(0x9388D6), ClearTextOnFocus = false,
 		TextSize = px(13.5), TextColor3 = C.paper, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
 		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(222, 34) }, nil)
 	face(findBox, "regular")
@@ -6535,74 +6834,99 @@ function FIX.buildUI()
 	local mineB = button(pageO, "", 194, 370, 64, 24, 13, "small", { Visible = false })
 	local botB = button(pageO, "Discord", 122, 370, 66, 24, 13, "small", { Visible = false })
 
-	---- right side: the sheet
-	local pane = box(body, LEFT, 0, PW, PH, C.sheet, { Name = "Sheet" })
-	corner(pane, 6)
-	box(pane, 0, 0, PW, 8, C.sheet) -- (only the lower right corner is round)
-	box(pane, 0, 0, 8, PH, C.sheet)
+	---- right side: the picked build in its sky, the steps under it
+	local pane = box(body, LEFT, 0, PW, PH, nil, { Name = "Sheet" })
 	local main = box(pane, 0, 0, PW, PH, nil, { Name = "Build" })
-	local BW, PICH = PW - 32, 214
-	local board = box(main, 16, 14, BW, PICH + 52, C.sheet, { Name = "Board" })
-	stroke(board, C.line, 1.5)
-	for x = 22, BW - 1, 22 do box(board, x, 0, 1, PICH, C.faint) end
-	for y = 22, PICH - 1, 22 do box(board, 0, y, BW, 1, C.faint) end
+	local B = FIX.BOARD
+	local BH, PICH, STAND = B.H, B.PIC, B.STAND
+	box(main, 0, BH, PW, 426 - BH, C.sheet)
+	local board = box(main, 0, 0, PW, BH, C.sheet, { Name = "Board", ClipsDescendants = true })
+	-- two skies: a new one comes slowly over the old one
+	local skies = {}
+	for i = 1, 2 do
+		local o = box(board, 0, 0, PW, BH, rgb(0xFFFFFF), { Name = "Sky" .. i })
+		skies[i] = { o = o, colors = new("UIGradient", { Rotation = 90, Color = FIX.skyColors("dusk", B.LINE) }, o) }
+	end
+	local bigL, bigSay = giant(board, PW / 2, B.NUMBER, PW - 40, B.CAP, C.trace, { Name = "Number" })
+	local skyNow = "dusk"
+	local function setSky(name)
+		if name == skyNow then return end
+		skyNow = name
+		local under, over = skies[1], skies[2]
+		under.colors.Color, over.colors.Color = over.colors.Color, FIX.skyColors(name, B.LINE)
+		over.o.BackgroundTransparency = 1
+		tween(over.o, { BackgroundTransparency = 0 }, 0.6)
+		tween(bigL, { TextColor3 = rgb(FIX.SKIES[name].number) }, 0.6)
+	end
+	-- the shadow a build throws on the ground
+	local function shadow()
+		local o = box(board, 0, 0, 10, B.SHADOW, rgb(0x0A0628), { Name = "Shadow", AnchorPoint = Vector2.new(0.5, 0.5), Visible = false })
+		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, o)
+		local K = NumberSequenceKeypoint.new
+		new("UIGradient", { Transparency = NumberSequence.new({ K(0, 1), K(0.3, 0.62), K(0.7, 0.62), K(1, 1) }) }, o)
+		return o
+	end
+	local shade, shade2 = shadow(), shadow()
 	local function picture(name)
-		return new("ViewportFrame", { Name = name, Size = UDim2.fromOffset(BW, PICH), BackgroundTransparency = 1, BorderSizePixel = 0,
+		return new("ViewportFrame", { Name = name, Size = UDim2.fromOffset(PW, PICH), BackgroundTransparency = 1, BorderSizePixel = 0,
 			Ambient = Color3.fromRGB(158, 164, 174), LightColor = Color3.fromRGB(255, 252, 244), LightDirection = Vector3.new(-1, -2, 0.6) }, board)
 	end
 	-- (a build that was seen spawned has two pictures side by side: parked and spawned)
 	local pic, pic2 = picture("Picture"), picture("Spawned")
-	pic2.Position, pic2.Size, pic2.Visible = UDim2.fromOffset(BW / 2, 0), UDim2.fromOffset(BW / 2, PICH), false
-	local split = box(board, BW / 2 - 0.75, 0, 1.5, PICH, C.line, { Visible = false })
-	local function tag(str, x, w) -- (on a small sheet of its own: the picture runs under it)
-		local o = label(board, str, x, 7, w, 13, "semi", C.paper, { Visible = false, BackgroundTransparency = 0.25, BackgroundColor3 = C.ink2, Size = UDim2.fromOffset(w, 21), TextXAlignment = Enum.TextXAlignment.Center })
-		corner(o, 3)
+	pic2.Position, pic2.Size, pic2.Visible = UDim2.fromOffset(PW / 2, 0), UDim2.fromOffset(PW / 2, PICH), false
+	local function tag(str, x, w)
+		local o = label(board, str, x, 10, w, 12.5, "semi", C.paper, { Visible = false, BackgroundTransparency = 0.45, BackgroundColor3 = C.ink, Size = UDim2.fromOffset(w, 21), TextXAlignment = Enum.TextXAlignment.Center })
+		corner(o, 4)
 		return o
 	end
-	local tagP, tagS = tag("Parked", 7, 58), tag("Spawned", BW / 2 + 7, 68)
-	local hint = label(board, "", 60, 90, BW - 120, 14, "regular", C.haze, { Name = "Hint", TextXAlignment = Enum.TextXAlignment.Center })
-	local turner = new("TextButton", { Name = "Turn", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(BW, PICH) }, board)
-	box(board, 0, PICH, BW, 1.5, C.line)
-	local nameL = label(board, "", 14, PICH + 5, 236, 19, "bold", nil, { Name = "BuildName" })
-	local subL = label(board, "", 14, PICH + 29, 236, 12.5, "regular", C.haze)
-	local nameBox = new("TextBox", { Name = "Rename", Text = "", ClearTextOnFocus = false, TextSize = px(19), TextColor3 = C.paper, BackgroundColor3 = C.ink, BorderSizePixel = 0,
-		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true, Position = UDim2.fromOffset(10, PICH + 4), Size = UDim2.fromOffset(238, 26), Visible = false, ZIndex = 5 }, board)
+	local tagP, tagS = tag("Parked", 12, 58), tag("Spawned", PW - 80, 68)
+	local hint = label(board, "", 60, STAND - 9, PW - 120, 13.5, "semi", C.paper, { Name = "Hint", TextXAlignment = Enum.TextXAlignment.Center })
+	local turner = new("TextButton", { Name = "Turn", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(PW, PICH) }, board)
+	local nameL = label(board, "", 16, BH - 51, 336, 22, "heavy", nil, { Name = "BuildName" })
+	local factL = label(board, "", 16, BH - 24, 336, 13, "semi", C.paper, { Name = "Facts" })
+	local subL = label(board, "", 352, BH - 24, PW - 352 - 16, 12.5, "regular", C.paper, { Name = "Sub", TextXAlignment = Enum.TextXAlignment.Right })
+	local nameBox = new("TextBox", { Name = "Rename", Text = "", ClearTextOnFocus = false, TextSize = px(20), TextColor3 = C.paper, BackgroundColor3 = C.ink, BorderSizePixel = 0,
+		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true, Position = UDim2.fromOffset(11, BH - 53), Size = UDim2.fromOffset(330, 30), Visible = false, ZIndex = 5 }, board)
 	face(nameBox, "bold")
-	corner(nameBox, 3)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, nameBox)
-	local cell = {}
-	do
-		local x = BW
-		for _, c in ipairs({ { "sets", "with settings", 104 }, { "floors", "floors", 74 }, { "blocks", "blocks", 84 } }) do
-			x = x - c[3]
-			box(board, x, PICH, 1.5, 52, C.line)
-			cell[c[1]] = label(board, "", x + 12, PICH + 6, c[3] - 14, 17, "bold")
-			label(board, c[2], x + 12, PICH + 28, c[3] - 14, 12.5, "regular", C.haze)
-		end
-	end
+	corner(nameBox, 4)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }, nameBox)
 
-	---- the route
-	local stops, legs = {}, {}
-	local COL = BW / 3
+	---- the three steps: a line over each says how far it is, and what comes next has the most room
+	local stops = {}
+	local STEP = { Y = BH + 14, GAP = 12, WIDE = 218 }
 	for i, name in ipairs({ "Blocks", "Colors", "Settings" }) do
-		local x, y = 16 + (i - 1) * COL, 300
-		if i < 3 then
-			legs[i] = { solid = box(main, x + 20, y + 6, COL - 26, 2, C.done, { Visible = false }), dashed = dashes(main, x + 20, y + 6, COL - 26, C.haze) }
-		end
-		local stop = { mark = box(main, x + 7.5, y + 7, 11, 11, C.sheet, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 45 }) }
-		stop.edge = stroke(stop.mark, C.haze, 2)
-		label(main, name, x, y + 22, COL - 16, 16, "bold")
-		stop.fact = label(main, "", x, y + 43, COL - 8, 13, "regular", C.haze)
-		stop.button = button(main, "", x, y + 68, COL - 16, 34, 14.5, "line")
+		local w = (PW - 32 - 2 * STEP.GAP) / 3
+		local o = box(main, 16 + (i - 1) * (w + STEP.GAP), STEP.Y, w, 124, nil, { Name = name })
+		local stop = { o = o, line = box(o, 0, 0, 0, 3, C.rule, { Size = UDim2.new(1, 0, 0, 3) }) }
+		label(o, name, 0, 10, 100, 16, "bold")
+		stop.fact = label(o, "", 0, 32, 0, 13, "regular", C.haze, { Size = UDim2.new(1, 6, 0, 17) })
+		-- (a tick when it is done)
+		stop.tick = box(o, 0, 12, 16, 16, nil, { Position = UDim2.new(1, -16, 0, 12), Visible = false })
+		box(stop.tick, 4, 9.5, 2.5, 7, C.done, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -45 })
+		box(stop.tick, 9.5, 7.2, 2.5, 13, C.done, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 40 })
+		stop.button = button(o, "", 0, 56, 0, 42, 14.5, "line", { Size = UDim2.new(1, 0, 0, 42) })
 		stops[i] = stop
 	end
-	local altB = button(main, "Paint with the camera", 16 + COL, 404, COL - 16, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
-	local laterB = button(main, "Not now", 16, 404, COL - 16, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
+	local altB = button(stops[2].o, "Paint with the camera", 0, 101, 160, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
+	local laterB = button(stops[1].o, "Not now", 0, 101, 100, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
+	local keysL = label(main, "", 16, STEP.Y + 68, PW - 32, 13, "regular", C.haze, { Name = "Keys", RichText = true, TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(PW - 32, 44) })
+	local function key(k, does) return ("<b><font color=\"#F6F3FF\">%s</font></b> %s"):format(k, does) end
+	keysL.Text = "While it builds: " .. key("Home", "pauses and goes on") .. ", " .. key("End", "stops") .. ", " .. key("Page Down", "skips this block") .. ".\n" .. key("Insert", "hides this window and brings it back") .. "."
+	-- `now`: the number of the step that comes next (nil: they are all the same width)
+	local function setRoom(now, quick)
+		local all, x = PW - 32 - 2 * STEP.GAP, 16
+		for i, stop in ipairs(stops) do
+			local w = not now and all / 3 or i == now and STEP.WIDE or (all - STEP.WIDE) / 2
+			local to = { Position = UDim2.fromOffset(x, STEP.Y), Size = UDim2.fromOffset(w, 124) }
+			if quick then stop.o.Position, stop.o.Size = to.Position, to.Size else tween(stop.o, to, 0.25) end
+			x = x + w + STEP.GAP
+		end
+	end
 
 	---- links and the message line
-	box(main, 16, 434, BW, 1, C.rule)
-	local links = box(main, 16, 440, BW, 22, nil)
-	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 22), SortOrder = Enum.SortOrder.LayoutOrder }, links)
+	local links = box(main, 16, 434, PW - 32, 22, nil)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 21), SortOrder = Enum.SortOrder.LayoutOrder }, links)
 	local function link(order, str, id)
 		local b = button(links, str, 0, 0, 0, 22, 13.5, "link", { LayoutOrder = order, AutomaticSize = Enum.AutomaticSize.X })
 		if id then act(b, id) end
@@ -6617,20 +6941,20 @@ function FIX.buildUI()
 	local tickMark = box(tickBox, 0, 0, 14, 14, nil, { Visible = false })
 	box(tickMark, 4.5, 8.5, 2, 5, C.ink, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -45 })
 	box(tickMark, 8, 6.8, 2, 9, C.ink, { AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 38 })
-	label(tickB, "Put it on the website", 22, 3, 130, 13.5, "regular", C.paper)
+	label(tickB, "Put it on the website", 22, 2, 130, 13.5, "regular", C.paper)
 	local copyB, plotB = link(3, "Copy code", "copy"), link(4, "Show on plot", "ghost")
 	local listB, renameB, deleteB = link(5, "Block list"), link(6, "Rename"), link(7, "Delete", "delete")
 	local webB = link(8, "")
 	ui.deleteB, ui.plotB = deleteB, plotB
-	local sayL = label(main, "", 16, 465, BW - 66, 13, "regular", C.haze, { Name = "Message" })
-	local detailsB = button(main, "Details", PW - 16 - 50, 463, 50, 22, 13, "link", { TextXAlignment = Enum.TextXAlignment.Right })
+	local sayL = label(main, "", 16, 463, PW - 98, 13, "regular", C.haze, { Name = "Message" })
+	local detailsB = button(main, "Details", PW - 16 - 50, 461, 50, 22, 13, "link", { TextXAlignment = Enum.TextXAlignment.Right })
 
 	---- details: the whole message, and the report
-	local details = box(pane, 0, 0, PW, PH, C.deep, { Name = "Details", Visible = false, Active = true })
-	corner(details, 6)
-	box(details, 0, 0, PW, 8, C.deep)
-	box(details, 0, 0, 8, PH, C.deep)
-	label(details, "Details", 20, 14, 200, 16, "bold")
+	local details = box(pane, 0, 0, PW, PH, C.sheet, { Name = "Details", Visible = false, Active = true })
+	corner(details, 8)
+	box(details, 0, 0, PW, 10, C.sheet) -- (only the lower right corner is round)
+	box(details, 0, 0, 10, PH, C.sheet)
+	label(details, "Details", 20, 12, 200, 19, "heavy")
 	local detailsList = scroller(details, 20, 44, PW - 36, PH - 104)
 	out = label(detailsList, "", 0, 0, PW - 52, 13.5, "regular", C.paper, { AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
 		TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.None })
@@ -6642,11 +6966,11 @@ function FIX.buildUI()
 	end)
 
 	---- toast: a short note over the message line
-	local toast = box(pane, 16, 463, BW, 26, C.ink, { Name = "Toast", Visible = false, ZIndex = 50 })
-	corner(toast, 4)
-	local toastBar = box(toast, 0, 0, 4, 26, C.done, { ZIndex = 51 })
+	local toast = box(pane, 10, 458, PW - 20, 28, C.faint, { Name = "Toast", Visible = false, ZIndex = 50 })
+	corner(toast, 5)
+	local toastBar = box(toast, 0, 0, 5, 28, C.done, { ZIndex = 51 })
 	corner(toastBar, 2)
-	local toastText = label(toast, "", 16, 4, BW - 32, 13.5, "semi", C.paper, { ZIndex = 51 })
+	local toastText = label(toast, "", 16, 5, PW - 50, 13.5, "semi", C.paper, { ZIndex = 51 })
 	local toastGen = 0
 	function ui.toast(str, kind)
 		keepIdentity()
@@ -6663,9 +6987,9 @@ function FIX.buildUI()
 
 	---- options
 	local options = box(pane, 0, 0, PW, PH, C.sheet, { Name = "Options", Visible = false, Active = true })
-	corner(options, 6)
-	box(options, 0, 0, PW, 8, C.sheet)
-	box(options, 0, 0, 8, PH, C.sheet)
+	corner(options, 8)
+	box(options, 0, 0, PW, 10, C.sheet)
+	box(options, 0, 0, 10, PH, C.sheet)
 	local looks = {} -- what has to be brought up to date when the page opens
 	local rowY = 10
 	local function option(title, note)
@@ -6673,19 +6997,19 @@ function FIX.buildUI()
 		rowY = rowY + 49
 		label(options, title, 20, note and y + 4 or y + 14, 260, 14.5, "semi")
 		if note then label(options, note, 20, y + 24, 420, 12.5, "regular", C.haze) end
-		box(options, 20, y + 48, PW - 40, 1, rgb(0x2C6890))
+		box(options, 20, y + 48, PW - 40, 1, C.plum)
 		return y
 	end
 	-- a switch for one entry of settings.json that is on unless it was switched off
 	local function switch(title, note, key, onText, offText)
 		local y = option(title, note)
 		local b = new("TextButton", { Text = "", AutoButtonColor = false, BorderSizePixel = 0, Position = UDim2.fromOffset(490, y + 13), Size = UDim2.fromOffset(40, 22) }, options)
-		corner(b, 4)
+		corner(b, 11)
 		local edge, knob = stroke(b, C.rule, 1), box(b, 3, 3, 16, 16, C.haze)
-		corner(knob, 2)
+		corner(knob, 8)
 		local function look()
 			local on = FIX.settings[key] ~= false
-			b.BackgroundColor3, edge.Color = on and C.done or C.sheet, on and C.done or C.rule
+			b.BackgroundColor3, edge.Color = on and C.done or C.ink, on and C.done or C.rule
 			knob.BackgroundColor3 = on and C.ink or C.haze
 			knob.Position = UDim2.fromOffset(on and 21 or 3, 3)
 		end
@@ -6713,8 +7037,8 @@ function FIX.buildUI()
 		local note = label(options, "Blocks above it are left out.", 20, y + 24, 300, 12.5, "regular", C.haze)
 		note.BackgroundTransparency, note.BackgroundColor3 = 0, C.sheet
 		local auto = button(options, "From the game", 344, y + 11, 100, 27, 13, "pick")
-		local field = new("TextBox", { Text = "", PlaceholderText = "studs", PlaceholderColor3 = rgb(0x7FB0CC), ClearTextOnFocus = false, TextSize = px(13),
-			TextColor3 = C.paper, BackgroundColor3 = C.sheet, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(452, y + 11), Size = UDim2.fromOffset(78, 27) }, options)
+		local field = new("TextBox", { Text = "", PlaceholderText = "studs", PlaceholderColor3 = rgb(0x9388D6), ClearTextOnFocus = false, TextSize = px(13),
+			TextColor3 = C.paper, BackgroundColor3 = C.ink, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(452, y + 11), Size = UDim2.fromOffset(78, 27) }, options)
 		face(field, "regular")
 		corner(field, 3)
 		stroke(field, C.rule, 1)
@@ -6796,9 +7120,8 @@ function FIX.buildUI()
 			if FIX.on.cleanup then FIX.on.cleanup() end
 		end)
 		act(button(options, "Reset size", 454, y + 9, 76, 30, 13.5, "line"), "resetWindow")
-		local function key(k, does) return ("<b>%s</b> <font color=\"%s\">%s</font>"):format(k, HAZE, does) end
 		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide") }, "     "),
-			20, rowY + 12, PW - 40, 12.5, "regular", C.paper, { RichText = true })
+			20, rowY + 12, PW - 40, 12.5, "regular", C.haze, { RichText = true })
 		local about = label(options, "", 20, rowY + 36, PW - 40, 12.5, "regular", C.haze)
 		looks[#looks + 1] = function()
 			about.Text = ("Version %s for game version %d. %s in %s."):format(FIX.VERSION, game.PlaceVersion, plural(#FIX.libList(), "saved build"), FIX.ROOT)
@@ -6833,28 +7156,38 @@ function FIX.buildUI()
 	pic.CurrentCamera, pic2.CurrentCamera = cam, cam2
 	local YAW, PITCH = math.rad(38), math.rad(22)
 	local view3 = { yaw = YAW, pitch = PITCH }
+	local function aim(points, camera, sh, x, wide)
+		sh.Visible = points ~= nil
+		if not points then return end
+		local at, x0, x1 = FIX.orbitCamera(points, camera.FieldOfView, wide / PICH, view3.yaw, view3.pitch, 1 - STAND / PICH, B.FREE / PICH)
+		camera.CFrame = at
+		sh.Position, sh.Size = UDim2.fromOffset(x + wide * (x0 + x1) / 2, STAND + 1), UDim2.fromOffset(wide * (x1 - x0) * 0.92, B.SHADOW)
+	end
 	local function aimPicture()
-		local wide = view3.points2 and BW / 2 or BW
-		if view3.points then cam.CFrame = FIX.orbitCamera(view3.points, cam.FieldOfView, wide / PICH, view3.yaw, view3.pitch) end
-		if view3.points2 then cam2.CFrame = FIX.orbitCamera(view3.points2, cam2.FieldOfView, wide / PICH, view3.yaw, view3.pitch) end
+		local wide = view3.points2 and PW / 2 or PW
+		aim(view3.points, cam, shade, 0, wide)
+		aim(view3.points2, cam2, shade2, PW / 2, wide)
 	end
 	local function twoPictures(on)
-		pic.Size = UDim2.fromOffset(on and BW / 2 or BW, PICH)
-		pic2.Visible, split.Visible, tagP.Visible, tagS.Visible = on, on, on, on
+		pic.Size = UDim2.fromOffset(on and PW / 2 or PW, PICH)
+		pic2.Visible, tagP.Visible, tagS.Visible = on, on, on
 	end
 	local pictureGen = 0
+	local shown = { x = false } -- the build that is up (false: nothing was yet)
 	local function clearPicture()
 		pictureGen = pictureGen + 1
 		if view3.model then view3.model:Destroy() end
 		if view3.model2 then view3.model2:Destroy() end
 		view3.model, view3.points, view3.model2, view3.points2 = nil, nil, nil, nil
 		twoPictures(false)
+		shade.Visible, shade2.Visible = false, false
 	end
 	local function drawPicture(snap)
 		clearPicture()
 		local gen = pictureGen
 		if not (snap and snap.records) then return end
 		view3.yaw, view3.pitch = YAW, PITCH
+		setSky(FIX.skyFor(snap, shown.seed))
 		task.spawn(function()
 			local okM, model = pcall(FIX.previewModel, snap, FIX.PREVIEW.SHEET)
 			if not okM or not model then return end
@@ -6893,7 +7226,6 @@ function FIX.buildUI()
 	end
 
 	---- the build that is picked
-	local shown = { x = false } -- (false: nothing was put on the sheet yet)
 	-- Brings the right side up to date. x = the build (a player's Model, a saved build, or nil), s = what FIX.study found.
 	function ui.show(x, s)
 		keepIdentity()
@@ -6905,44 +7237,55 @@ function FIX.buildUI()
 		local job = kind == "library" and ui.job and ui.job.id == x.id and ui.job or nil
 		if other then
 			clearPicture()
-			hint.Text = kind == "none" and "Pick a build on the left" or "Drawing it"
+			hint.Text = kind == "none" and "" or "Drawing it"
+			shown.seed = owner and #owner * 7 + owner:byte(-1) or 0
+			if kind == "none" then setSky("dusk") end
 			if type(x) == "table" then drawPicture(x) end
 		end
 		if s and s.snap and type(x) ~= "table" and not view3.model and shown.drawn ~= s.snap then
 			shown.drawn = s.snap
 			drawPicture(s.snap)
 		end
-		nameL.Text = kind == "none" and "No build picked" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or kind == "library" and FIX.buildTitle(x) or x.name
+		nameL.Text = kind == "none" and "Pick a build" or kind == "own" and "My plot" or kind == "player" and owner .. "'s build" or kind == "library" and FIX.buildTitle(x) or x.name
 		if kind == "none" then
-			subL.Text = "Players in this server, your library or the website"
+			subL.Text = ""
 		elseif kind == "library" then
 			subL.Text = job and ("Stopped at %s of %s, %s"):format(FIX.commas(job.done or 0), FIX.commas(job.total or 0), FIX.ago(job.updated))
-				or (select(2, FIX.buildTitle(x)) or "Saved") .. os.date(select(2, FIX.buildTitle(x)) and ", %b %d, %I:%M %p" or " %b %d, %I:%M %p", x.stamp)
+				or (select(2, FIX.buildTitle(x)) or "Saved") .. os.date(select(2, FIX.buildTitle(x)) and ", %b %d" or " %b %d, %I:%M %p", x.stamp)
 		elseif kind == "online" then
 			subL.Text = "From the website"
 		else
 			subL.Text = kind == "own" and "Save it to keep a copy" or "On their plot now"
 		end
-		subL.TextColor3 = job and C.trace or C.haze
-		cell.blocks.Text = kind == "none" and "-" or FIX.commas(s and s.blocks or (type(x) == "table" and x.count) or shown.count or 0)
-		cell.floors.Text = s and s.floors and tostring(s.floors) or "-"
-		cell.sets.Text = s and tostring(s.sets) or "-"
+		subL.TextColor3 = job and C.trace or C.paper
+		-- the number behind the build, and what else there is to know under its name
+		local n = s and s.blocks or (type(x) == "table" and x.count) or shown.count or 0
+		bigSay(kind == "none" and "SKYPRINT" or n > 0 and FIX.commas(n) or "")
+		if kind == "none" then
+			factL.Text = "Players in this server, your library or the website"
+		else
+			local facts = { plural(n, "block") }
+			if s and s.floors then facts[2] = plural(s.floors, "floor") end
+			if s and s.sets > 0 then facts[#facts + 1] = FIX.commas(s.sets) .. " with settings" end
+			factL.Text = table.concat(facts, ", ")
+		end
 		local okR, read = pcall(FIX.setState, owner)
-		local route = FIX.route(kind, s, job, okR and read or nil)
+		local route, now = FIX.route(kind, s, job, okR and read or nil), nil
 		for i, r in ipairs(route) do
 			local stop = stops[i]
 			stop.fact.Text = r.fact
 			stop.button.Visible = r.button ~= nil
 			if r.button then stop.button.Text = r.button end
 			style(stop.button, r.state == "now" and "next" or "line")
+			stop.button.TextSize = px(r.state == "now" and 17 or 14.5)
 			stop.force = r.force
-			stop.mark.BackgroundColor3 = r.state == "done" and C.done or r.state == "now" and C.trace or C.sheet
-			stop.edge.Color = r.state == "done" and C.done or r.state == "now" and C.trace or C.haze
-			if legs[i] then
-				legs[i].solid.Visible = r.state == "done"
-				legs[i].dashed.Visible = r.state ~= "done"
-			end
+			stop.line.BackgroundColor3 = r.state == "done" and C.done or r.state == "now" and C.trace or C.rule
+			stop.tick.Visible = r.state == "done"
+			if r.state == "now" and s then now = i end
 		end
+		keysL.Visible = kind == "none"
+		setRoom(now, shown.room == nil)
+		shown.room = true
 		altB.Visible = route[2].button ~= nil
 		laterB.Visible = job ~= nil
 		saveB.Visible = kind == "player" or kind == "own" or kind == "online"
@@ -7027,23 +7370,25 @@ function FIX.buildUI()
 	end)
 
 	---- the card shown while a build runs: the plane flies along the route, one tick for every floor
-	local CW, CH, X0, X1 = 660, 154, 22, 638
+	local CW, CH, X0, X1 = 680, 156, 138, 658
 	local runCard = box(gui, 0, 10, CW, CH, C.ink, { Name = "RunCard", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), Visible = false })
-	corner(runCard, 6)
-	stroke(runCard, C.rule, 1.5)
-	local rTitle = label(runCard, "", 18, 10, 400, 16, "bold")
-	local rEta = label(runCard, "", 422, 12, 220, 14, "regular", C.haze, { TextXAlignment = Enum.TextXAlignment.Right })
-	local rDash = dashes(runCard, X0, 51, X1 - X0, rgb(0x5F93B3))
-	local rCover = box(runCard, X0, 44, 0, 17, C.ink) -- (hides the dashes behind the plane)
-	local rSolid = box(runCard, X0, 51, 0, 3, C.trace)
+	corner(runCard, 8)
+	stroke(runCard, C.faint, 1.5)
+	-- how far it is, in big numbers
+	local _, rShare = giant(runCard, 70, 53, 104, 44, C.trace, { Name = "Share" })
+	local rTitle = label(runCard, "", X0, 11, 340, 16.5, "bold")
+	local rEta = label(runCard, "", X1 - 180, 14, 180, 14, "regular", C.haze, { TextXAlignment = Enum.TextXAlignment.Right })
+	local rDash = dashes(runCard, X0, 52, X1 - X0, rgb(0x6A5FC2))
+	local rCover = box(runCard, X0, 45, 0, 17, C.ink) -- (hides the dashes behind the plane)
+	local rSolid = box(runCard, X0, 51, 0, 4, C.trace)
 	local ticks = {}
-	local rPlane, planeColor = plane(runCard, X0 - 13, 39, 26, 90, C.trace)
-	local rCount = label(runCard, "", 18, 69, 624, 14, "regular", C.haze, { RichText = true, Name = "Counts" })
-	hud = label(runCard, "", 18, 90, 624, 13.5, "regular", C.line, { Name = "Status" })
+	local rPlane, planeColor = plane(runCard, X0 - 13, 40, 26, 90, C.trace)
+	local rCount = label(runCard, "", X0, 69, X1 - X0, 14, "regular", C.haze, { RichText = true, Name = "Counts" })
+	hud = label(runCard, "", X0, 89, X1 - X0, 13.5, "regular", C.haze, { Name = "Status" })
 	local function named(str, key, color) return ("%s  <font color=\"%s\" weight=\"400\">%s</font>"):format(str, color, key) end
-	pauseB = button(runCard, named("Pause", "Home", HAZE), 18, 116, 122, 28, 13.5, "dark", { RichText = true })
-	skipB = button(runCard, named("Skip this block", "Page Down", HAZE), 148, 116, 190, 28, 13.5, "dark", { RichText = true })
-	stopB = button(runCard, named("Stop", "End", RED), 538, 116, 104, 28, 13.5, "stop", { RichText = true })
+	pauseB = button(runCard, named("Pause", "Home", HAZE), 16, 118, 122, 28, 13.5, "dark", { RichText = true })
+	skipB = button(runCard, named("Skip this block", "Page Down", HAZE), 146, 118, 190, 28, 13.5, "dark", { RichText = true })
+	stopB = button(runCard, named("Stop", "End", RED), CW - 16 - 104, 118, 104, 28, 13.5, "stop", { RichText = true })
 	act(pauseB, "pause")
 	act(skipB, "skipType")
 	act(stopB, "stop")
@@ -7060,7 +7405,7 @@ function FIX.buildUI()
 		ticks = {}
 		for _, f in ipairs(list or {}) do
 			if f > 0.01 and f < 0.995 then
-				ticks[#ticks + 1] = { at = f, o = box(runCard, X0 + (X1 - X0) * f, 47, 1.5, 11, rgb(0x5F93B3)) }
+				ticks[#ticks + 1] = { at = f, o = box(runCard, X0 + (X1 - X0) * f, 48, 1.5, 11, rgb(0x6A5FC2)) }
 			end
 		end
 	end
@@ -7075,6 +7420,7 @@ function FIX.buildUI()
 		runCard.Visible = on
 		if on then
 			rCount.Text, rEta.Text, hud.Text = "", "", ""
+			rShare("0%")
 			ui.floors(nil)
 		end
 	end
@@ -7084,16 +7430,17 @@ function FIX.buildUI()
 		local x = X0 + (X1 - X0) * math.clamp(frac, 0.02, 0.98)
 		local color = frac >= 1 and C.done or C.trace
 		rTitle.Text, rEta.Text = title, eta or ""
-		tween(rPlane, { Position = UDim2.fromOffset(x - 13, 39) }, 0.3)
-		tween(rSolid, { Size = UDim2.fromOffset(math.max(0, x - X0 - 16), 3) }, 0.3)
+		rShare(("%d%%"):format(math.floor(frac * 100)))
+		tween(rPlane, { Position = UDim2.fromOffset(x - 13, 40) }, 0.3)
+		tween(rSolid, { Size = UDim2.fromOffset(math.max(0, x - X0 - 16), 4) }, 0.3)
 		tween(rCover, { Size = UDim2.fromOffset(x - X0 + 16, 17) }, 0.3)
 		rSolid.BackgroundColor3 = color
 		planeColor(color)
 		for _, t in ipairs(ticks) do
-			t.o.BackgroundColor3 = t.at <= frac and color or rgb(0x5F93B3)
+			t.o.BackgroundColor3 = t.at <= frac and color or rgb(0x6A5FC2)
 			t.o.Visible = math.abs(X0 + (X1 - X0) * t.at - x) > 18
 		end
-		local bits = { ("<font color=\"#EEF7FC\"><b>%s</b></font> of %s %s"):format(FIX.commas(done), FIX.commas(tally and total + tally.locked or total),
+		local bits = { ("<font color=\"#F6F3FF\"><b>%s</b></font> of %s %s"):format(FIX.commas(done), FIX.commas(tally and total + tally.locked or total),
 			tally and "placed" or unit == "parts" and "painted" or "done") }
 		if tally then
 			bits[#bits + 1] = FIX.commas(tally.left) .. " to go"
@@ -7105,19 +7452,30 @@ function FIX.buildUI()
 
 	---- rows
 	local playerRows, libRows, webRows, ownRow = {}, {}, {}, nil
+	local ROW = 58
+	local function skyUnder(o, x) -- the build's sky behind its small picture
+		o.BackgroundColor3 = rgb(0xFFFFFF)
+		new("UIGradient", { Rotation = 90, Color = FIX.skyColors(FIX.skyFor(x), 0.72) }, o)
+	end
 	local function rowLook(row)
-		row.card.BackgroundColor3 = row.on and C.sheet or C.ink
+		row.card.BackgroundColor3 = row.on and C.plum or C.ink
 		row.card.BackgroundTransparency = row.on and 0 or 1
+		row.bar.Visible = row.on
 	end
 	local function makeRow(parent, title, onClick)
 		local card = new("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = C.ink, BackgroundTransparency = 1, BorderSizePixel = 0,
-			Size = UDim2.fromOffset(LEFT, 54) }, nil)
+			Size = UDim2.fromOffset(LEFT, ROW) }, nil)
 		local row = { card = card, on = false }
-		row.picture = box(card, 12, 9, 36, 36, rgb(0x1B5E8C))
-		corner(row.picture, 3)
-		row.title = label(card, title, 58, 7, 142, 15, "semi")
-		row.sub = label(card, "", 58, 28, 200, 12.5, "regular", C.haze)
-		row.number = label(card, "", 190, 7, 66, 15, "semi", C.paper, { TextXAlignment = Enum.TextXAlignment.Right })
+		row.bar = box(card, 0, 0, 4, ROW, C.trace, { Visible = false })
+		row.picture = box(card, 14, 6, 46, 46, C.plum, { ClipsDescendants = true })
+		corner(row.picture, 5)
+		row.title = label(card, title, 70, 9, 128, 15, "semi")
+		row.sub = label(card, "", 70, 31, 188, 12.5, "regular", C.haze)
+		row.number = label(card, "", 194, 9, 64, 15, "bold", C.paper, { TextXAlignment = Enum.TextXAlignment.Right })
+		function row.setCount(n)
+			row.number.Text = FIX.commas(n)
+			row.title.Size = UDim2.fromOffset(182 - #row.number.Text * 8.5, 20)
+		end
 		card.MouseEnter:Connect(function() if not row.on then card.BackgroundColor3, card.BackgroundTransparency = C.ink2, 0 end end)
 		card.MouseLeave:Connect(function() rowLook(row) end)
 		card.MouseButton1Click:Connect(function() keepIdentity() onClick() end)
@@ -7163,7 +7521,7 @@ function FIX.buildUI()
 	end
 	local function rowSay(row)
 		row.sub.Text, row.sub.TextColor3 = rowText(row)
-		row.number.Text = FIX.commas(row.count)
+		row.setCount(row.count)
 	end
 	-- What was read off a player's plane changed, or their plane landed.
 	function ui.setsLook(owner)
@@ -7189,7 +7547,7 @@ function FIX.buildUI()
 		if okP and person and person.UserId then
 			local head = new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 				Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48"):format(person.UserId) }, row.picture)
-			corner(head, 3)
+			corner(head, 5)
 		end
 		return row
 	end
@@ -7314,7 +7672,7 @@ function FIX.buildUI()
 	end
 	-- The small pictures of the library: the ones in sight first, and none while nobody looks at the list.
 	local wakeLib = FIX.drawInSight({ scroll = listL, rows = function() return libRows end, seen = function() return tab == "library" and win.Visible and not ui.galleryOn and gui.Parent ~= nil end,
-		draw = function(row) FIX.drawBuild(row.pic, row.snap, FIX.PREVIEW.ROW, 1, YAW, PITCH) end })
+		draw = function(row) FIX.drawBuild(row.pic, row.snap, FIX.PREVIEW.ROW, 1, YAW, PITCH, 0.14, 0.06) end })
 	listL:GetPropertyChangedSignal("CanvasPosition"):Connect(wakeLib)
 	function ui.refreshLibrary()
 		keepIdentity()
@@ -7326,7 +7684,8 @@ function FIX.buildUI()
 		for i, s in ipairs(list) do
 			local row = makeRow(listL, FIX.buildTitle(s), function() FIX.pick(s) end)
 			row.card.LayoutOrder, row.key, row.snap = i, s, s
-			row.number.Text = FIX.commas(s.count)
+			row.setCount(s.count)
+			skyUnder(row.picture, s)
 			row.pic = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Ambient = Color3.fromRGB(165, 165, 170),
 				LightColor = Color3.fromRGB(255, 255, 255), LightDirection = Vector3.new(-1, -2, 0.6) }, row.picture)
 			libRows[i] = row
@@ -7416,7 +7775,8 @@ function FIX.buildUI()
 			local asset = FIX.webPicture(row.online)
 			if not (asset and row.card.Parent) then return end
 			keepIdentity()
-			corner(new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = asset, ScaleType = Enum.ScaleType.Fit }, row.picture), 3)
+			local x, y, w = FIX.lay(row.online.at, 23, 40, 42, 35)
+			new("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, 0.75 * w), Image = asset, ScaleType = Enum.ScaleType.Stretch }, row.picture)
 		end })
 	listO:GetPropertyChangedSignal("CanvasPosition"):Connect(wakeWeb)
 	local webGen = 0
@@ -7452,7 +7812,8 @@ function FIX.buildUI()
 				local row = makeRow(listO, b.title, function() FIX.pickOnline(b) end)
 				row.id, row.online, row.words = b.id, b, (b.title .. " " .. (KINDS[b.type] or "") .. " " .. b.id):lower()
 				row.card.LayoutOrder = i
-				row.number.Text = FIX.commas(tonumber(b.blocks) or 0)
+				row.setCount(tonumber(b.blocks) or 0)
+				skyUnder(row.picture, b)
 				local with = {}
 				if (tonumber(b.colored) or 0) > 0 then with[#with + 1] = "colors" end
 				if (tonumber(b.settings) or 0) > 0 then with[#with + 1] = "settings" end
@@ -7494,7 +7855,7 @@ function FIX.buildUI()
 	end
 	function ui.currentTab() return tab, small end
 	FIX.galleryUI({ W = W, LEFT = LEFT, PW = PW, PH = PH, C = C, KINDS = KINDS, YAW = YAW, PITCH = PITCH, body = body, left = left, new = new, box = box, label = label, button = button, press = press, style = style,
-		corner = corner, stroke = stroke, scroller = scroller, face = face, px = px, rgb = rgb, connect = connect })
+		corner = corner, stroke = stroke, scroller = scroller, face = face, px = px, rgb = rgb, connect = connect, giant = giant })
 	for _, name in ipairs({ "players", "library", "website" }) do
 		press(tabB[name], function()
 			ui.tab(name)
@@ -7505,7 +7866,7 @@ function FIX.buildUI()
 	function ui.reveal()
 		local list, rows = tab == "library" and listL or listO, tab == "library" and libRows or webRows
 		for i, row in ipairs(rows) do
-			if row.on then list.CanvasPosition = Vector2.new(0, math.max(0, (i - 3) * 54 * scaleObj.Scale)) end
+			if row.on then list.CanvasPosition = Vector2.new(0, math.max(0, (i - 3) * ROW * scaleObj.Scale)) end
 		end
 		wakeLib()
 		wakeWeb()
@@ -7583,10 +7944,11 @@ function FIX.buildUI()
 			if mine ~= studies or selected ~= x or running then return end
 			if ok and s then
 				ui.show(x, s)
+				if view3.model then hint.Text = "" end
 				if say then out.Text = FIX.studyText(x, s) end
 			elseif say then
 				out.Text = tostring(ok and why or s)
-				hint.Text = "This build cannot be read"
+				if not view3.model then hint.Text = "This build cannot be read" end
 			end
 		end)
 	end
@@ -9386,6 +9748,17 @@ local function run()
 			local gone, left, why = FIX.cleanScaffold()
 			report[#report + 1] = ("scaffold of earlier runs: %d cube(s) taken out%s"):format(gone,
 				left > 0 and (", %d could not be reached (%s)"):format(left, tostring(why)) or "")
+		end
+		-- cylinders that a version before 4.3 put half a cell over come out first: the right ones go where they are in the way
+		local okOver, over = pcall(FIX.halfOver, items, current())
+		if okOver and #over > 0 and not cancel then
+			hud.Text = ("Taking out %d cylinder%s of the wrong kind"):format(#over, #over == 1 and "" or "s")
+			FIX.wrong = over
+			local gone, _, why = FIX.clear()
+			report[#report + 1] = ("%d of %d block(s) that an older version put half a cell over taken out%s"):format(gone, #over,
+				why and (" (" .. tostring(why) .. ")") or "")
+		elseif not okOver then
+			warn("[skyprint] lookalike check: " .. tostring(over))
 		end
 
 		while true do
@@ -13795,7 +14168,7 @@ FIX.INTRO = {
 function FIX.introSetup() -- (a function of its own: one function may only have so many names)
 	local I = FIX.INTRO
 	local H1, H2, H3, H4, H5, H6, H7, H8 = table.unpack(I.HIT)
-	local INK, TRACE, PAPER, LINE = 0x07243A, 0xFFD54A, 0xEEF7FC, 0x8FC3E0
+	local INK, TRACE, PAPER, LINE = 0x0C092C, 0xFFD54A, 0xF6F3FF, 0xC0B8F2
 	local V3, CF, rad = Vector3.new, CFrame.new, math.rad
 	local AWAY = CF(0, 30000, 0)
 	local function rgb(n) return Color3.fromRGB(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256) end
@@ -14199,7 +14572,7 @@ function FIX.introSetup() -- (a function of its own: one function may only have 
 		for i = 1, 4 do f.rules[i] = box(f.words, rgb(LINE)) end
 		-- the word
 		f.last = box(f.root, rgb(TRACE), { Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 15, ClipsDescendants = true })
-		f.hint = text(f.root, "Click to skip", "SemiBold", 0xB4D3E6, { TextTransparency = 0.25, TextSize = 20, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -22, 0, 16),
+		f.hint = text(f.root, "Click to skip", "SemiBold", 0xDCD6FA, { TextTransparency = 0.25, TextSize = 20, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -22, 0, 16),
 			Size = UDim2.fromOffset(160, 26), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 30 })
 		f.gui.Parent = gui.Parent
 		return f
