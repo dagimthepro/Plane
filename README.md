@@ -50,4 +50,4 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 - Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
 - The game takes one new sign text a minute, so a build with many different texts needs a while for those.
 
-Version 4.7, made for game version 7632.
+Version 4.8, made for game version 7632.

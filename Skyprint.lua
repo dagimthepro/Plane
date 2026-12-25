@@ -1,4 +1,4 @@
--- Skyprint 4.7, the auto-cloner for Plane Crazy.
+-- Skyprint 4.8, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,9 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.8
+--   * The Trolling panel is now Microbots: the detached Seats flow into formations you pick (Swarm, Shield, Tornado, Wave, Platform, Bridge, Hunt, Chaos).
 --
 -- New in 4.7
 --   * A "Trolling panel" button in Options opens a small floating ON/OFF panel (a seat-grab prank). Put a couple of Seat blocks on your build first.
@@ -2258,7 +2261,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.7"
+FIX.VERSION = "4.8"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -7211,7 +7214,7 @@ function FIX.buildUI()
 		act(button(options, "Reset size", 454, y + 7, 76, 29, 13.5, "line"), "resetWindow")
 		press(button(options, "Trolling panel", 20, rowY + 7, 150, 29, 13.5, "line"), function()
 			if pcall(FIX.trollPanel) then
-				ui.toast("Put a couple of Seat blocks on your build, then press ON")
+				ui.toast("Add a few Seat blocks to your build, press ON in the panel, then pick a formation")
 			else
 				ui.toast("Could not open the panel", "bad")
 			end
@@ -15602,99 +15605,296 @@ pcall(function()
 	end)
 end)
 
--- The trolling panel the user asked for: it makes its own floating ON/OFF button (a ScreenGui named "m"), separate from the Skyprint window. Open it from
--- Options. Put a couple of Seat blocks on your build first, then press ON. This is the user's own snippet, kept as given; the script only opens it.
+-- Microbots: the trolling tab, rebuilt. It takes the Seats on your aircraft, detaches them (breaks their welds, makes them non-collide and massless, as in the
+-- snippet you gave) and then flows them into formations every frame, Big-Hero-6 style. One floating panel (a ScreenGui named "m") with ON/OFF and a formation to pick.
+-- The aircraft model name pattern (plr.Name .. " Aircraft") and the UnanchorWelds remote are from your own game/snippet, kept as given. Moving the parts relies on
+-- your client owning them once the welds are broken (same as your snippet); if the server fights it in some states the seats can lag — that is the game, not the code.
+FIX.troll = FIX.troll or {
+	SwarmRadius = 14, -- the loose cloud around you
+	ShieldRadius = 7, -- the tight ball, the disc, the hunt sphere
+	Height = 42, -- how tall the tornado climbs
+	Gap = 3, -- spacing for the wave grid and the bridge
+	Smooth = 9, -- higher = the seats snap to the shape faster (frame-rate independent)
+	Spin = 1.2, -- how fast the cloud/ball turns
+	Jail = Vector3.new(-930, 535.4, -960), -- where an occupied seat is parked in Chaos mode
+	Suffix = " Aircraft", -- your parked build is workspace["<your name> Aircraft"] in this game
+}
+
+---- pure helpers (no live executor needed to reason about these) ----
+local function fibDir(i, n) -- an even point on the unit sphere, index 0..n-1
+	if n <= 1 then return Vector3.new(0, 1, 0) end
+	local y = 1 - (i / (n - 1)) * 2
+	local r = math.sqrt(math.max(0, 1 - y * y))
+	local phi = 2.399963229728653 * i
+	return Vector3.new(math.cos(phi) * r, y, math.sin(phi) * r)
+end
+local function spinY(v, a) -- turn a vector around the Y axis by a radians
+	local c, s = math.cos(a), math.sin(a)
+	return Vector3.new(v.X * c - v.Z * s, v.Y, v.X * s + v.Z * c)
+end
+local function aim(pos, at) -- a CFrame at pos looking at `at`, safe when they coincide
+	if (pos - at).Magnitude < 0.05 then return CFrame.new(pos) end
+	return CFrame.lookAt(pos, at)
+end
+
+-- each returns the world position a seat should flow toward. ctx = { center, forward, right, target }
+local FORMS = {
+	swarm = function(i, n, t, ctx, cfg)
+		return ctx.center + Vector3.new(0, 6, 0) + spinY(fibDir(i, n), t * cfg.Spin) * cfg.SwarmRadius
+	end,
+	shield = function(i, n, t, ctx, cfg)
+		return ctx.center + spinY(fibDir(i, n), t * cfg.Spin * 2) * cfg.ShieldRadius
+	end,
+	tornado = function(i, n, t, ctx, cfg)
+		local f = (n > 1) and (i / (n - 1)) or 0
+		local ang = i * 0.6 + t * 4
+		local rad = 3 + f * 10
+		return ctx.center + Vector3.new(math.cos(ang) * rad, f * cfg.Height, math.sin(ang) * rad)
+	end,
+	wave = function(i, n, t, ctx, cfg)
+		local cols = math.max(1, math.ceil(math.sqrt(n)))
+		local rows = math.ceil(n / cols)
+		local col, row = i % cols, math.floor(i / cols)
+		local base = ctx.center + ctx.forward * ((col + 1) * cfg.Gap) + ctx.right * ((row - rows / 2) * cfg.Gap)
+		return base + Vector3.new(0, math.sin((col + 1) * 0.6 - t * 3) * 3, 0)
+	end,
+	platform = function(i, n, t, ctx, cfg) -- a filled disc under your feet to stand or sit on
+		local f = (n > 1) and (i / (n - 1)) or 0
+		local rad = cfg.ShieldRadius * math.sqrt(f)
+		local ang = 2.399963229728653 * i
+		return ctx.center + Vector3.new(math.cos(ang) * rad, -3.5, math.sin(ang) * rad)
+	end,
+	bridge = function(i, n, t, ctx, cfg) -- a path laid out ahead of where you look
+		local side = (i % 2 == 0) and 1 or -1
+		return ctx.center + ctx.forward * (i * cfg.Gap * 0.8) + ctx.right * (side * 1.2) - Vector3.new(0, 3, 0)
+	end,
+	hunt = function(i, n, t, ctx, cfg) -- a pulsing ball that engulfs the nearest other player
+		local c = ctx.target or ctx.center
+		return c + spinY(fibDir(i, n), t * cfg.Spin * 3) * (cfg.ShieldRadius + math.sin(t * 4) * 2)
+	end,
+}
+local FLAT = { platform = true, bridge = true } -- these sit upright (flat top); the rest point inward
+
+local MODES = {
+	{ "swarm", "Swarm" }, { "shield", "Shield" }, { "tornado", "Tornado" }, { "wave", "Wave" },
+	{ "platform", "Platform" }, { "bridge", "Bridge" }, { "hunt", "Hunt" }, { "chaos", "Chaos" },
+}
+
+local function nearest(plr, from) -- the closest other player's HumanoidRootPart, or nil
+	local best, bestD
+	for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+		if p ~= plr and p.Character then
+			local h = p.Character:FindFirstChild("HumanoidRootPart")
+			if h then
+				local d = (h.Position - from).Magnitude
+				if not bestD or d < bestD then best, bestD = h, d end
+			end
+		end
+	end
+	return best
+end
+
 function FIX.trollPanel()
 	local plr = game.Players.LocalPlayer
 	local rs = game:GetService("RunService")
+	local uis = game:GetService("UserInputService")
+	local cfg = FIX.troll
+	local G = getgenv()
 
-	pcall(function() getgenv().loop:Disconnect() end)
-	pcall(function() plr.PlayerGui.m:Destroy() end)
+	-- clean up a panel left from before (connections and the GUI), so re-opening never stacks loops
+	if G.AeroTroll then
+		pcall(function() for _, c in ipairs(G.AeroTroll.conns) do c:Disconnect() end end)
+		pcall(function() G.AeroTroll.gui:Destroy() end)
+	end
+	pcall(function() plr.PlayerGui:FindFirstChild("m"):Destroy() end) -- the old snippet's GUI, if any
 
-	local sg = Instance.new("ScreenGui", plr.PlayerGui)
+	local host = plr:FindFirstChildOfClass("PlayerGui") or plr.PlayerGui
+	pcall(function() local h = gethui() if h then host = h end end) -- use the executor's hidden GUI parent when there is one
+
+	local sg = Instance.new("ScreenGui")
 	sg.Name = "m"
+	sg.ResetOnSpawn = false
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.Parent = host
 
-	local f = Instance.new("Frame", sg)
-	f.Size = UDim2.new(0, 80, 0, 30)
-	f.Position = UDim2.new(0.5, -40, 0.7, 0)
-	f.BackgroundColor3 = Color3.fromRGB(67, 67, 67)
-	f.BorderSizePixel = 0
-	f.Active = true
-	f.Draggable = true
+	G.AeroTroll = { conns = {}, gui = sg }
+	local function track(c) table.insert(G.AeroTroll.conns, c) return c end
 
-	local btn = Instance.new("TextButton", f)
-	btn.Size = UDim2.new(1, 0, 1, 0)
-	btn.BackgroundColor3 = Color3.fromRGB(127, 127, 127)
-	btn.BorderSizePixel = 0
-	btn.Text = "OFF"
-	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	btn.TextSize = 14
+	local frame = Instance.new("Frame", sg)
+	frame.Size = UDim2.new(0, 168, 0, 0)
+	frame.AutomaticSize = Enum.AutomaticSize.Y
+	frame.Position = UDim2.new(0.5, -84, 0.62, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+	frame.BorderSizePixel = 0
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	local pad = Instance.new("UIPadding", frame)
+	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
+	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
+	local list = Instance.new("UIListLayout", frame)
+	list.Padding = UDim.new(0, 5)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+	local title = Instance.new("TextLabel", frame)
+	title.LayoutOrder = 0
+	title.Size = UDim2.new(1, 0, 0, 22)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 15
+	title.TextColor3 = Color3.fromRGB(235, 235, 240)
+	title.Text = "Microbots"
+
+	-- drag the window by its title (Draggable is deprecated, so do it by hand too)
+	pcall(function() frame.Active = true frame.Draggable = true end)
+	local drag, start, origin
+	track(title.InputBegan:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then
+			drag, start, origin = true, io.Position, frame.Position
+		end
+	end))
+	track(title.InputEnded:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then drag = false end
+	end))
+	track(uis.InputChanged:Connect(function(io)
+		if drag and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) then
+			local d = io.Position - start
+			frame.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+		end
+	end))
 
 	local on = false
+	local mode = "swarm"
 	local seats = {}
-	local jail = Vector3.new(-930, 535.4, -960)
+	local modeButtons = {}
 
-	btn.MouseButton1Click:Connect(function()
-		on = not on
-		if on then
-			btn.Text = "ON"
-			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	local function button(text, order, h)
+		local b = Instance.new("TextButton", frame)
+		b.LayoutOrder = order
+		b.Size = UDim2.new(1, 0, 0, h or 26)
+		b.BackgroundColor3 = Color3.fromRGB(44, 44, 54)
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = true
+		b.Font = Enum.Font.GothamMedium
+		b.TextSize = 13
+		b.TextColor3 = Color3.fromRGB(230, 230, 236)
+		b.Text = text
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		return b
+	end
 
-			seats = {}
-			local ac = workspace:FindFirstChild(plr.Name .. " Aircraft")
-			if ac then
-				for _, v in pairs(ac:GetDescendants()) do
-					if v.ClassName == "Seat" then
-						pcall(function() game.ReplicatedStorage.Remotes.UnanchorWelds:FireServer(v, "Break") end)
-						v.CanCollide = false
-						v.Massless = true
-						table.insert(seats, v)
-					end
+	local power = button("OFF", 1, 30)
+	power.Font = Enum.Font.GothamBold
+
+	local function paintModes()
+		for id, b in pairs(modeButtons) do
+			b.BackgroundColor3 = (id == mode) and Color3.fromRGB(70, 120, 210) or Color3.fromRGB(44, 44, 54)
+		end
+	end
+
+	local function detach() -- re-read the aircraft's seats and cut them loose, as your snippet does
+		seats = {}
+		local ac = workspace:FindFirstChild(plr.Name .. cfg.Suffix)
+		if not ac then return end
+		for _, v in ipairs(ac:GetDescendants()) do
+			if v:IsA("Seat") or v:IsA("VehicleSeat") then
+				pcall(function() game.ReplicatedStorage.Remotes.UnanchorWelds:FireServer(v, "Break") end)
+				v.Anchored = false
+				v.CanCollide = false
+				v.Massless = true
+				table.insert(seats, v)
+			end
+		end
+	end
+
+	local function setPower(v)
+		on = v
+		power.Text = on and ("ON  (" .. #seats .. ")") or "OFF"
+		power.BackgroundColor3 = on and Color3.fromRGB(46, 160, 86) or Color3.fromRGB(120, 120, 130)
+	end
+
+	track(power.MouseButton1Click:Connect(function()
+		if not on then
+			detach()
+			if #seats == 0 then
+				power.Text = "No seats"
+				power.BackgroundColor3 = Color3.fromRGB(170, 70, 70)
+				return
+			end
+			setPower(true)
+		else
+			setPower(false)
+		end
+	end))
+
+	for k, m in ipairs(MODES) do
+		local id, label = m[1], m[2]
+		local b = button(label, k + 1)
+		modeButtons[id] = b
+		track(b.MouseButton1Click:Connect(function() mode = id paintModes() end))
+	end
+	paintModes()
+
+	-- the one loop: every frame, flow each seat toward its spot in the chosen formation
+	track(rs.Heartbeat:Connect(function(dt)
+		if not on then return end
+		local char = plr.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+
+		-- drop any seat that got destroyed
+		for i = #seats, 1, -1 do
+			if not (seats[i] and seats[i].Parent) then table.remove(seats, i) end
+		end
+		local n = #seats
+		if n == 0 then setPower(false) return end
+
+		local cam = workspace.CurrentCamera
+		local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+		local flat = Vector3.new(look.X, 0, look.Z)
+		flat = (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1)
+		local right = Vector3.new(flat.Z, 0, -flat.X)
+		local ctx = { center = hrp.Position, forward = flat, right = right, target = nil }
+		if mode == "hunt" then
+			local tg = nearest(plr, hrp.Position)
+			ctx.target = tg and tg.Position
+		end
+
+		local t = os.clock()
+		local a = 1 - math.exp(-cfg.Smooth * math.min(dt, 0.1)) -- frame-rate-independent lerp factor
+
+		if mode == "chaos" then
+			-- your original: parked seats fling at other players, occupied ones go to jail
+			local targets = {}
+			for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+				if p ~= plr and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+					table.insert(targets, p.Character.HumanoidRootPart)
 				end
 			end
-
-			getgenv().loop = rs.Heartbeat:Connect(function()
-				if not on then return end
-				local ac2 = workspace:FindFirstChild(plr.Name .. " Aircraft")
-				if not ac2 or #seats == 0 then return end
-
-				local tgs = {}
-				for _, p in pairs(game.Players:GetPlayers()) do
-					if p ~= plr and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
-						if p.Character.HumanoidRootPart.Position.Y < 10000 then
-							table.insert(tgs, p)
-						end
-					end
+			for i, s in ipairs(seats) do
+				if s.Occupant then
+					s.CFrame = CFrame.new(cfg.Jail + Vector3.new(i * 3, 0, 0))
+				elseif #targets > 0 then
+					local tg = targets[(i % #targets) + 1]
+					local off = spinY(fibDir(i, n), t * 2) * 3
+					s.CFrame = CFrame.lookAt(tg.Position + tg.AssemblyLinearVelocity * 0.5 + off, tg.Position)
 				end
-				if #tgs == 0 then return end
-
-				local tm = tick()
-				for i, s in pairs(seats) do
-					if s and s.Parent then
-						if s.Occupant then
-							s.CFrame = CFrame.new(jail + Vector3.new(i * 3, 0, 0))
-							s.Velocity = Vector3.zero
-						else
-							local tg = tgs[(i % #tgs) + 1].Character.HumanoidRootPart
-							local c = tg.Position + (tg.Velocity * 0.55)
-
-							local y = 1 - (i / #seats) * 2
-							local r = math.sqrt(1 - math.abs(y * y))
-							local th = 2.39996 * i + (tm * 20)
-							local off = Vector3.new(math.cos(th) * r, y, math.sin(th) * r) * 3
-
-							s.CFrame = CFrame.new(c + off, c)
-							s.Velocity = tg.Velocity
-						end
-					end
-				end
-			end)
-		else
-			btn.Text = "OFF"
-			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-			pcall(function() getgenv().loop:Disconnect() end)
+				pcall(function() s.AssemblyLinearVelocity = tg and tg.AssemblyLinearVelocity or Vector3.zero end)
+			end
+			return
 		end
-	end)
+
+		local form = FORMS[mode] or FORMS.swarm
+		local flatFace = FLAT[mode]
+		local lookAt = (mode == "hunt") and (ctx.target or ctx.center) or ctx.center
+		for i, s in ipairs(seats) do
+			local goal = form(i - 1, n, t, ctx, cfg)
+			local goalCF = flatFace and CFrame.new(goal) or aim(goal, lookAt)
+			s.CFrame = s.CFrame:Lerp(goalCF, a)
+			pcall(function() s.AssemblyLinearVelocity = Vector3.zero end)
+		end
+	end))
+
+	setPower(false)
 end
 
 ---------------------------------------------------------------- the game's pop-up window
