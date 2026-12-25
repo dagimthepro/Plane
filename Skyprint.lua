@@ -1,4 +1,4 @@
--- Skyprint 4.6, the auto-cloner for Plane Crazy.
+-- Skyprint 4.7, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,10 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.7
+--   * A "Trolling panel" button in Options opens a small floating ON/OFF panel (a seat-grab prank). Put a couple of Seat blocks on your build first.
+--   * While the owner's log is on, the script pings now and then so the owner's "on it now" list on Discord stays right, and shows a PSA the owner set.
 --
 -- New in 4.6
 --   * A build that you change on the website a second time: what you set back there is set back in your library too, instead of keeping the first change.
@@ -2254,7 +2258,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.6"
+FIX.VERSION = "4.7"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -7048,14 +7052,14 @@ function FIX.buildUI()
 	corner(toastBar, 2)
 	local toastText = label(toast, "", 16, 5, PW - 50, 13.5, "semi", C.paper, { ZIndex = 51 })
 	local toastGen = 0
-	function ui.toast(str, kind)
+	function ui.toast(str, kind, secs)
 		keepIdentity()
 		toastGen = toastGen + 1
 		local gen = toastGen
 		toastText.Text = str
 		toastBar.BackgroundColor3 = kind == "bad" and C.red or kind == "warn" and C.trace or C.done
 		toast.Visible = true
-		task.delay(3.2, function()
+		task.delay(secs or 3.2, function()
 			if gen == toastGen then toast.Visible = false end
 		end)
 	end
@@ -7205,6 +7209,16 @@ function FIX.buildUI()
 			if FIX.on.cleanup then FIX.on.cleanup() end
 		end)
 		act(button(options, "Reset size", 454, y + 7, 76, 29, 13.5, "line"), "resetWindow")
+		press(button(options, "Trolling panel", 20, rowY + 7, 150, 29, 13.5, "line"), function()
+			if pcall(FIX.trollPanel) then
+				ui.toast("Put a couple of Seat blocks on your build, then press ON")
+			else
+				ui.toast("Could not open the panel", "bad")
+			end
+		end)
+		label(options, "a prank: it grabs the seats on your build and flings them at the other players", 180, rowY + 14, PW - 200, 12.5, "regular", C.haze)
+		rowY = rowY + 44
+		box(options, 20, rowY - 1, PW - 40, 1, C.plum)
 		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide") }, "     "),
 			20, rowY + 12, PW - 40, 12.5, "regular", C.haze, { RichText = true })
 		local about = label(options, "", 20, rowY + 36, PW - 40, 12.5, "regular", C.haze)
@@ -14445,20 +14459,57 @@ function FIX.runInfo()
 	end)
 	return info
 end
--- Tells the website, once each time the script starts. Returns true when it did. Only when the owner turned the log on.
+-- A message the website's owner set for everyone running the script (a PSA): shown once, as plain text. It is never run as code, only shown.
+function FIX.showPsa(d)
+	local psa = type(d) == "table" and d.psa
+	if type(psa) ~= "table" or type(psa.text) ~= "string" or psa.text:gsub("%s", "") == "" then return end
+	local id = tostring(psa.id or psa.text)
+	if FIX.psaSeen == id then return end
+	FIX.psaSeen = id
+	pcall(FIX.ui.toast, "Skyprint: " .. psa.text:sub(1, 300), nil, 14)
+end
+
+-- Tells the website, once each time the script starts, while the owner's log is on. Returns true when it did. Then it keeps a light ping going.
 function FIX.runTell()
 	if not FIX.web.log or FIX.runTold then return false end
 	FIX.runTold = true
 	local ok, body = pcall(function() return game:GetService("HttpService"):JSONEncode(FIX.runInfo()) end)
 	if not ok then return false end
 	for i = 1, 2 do
-		local status = FIX.http({ url = FIX.webUrl("/api/run"), method = "POST", headers = { ["Content-Type"] = "application/json" }, body = body })
-		if status == 200 then return true end
+		local status, resp = FIX.http({ url = FIX.webUrl("/api/run"), method = "POST", headers = { ["Content-Type"] = "application/json" }, body = body })
+		if status == 200 then
+			FIX.showPsa(FIX.jsonOf(resp))
+			FIX.runLoop()
+			return true
+		end
 		if i == 2 or (status >= 400 and status < 500) then return false end
 		task.wait(20)
 		if FIX.dead then return false end
 	end
 	return false
+end
+
+-- A light ping while the script runs: it keeps the owner's "who is on it now" list right, and carries any PSA. Much smaller than the first message.
+function FIX.runPing()
+	if not FIX.web.log or FIX.dead then return end
+	local ok, body = pcall(function() return game:GetService("HttpService"):JSONEncode({ ping = true, id = lp.UserId, name = lp.Name, place = game.PlaceId, job = game.JobId }) end)
+	if not ok then return end
+	local status, resp = FIX.http({ url = FIX.webUrl("/api/run"), method = "POST", headers = { ["Content-Type"] = "application/json" }, body = body })
+	if status == 200 then FIX.showPsa(FIX.jsonOf(resp)) end
+end
+
+function FIX.runLoop()
+	if FIX.runLooping then return end
+	FIX.runLooping = true
+	task.spawn(function()
+		while not FIX.dead do
+			for _ = 1, 80 do
+				task.wait(1)
+				if FIX.dead then return end
+			end
+			if FIX.web.log then pcall(FIX.runPing) end
+		end
+	end)
 end
 
 ---------------------------------------------------------------- the intro
@@ -15550,6 +15601,101 @@ pcall(function()
 		end)
 	end)
 end)
+
+-- The trolling panel the user asked for: it makes its own floating ON/OFF button (a ScreenGui named "m"), separate from the Skyprint window. Open it from
+-- Options. Put a couple of Seat blocks on your build first, then press ON. This is the user's own snippet, kept as given; the script only opens it.
+function FIX.trollPanel()
+	local plr = game.Players.LocalPlayer
+	local rs = game:GetService("RunService")
+
+	pcall(function() getgenv().loop:Disconnect() end)
+	pcall(function() plr.PlayerGui.m:Destroy() end)
+
+	local sg = Instance.new("ScreenGui", plr.PlayerGui)
+	sg.Name = "m"
+
+	local f = Instance.new("Frame", sg)
+	f.Size = UDim2.new(0, 80, 0, 30)
+	f.Position = UDim2.new(0.5, -40, 0.7, 0)
+	f.BackgroundColor3 = Color3.fromRGB(67, 67, 67)
+	f.BorderSizePixel = 0
+	f.Active = true
+	f.Draggable = true
+
+	local btn = Instance.new("TextButton", f)
+	btn.Size = UDim2.new(1, 0, 1, 0)
+	btn.BackgroundColor3 = Color3.fromRGB(127, 127, 127)
+	btn.BorderSizePixel = 0
+	btn.Text = "OFF"
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.TextSize = 14
+
+	local on = false
+	local seats = {}
+	local jail = Vector3.new(-930, 535.4, -960)
+
+	btn.MouseButton1Click:Connect(function()
+		on = not on
+		if on then
+			btn.Text = "ON"
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+			seats = {}
+			local ac = workspace:FindFirstChild(plr.Name .. " Aircraft")
+			if ac then
+				for _, v in pairs(ac:GetDescendants()) do
+					if v.ClassName == "Seat" then
+						pcall(function() game.ReplicatedStorage.Remotes.UnanchorWelds:FireServer(v, "Break") end)
+						v.CanCollide = false
+						v.Massless = true
+						table.insert(seats, v)
+					end
+				end
+			end
+
+			getgenv().loop = rs.Heartbeat:Connect(function()
+				if not on then return end
+				local ac2 = workspace:FindFirstChild(plr.Name .. " Aircraft")
+				if not ac2 or #seats == 0 then return end
+
+				local tgs = {}
+				for _, p in pairs(game.Players:GetPlayers()) do
+					if p ~= plr and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+						if p.Character.HumanoidRootPart.Position.Y < 10000 then
+							table.insert(tgs, p)
+						end
+					end
+				end
+				if #tgs == 0 then return end
+
+				local tm = tick()
+				for i, s in pairs(seats) do
+					if s and s.Parent then
+						if s.Occupant then
+							s.CFrame = CFrame.new(jail + Vector3.new(i * 3, 0, 0))
+							s.Velocity = Vector3.zero
+						else
+							local tg = tgs[(i % #tgs) + 1].Character.HumanoidRootPart
+							local c = tg.Position + (tg.Velocity * 0.55)
+
+							local y = 1 - (i / #seats) * 2
+							local r = math.sqrt(1 - math.abs(y * y))
+							local th = 2.39996 * i + (tm * 20)
+							local off = Vector3.new(math.cos(th) * r, y, math.sin(th) * r) * 3
+
+							s.CFrame = CFrame.new(c + off, c)
+							s.Velocity = tg.Velocity
+						end
+					end
+				end
+			end)
+		else
+			btn.Text = "OFF"
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			pcall(function() getgenv().loop:Disconnect() end)
+		end
+	end)
+end
 
 ---------------------------------------------------------------- the game's pop-up window
 -- The game shows a window in the middle of the screen, over everything (the "Autumn Event" notice, a ScreenGui called UpdateMessage in

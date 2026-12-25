@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { FixServer } from "./server";
 
-type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; log?: boolean; invites: string; blocked: number };
+type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; log?: boolean; active?: boolean; psa?: string; invites: string; blocked: number };
 type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
 
 export function Owner() {
-  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false), [link, setLink] = useState<string>();
+  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false), [link, setLink] = useState<string>(), [psa, setPsa] = useState<string | null>(null);
   const ask = useCallback(async (body?: object, what = "load") => {
     setBusy(what); setWrong("");
     try {
@@ -67,6 +67,12 @@ export function Owner() {
         <label className="tick"><input type="checkbox" checked={bot!.people} disabled={!!busy} onChange={(e) => ask({ do: "set", people: e.target.checked }, "set")} />Other people can send builds in from the script and from this website</label>
         <label className="tick"><input type="checkbox" checked={bot!.ask} disabled={!!busy} onChange={(e) => ask({ do: "set", ask: e.target.checked }, "set")} />Ask me about my own library too, before it goes on the website</label>
         {bot!.log !== undefined && <label className="tick"><input type="checkbox" checked={bot!.log} disabled={!!busy} onChange={(e) => ask({ do: "set", log: e.target.checked }, "set")} />Show in the script-log channel who starts the script, with their Roblox name, executor and the server to join</label>}
+        {bot!.log && <p className="note">The <b>#on-now</b> channel keeps a live list of who is running the script right now. {bot!.active ? "It is set up." : "Run “Fix my server” below to add it."}</p>}
+        {bot!.log && <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "psa", psa: psa === null ? (bot!.psa ?? "") : psa }, "psa").then((ok) => ok && setPsa(null)); }}>
+          <input value={psa === null ? (bot!.psa ?? "") : psa} onChange={(e) => setPsa(e.target.value)} maxLength={300} placeholder="A short message everyone running the script sees once (a PSA)" aria-label="PSA for everyone running the script" />
+          <button type="submit" className="line" disabled={!!busy}>{busy === "psa" ? "Sending" : (bot!.psa ? "Change it" : "Show this")}</button>
+          {bot!.psa && <button type="button" className="line" disabled={!!busy} onClick={() => ask({ do: "psa", psa: "" }, "psa").then((ok) => ok && setPsa(null))}>Clear</button>}
+        </form>}
         <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "channel", channel }, "channel"); }}>
           <select value={channel || bot!.channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel for new builds">{where.map((g) => <optgroup key={g.id} label={g.name}>{g.channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}</optgroup>)}</select>
           <button type="submit" className="line" disabled={!!busy || !channel || channel === bot!.channel}>{busy === "channel" ? "Trying it" : "Move there"}</button>

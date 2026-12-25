@@ -1,7 +1,8 @@
 // Who starts the script, while the owner has that on: one message each in the staff's channel on Discord, with what the staff needs to know them again
 // and to join them. The script, its README and the script page say that this happens. Nothing of it is kept on the website. It is what a script on
 // somebody's computer says about itself, so it can be made up; only that the account exists and has that name is checked with Roblox.
-import { DiscordError, bot, change, settings } from "./discord.ts";
+import { DiscordError, bot, change, settings, type Settings } from "./discord.ts";
+import { mark, refresh } from "./presence.ts";
 import { SITE } from "./links.ts";
 import { Refused } from "./site.ts";
 
@@ -37,14 +38,17 @@ async function account(id: number): Promise<{ name?: string; display?: string; s
 const last = new Map<string, number>(), often = new Map<string, number[]>(); // for as long as this server lives
 const plain = (s: string) => s.replace(/([\\*_~`|>#\[\]()<@:-])/g, "\\$1");
 /** One start of the script. `from`: a short number for where it came from (see senderOf), so that nobody can fill the channel. */
-export async function logRun(raw: unknown, from: string): Promise<{ shown: boolean }> {
+export async function logRun(raw: unknown, from: string): Promise<{ shown: boolean; psa?: Settings["psa"] }> {
   const s = await settings(), channel = s?.server?.runs;
   if (!s?.guild || !channel || s.log === false) throw new Refused(403, "There is no log at the moment.");
   const r = readRun(raw), now = Date.now(), lately = (often.get(from) ?? []).filter((t) => now - t < 60_000), key = `${r.id}|${r.job}`;
   if (lately.length >= 5) throw new Refused(429, "That was a lot in one minute.");
   if (often.size > 500) often.clear();
   often.set(from, [...lately, now]);
-  if (now - (last.get(key) ?? 0) < 600_000) return { shown: false }; // (the same person started it again in the same server)
+  // they are on now, whether or not this exact start goes in the log
+  await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
+  await refresh(s).catch(() => {});
+  if (now - (last.get(key) ?? 0) < 600_000) return { shown: false, psa: s.psa }; // (the same person started it again in the same server)
   if (last.size > 2000) last.clear();
   const a = await account(r.id);
   if (a.gone || (a.name && a.name.toLowerCase() !== r.name.toLowerCase())) throw new Refused(400, "That is no Roblox account.");
@@ -63,11 +67,27 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
   };
   const link = (label: string, url: string) => ({ type: 2, style: 5, label, url });
   try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [link("Join their server", joinUrl(r.place, r.job)), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
+  // falls through to the shared return below
   catch (e) {
     last.delete(key);
     // (the channel was deleted: then nobody is asked in the script any more either)
     if (e instanceof DiscordError && e.status === 404) { await change((x) => x && x.server?.runs === channel ? { ...x, server: { ...x.server, runs: undefined } } : x); throw new Refused(403, "There is no log at the moment."); }
     throw e;
   }
-  return { shown: true };
+  return { shown: true, psa: s.psa };
+}
+
+/** A light ping while the script runs: it keeps the "on now" list right and carries any PSA the owner set. No Roblox lookup, so it stays cheap to call often. */
+export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Settings["psa"] }> {
+  const s = await settings();
+  if (!s?.guild || s.log === false) return {};
+  const now = Date.now(), lately = (often.get(from) ?? []).filter((t) => now - t < 60_000);
+  if (lately.length >= 8) return { psa: s.psa }; // too chatty: still answer, but do not track this one
+  if (often.size > 500) often.clear();
+  often.set(from, [...lately, now]);
+  let r: Run;
+  try { r = readRun(raw); } catch { return { psa: s.psa }; }
+  await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
+  await refresh(s).catch(() => {});
+  return { psa: s.psa };
 }

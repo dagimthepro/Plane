@@ -44,6 +44,7 @@ export const KNOWN = {
   staff: { match: ["staff-chat", "staff", "admin-chat", "mod-chat"], emoji: "⭐", name: "staff-chat", topic: "Only the staff can read this.", kind: "staff", near: ["logs"] },
   logs: { match: ["logs", "log", "bot-logs"], emoji: "📋", name: "logs", topic: "New builds to allow or decline, and new tickets.", kind: "staff", near: ["staff"] },
   runs: { match: ["script-log", "script-logs", "executions"], emoji: "📡", name: "script-log", topic: "Who started Skyprint, and where to join them.", kind: "staff", near: ["logs", "staff"], make: true },
+  active: { match: ["on-now", "active-now", "online-now", "live-now"], emoji: "🟢", name: "on-now", topic: "Who is running Skyprint right now. One message, kept up to date on its own.", kind: "staff", near: ["runs", "logs", "staff"], make: true },
 } satisfies Record<string, Known>;
 export type Key = keyof typeof KNOWN;
 const KEYS = Object.keys(KNOWN) as Key[], know = (k: Key): Known => KNOWN[k];
@@ -123,7 +124,7 @@ function reading(l: Live, ticket: boolean, c?: Channel): Edit {
   };
 }
 /** The staff's own channels: known by their name, or because they are in the staff's category. */
-const forStaff = (l: Live, is: Which) => l.channels.filter((c) => c === is.staff || c === is.logs || c === is.runs || staffName.test(c.name.replace(/[^\x20-\x7e]+/g, " ")) || (c.parent_id && staffName.test(l.channels.find((x) => x.id === c.parent_id)?.name ?? "")));
+const forStaff = (l: Live, is: Which) => l.channels.filter((c) => c === is.staff || c === is.logs || c === is.runs || c === is.active || staffName.test(c.name.replace(/[^\x20-\x7e]+/g, " ")) || (c.parent_id && staffName.test(l.channels.find((x) => x.id === c.parent_id)?.name ?? "")));
 /** Only the staff and the bots see it. */
 function hidden(l: Live, c?: Channel, text = true): Edit {
   const own = ofBot(l), can = text ? P.VIEW | P.SEND | P.HISTORY : P.VIEW, them = [...staffRoles(l), ...otherBots(l)].filter((r) => !has(r, P.ADMIN));
@@ -378,7 +379,7 @@ export async function fix(wanted: string[]): Promise<Done[]> {
   for (const { text, act } of locks) if (act.do === "edit") await attempt(text, async () => { if (!button || !ids.member) throw new Error("Not done, because the Verify button is not there."); await settle(act.id, {}, l.channels.find((x) => x.id === act.id)?.permission_overwrites, act.edit); });
   // (last: the bot itself may have one of these rights only because everybody has it)
   for (const { text, act } of steps) if (act.do === "everyone") await attempt(text, () => bot(s, "PATCH", `${g}/roles/${s.guild}`, { permissions: act.permissions }));
-  await change((x) => x && { ...x, server: { ...saved, feed: is.builds?.id ?? saved.feed, runs: is.runs?.id ?? saved.runs, ticket: is.ticket?.id ?? saved.ticket, staff: staffRoles(l).map((r) => r.id).slice(0, 5) } });
+  await change((x) => x && { ...x, server: { ...saved, feed: is.builds?.id ?? saved.feed, runs: is.runs?.id ?? saved.runs, active: is.active?.id ?? saved.active, ticket: is.ticket?.id ?? saved.ticket, staff: staffRoles(l).map((r) => r.id).slice(0, 5) } });
   return done;
 }
 
