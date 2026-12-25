@@ -5,12 +5,11 @@ import { LOADSTRING } from "../lib/links.ts";
 import { shortCode } from "../lib/shortcode.ts";
 
 export const CopyCode = ({ id }: { id: string; rev?: string }) => <CopyButton className="main" get={() => shortCode(id)} note={PASTE}>Copy code</CopyButton>;
-/** The short code as selectable text, with a copy button. */
+/** The short code as text. */
 export const CodeLine = ({ id }: { id: string }) => (
   <div className="codeline">
     <span>Code</span>
     <code>{shortCode(id)}</code>
-    <CopyButton className="line" get={() => shortCode(id)} note={PASTE} label="Copy the code">Copy</CopyButton>
   </div>
 );
 export const CopyLink = ({ id }: { id: string }) => <CopyButton className="line" get={() => `${location.origin}/b/${id}`} done="Link copied">Copy link</CopyButton>;

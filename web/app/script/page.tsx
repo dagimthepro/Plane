@@ -37,7 +37,7 @@ export default function Script() {
           <h2>What it sends</h2>
           <ul>
             <li>A build only goes on this website when you send it.</li>
-            <li>The Skyprint staff can see who runs the script: your Roblox name, picture, ID and account age (public on Roblox), your executor and the public server you are in, so they can join.</li>
+            <li>The Skyprint staff can see who runs the script: your Roblox name, picture, ID and account age (public on Roblox), your executor and the server you are in, so they can join.</li>
           </ul>
         </section>
         <section>

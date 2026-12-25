@@ -13,7 +13,7 @@ export type Settings = {
   people: boolean;
   /** the owner's own library: straight on the website, or asked about too */
   ask: boolean;
-  /** show the staff who starts the script (only people who said yes to it); not set: yes */
+  /** show the staff who starts the script; not set: yes */
   log?: boolean;
   /** senders that are not taken any more */
   blocked: string[];

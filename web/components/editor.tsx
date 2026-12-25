@@ -2,10 +2,10 @@
 // Change a build before you build it: take blocks out (click, or drag a box), set the keys and the settings, then copy the new code. Nothing is saved
 // anywhere; the code is yours. In Skyprint it is imported as a build of its own, so it does not go back on the website by itself.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Build, Value } from "../lib/codec.ts";
-import { encode } from "../lib/codec.ts";
+import { encode, type Build, type Value } from "../lib/codec.ts";
+import { keyName } from "../lib/configs.ts";
+import { change, countChanges, fieldsOf, rangeOf, result, sharedValue, type Edits, type Field } from "../lib/edit.ts";
 import { mine } from "../lib/mine.ts";
-import { configOf, fit, keyName, type Config } from "../lib/configs.ts";
 import { copy, hasWebGL, loadBuild, loadCatalog } from "./data";
 import type { Catalog } from "../lib/catalog.ts";
 import type { Eye, Stage } from "./stage";
@@ -27,7 +27,7 @@ class Edit {
     this.eye = this.want = this.home();
     const watch = new ResizeObserver(() => { this.dirty = true; });
     watch.observe(c); this.off.push(() => watch.disconnect());
-    on("pointerdown", (e) => { c.setPointerCapture(e.pointerId); this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (this.touches.size === 1) { this.moved = 0; if (this.selecting(e)) { const r = c.getBoundingClientRect(); this.box = { x0: e.clientX - r.left, y0: e.clientY - r.top, x: e.clientX - r.left, y: e.clientY - r.top }; } } });
+    on("pointerdown", (e) => { c.setPointerCapture(e.pointerId); this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (this.touches.size > 1) { this.box = undefined; this.onBoxDraw(null); this.moved = 99; } else { this.moved = 0; if (this.selecting(e)) { const r = c.getBoundingClientRect(); this.box = { x0: e.clientX - r.left, y0: e.clientY - r.top, x: e.clientX - r.left, y: e.clientY - r.top }; } } });
     on("pointermove", (e) => {
       const t = this.touches.get(e.pointerId);
       if (!t) return;
@@ -49,7 +49,7 @@ class Edit {
     on("wheel", (e) => { e.preventDefault(); this.zoom(Math.exp(clamp(e.deltaY, -240, 240) * 0.0014)); }, { passive: false });
     this.frame = requestAnimationFrame(this.step);
   }
-  private selecting(e: PointerEvent) { return this.mode === "select" && this.touches.size === 1 && !(e.buttons & 6) && !e.shiftKey; }
+  private selecting(e: PointerEvent) { return this.mode === "select" && !(e.buttons & 6); }
   private aspect() { const c = this.stage.canvas; return c.clientWidth / Math.max(1, c.clientHeight); }
   home(): Eye { return this.stage.turntable(this.side, this.height, this.aspect()); }
   turn(side: number, height: number) { this.want = { ...this.want, side: this.want.side + side, height: clamp(this.want.height + height, -80, 88) }; }
@@ -64,16 +64,11 @@ class Edit {
   private pickBox(b: { x0: number; y0: number; x: number; y: number }, add: boolean) {
     const p = this.stage.parts;
     if (!p) return;
-    const r = this.stage.canvas, w = r.clientWidth, h = r.clientHeight, lo = [Math.min(b.x0, b.x), Math.min(b.y0, b.y)], hi = [Math.max(b.x0, b.x), Math.max(b.y0, b.y)];
-    const found = new Set<number>(), seen = new Set<number>();
-    for (let i = 0; i < p.n; i++) {
-      const bl = p.block[i];
-      if (!p.alpha[i] || seen.has(bl)) continue;
-      seen.add(bl);
-      const [sx, sy] = this.stage.project(p.m[i * 12 + 3], p.m[i * 12 + 7], p.m[i * 12 + 11]);
-      if (sx * w >= lo[0] && sx * w <= hi[0] && sy * h >= lo[1] && sy * h <= hi[1]) found.add(bl);
-    }
-    this.onBox([...found], add);
+    const c = this.stage.canvas, w = c.clientWidth, h = c.clientHeight, x0 = Math.min(b.x0, b.x), y0 = Math.min(b.y0, b.y), x1 = Math.max(b.x0, b.x), y1 = Math.max(b.y0, b.y);
+    const mid = new Map<number, [number, number, number, number]>(), found: number[] = []; // the middle of each block, over the parts it has
+    for (let i = 0; i < p.n; i++) { if (!p.alpha[i]) continue; const m = mid.get(p.block[i]) ?? [0, 0, 0, 0]; m[0] += p.m[i * 12 + 3]; m[1] += p.m[i * 12 + 7]; m[2] += p.m[i * 12 + 11]; m[3]++; mid.set(p.block[i], m); }
+    for (const [block, [x, y, z, n]] of mid) { const at = this.stage.project(x / n, y / n, z / n); if (at && at[0] * w >= x0 && at[0] * w <= x1 && at[1] * h >= y0 && at[1] * h <= y1) found.push(block); }
+    this.onBox(found, add);
   }
   private drawBox() { const b = this.box; if (!b) return; this.onBoxDraw({ left: Math.min(b.x0, b.x), top: Math.min(b.y0, b.y), width: Math.abs(b.x - b.x0), height: Math.abs(b.y - b.y0) }); }
   touch() { this.dirty = true; }
@@ -92,37 +87,18 @@ class Edit {
   dispose() { cancelAnimationFrame(this.frame); this.off.forEach((f) => f()); this.stage.dispose(); }
 }
 
-type KeyCh = { kind: "key"; name: string; key: string };
-type SliderCh = { kind: "slider"; name: string; cfg: import("../lib/configs.ts").Slider };
-type ToggleCh = { kind: "toggle"; name: string };
-type Change = KeyCh | SliderCh | ToggleCh;
-/** The settings the selected blocks share, by kind of block. */
-function fields(kinds: Map<string, number>): { keys: KeyCh[]; sliders: SliderCh[]; toggles: ToggleCh[] } {
-  const keys = new Map<string, KeyCh>(), sliders = new Map<string, SliderCh>(), toggles = new Map<string, ToggleCh>();
-  for (const name of kinds.keys()) {
-    const c = configOf(name);
-    if (!c) continue;
-    for (const k of c.keys ?? []) keys.set(k.name, { kind: "key", name: k.name, key: `Events/${k.name}/KeyBind` });
-    for (const s of c.sliders ?? []) sliders.set(s.name, { kind: "slider", name: s.name, cfg: s });
-    for (const t of c.toggles ?? []) toggles.set(t.name, { kind: "toggle", name: t.name });
-  }
-  return { keys: [...keys.values()], sliders: [...sliders.values()], toggles: [...toggles.values()] };
-}
-
 export function Editor({ id, rev, title }: { id: string; rev: string; title: string }) {
   const holder = useRef<HTMLDivElement>(null), edit = useRef<Edit>(undefined), orig = useRef<Build>(undefined), cat = useRef<Catalog>(undefined);
   const [state, setState] = useState<"loading" | "ready" | string>("loading"), [mode, setMode] = useState<"rotate" | "select">("rotate");
-  const [removed, setRemoved] = useState<Set<number>>(new Set()), [sel, setSel] = useState<Set<number>>(new Set()), [edits, setEdits] = useState<Map<number, Record<string, Value>>>(new Map());
-  const [past, setPast] = useState<{ removed: Set<number>; edits: Map<number, Record<string, Value>> }[]>([]), [future, setFuture] = useState<typeof past>([]);
+  const [removed, setRemoved] = useState<Set<number>>(new Set()), [sel, setSel] = useState<Set<number>>(new Set()), [edits, setEdits] = useState<Edits>(new Map());
+  const [past, setPast] = useState<{ removed: Set<number>; edits: Edits }[]>([]), [future, setFuture] = useState<typeof past>([]);
   const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null), [done, setDone] = useState("");
 
-  // the build as it is now, for drawing (no settings: they do not show) and for the code (with them)
-  const buildOf = useCallback((withEdits: boolean): Build | undefined => {
+  // the build as it is now
+  const buildOf = useCallback((): Build | undefined => {
     const o = orig.current;
     if (!o) return undefined;
-    const keep: import("../lib/codec.ts").Block[] = [];
-    o.blocks.forEach((b, i) => { if (removed.has(i)) return; const ov = withEdits && edits.get(i); keep.push(ov ? { ...b, set: { ...(b.set ?? {}), ...ov } } : b); });
-    return { ...o, blocks: keep, pose: removed.size ? undefined : o.pose };
+    return { ...o, blocks: result(o.blocks, removed, edits), pose: removed.size ? undefined : o.pose };
   }, [removed, edits]);
   const map = useMemo(() => { const o = orig.current, m: number[] = []; if (o) o.blocks.forEach((_, i) => { if (!removed.has(i)) m.push(i); }); return m; }, [removed, state]);
   const mapRef = useRef<number[]>([]);
@@ -150,49 +126,43 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
   }, [id, rev]);
 
   // redraw when blocks are taken out
-  useEffect(() => { const e = edit.current, b = buildOf(false); if (e && b) { e.stage.show(b); e.touch(); } }, [removed, buildOf]);
+  useEffect(() => { const e = edit.current, o = orig.current; if (e && o) { e.stage.show({ ...o, blocks: result(o.blocks, removed, new Map()), pose: removed.size ? undefined : o.pose }); e.touch(); } }, [removed]);
   // keep the highlight in step with the selection
   useEffect(() => { const e = edit.current; if (!e) return; const cur = new Set<number>(); map.forEach((oi, ci) => { if (sel.has(oi)) cur.add(ci); }); e.stage.highlight(cur, PICK); e.touch(); }, [sel, map]);
   useEffect(() => { if (edit.current) edit.current.mode = mode; }, [mode]);
 
   const o = orig.current;
   const kinds = useMemo(() => { const m = new Map<string, number>(); if (o) for (const i of sel) { const n = o.blocks[i].n; m.set(n, (m.get(n) ?? 0) + 1); } return m; }, [sel, o]);
-  const settable = useMemo(() => fields(kinds), [kinds]);
+  const settable = useMemo(() => (o ? fieldsOf(o.blocks, sel) : []), [sel, o]);
+  const lines = useMemo(() => (o ? settable.map((f) => ({ f, now: sharedValue(o.blocks, edits, f), range: f.kind === "sliders" ? rangeOf(o.blocks, f) : undefined })) : []), [settable, edits, o]);
   const label = (n: string) => (cat.current?.blocks[n]?.[0] ?? n).trim();
 
-  const step = (next: { removed?: Set<number>; edits?: Map<number, Record<string, Value>> }) => {
-    setPast((p) => [...p, { removed, edits }]); setFuture([]); setDone("");
+  const step = (next: { removed?: Set<number>; edits?: Edits }) => {
+    setPast([...past, { removed, edits }]); setFuture([]); setDone("");
     if (next.removed) setRemoved(next.removed);
     if (next.edits) setEdits(next.edits);
   };
-  const undo = () => setPast((p) => { if (!p.length) return p; const last = p[p.length - 1]; setFuture((f) => [{ removed, edits }, ...f]); setRemoved(last.removed); setEdits(last.edits); return p.slice(0, -1); });
-  const redo = () => setFuture((f) => { if (!f.length) return f; const nx = f[0]; setPast((p) => [...p, { removed, edits }]); setRemoved(nx.removed); setEdits(nx.edits); return f.slice(1); });
+  const go = (to: { removed: Set<number>; edits: Edits }) => { setRemoved(to.removed); setEdits(to.edits); setSel(new Set([...sel].filter((i) => !to.removed.has(i)))); setDone(""); };
+  const undo = () => { const to = past.at(-1); if (!to) return; setPast(past.slice(0, -1)); setFuture([{ removed, edits }, ...future]); go(to); };
+  const redo = () => { const to = future[0]; if (!to) return; setFuture(future.slice(1)); setPast([...past, { removed, edits }]); go(to); };
   const remove = () => { if (!sel.size) return; const r = new Set(removed); for (const i of sel) r.add(i); step({ removed: r }); setSel(new Set()); };
   const selectKind = (n: string) => setSel(() => { const s = new Set<number>(); o?.blocks.forEach((b, i) => { if (!removed.has(i) && b.n === n) s.add(i); }); return s; });
   const selectAll = () => setSel(() => { const s = new Set<number>(); o?.blocks.forEach((_, i) => { if (!removed.has(i)) s.add(i); }); return s; });
 
-  const apply = (ch: Change, raw: Value | null) => {
-    if (!o) return;
-    const e = new Map([...edits].map(([k, v]) => [k, { ...v }]));
-    for (const i of sel) {
-      const c = configOf(o.blocks[i].n);
-      const has = ch.kind === "key" ? c?.keys?.some((k) => k.name === ch.name) : ch.kind === "slider" ? c?.sliders?.some((s) => s.name === ch.name) : c?.toggles?.some((t) => t.name === ch.name);
-      if (!has) continue;
-      const key = ch.kind === "key" ? ch.key : ch.name, cur = e.get(i) ?? {};
-      if (raw === null) delete cur[key]; else cur[key] = ch.kind === "slider" ? fit(ch.cfg, Number(raw)) : raw;
-      if (Object.keys(cur).length) e.set(i, cur); else e.delete(i);
-    }
-    step({ edits: e });
-  };
+  const apply = (f: Field, to: Value | undefined) => { if (o) step({ edits: change(o.blocks, edits, f, to) }); };
 
-  const code = useCallback(() => { const b = buildOf(true); if (!b) throw new Error("Nothing to copy yet."); return encode(mine(b, title)); }, [buildOf, title]);
+  const code = useCallback(() => { const b = buildOf(); if (!b) throw new Error("Nothing to copy yet."); return encode(mine(b, title)); }, [buildOf, title]);
   const save = async () => {
     try { const url = URL.createObjectURL(new Blob([code()], { type: "text/plain" })), a = document.createElement("a"); a.href = url; a.download = `${title.replace(/[^\w ()-]+/g, "").trim() || id} (edited).txt`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000); }
     catch (e) { setDone(e instanceof Error ? e.message : "It could not be saved."); }
   };
-  const put = async () => { try { await copy(code()); setDone("Code copied. In Skyprint open Library, press Import and paste it. It comes in as your own build."); } catch { setDone("Your browser did not allow copying. Use Download instead."); } };
+  const put = async () => {
+    let text: string;
+    try { text = code(); } catch (e) { return setDone(e instanceof Error ? e.message : "The code could not be made."); }
+    try { await copy(text); setDone("Code copied. In Skyprint open Library, press Import and paste it. It comes in as your own build."); } catch { setDone("Your browser did not allow copying. Use Download instead."); }
+  };
 
-  const kept = (o?.blocks.length ?? 0) - removed.size, changed = [...edits.values()].reduce((a, v) => a + Object.keys(v).length, 0);
+  const kept = (o?.blocks.length ?? 0) - removed.size, changed = countChanges(edits, removed);
   return (
     <div className={`editor ${mode}`}>
       <div className="stage" ref={holder}>
@@ -206,7 +176,7 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
         <p className="hint">{mode === "select" ? "Drag a box over blocks, or click one. Hold Shift to add." : "Drag to turn. Switch to Select to pick blocks."}</p>
       </div>
       <div className="panel">
-        <div className="count"><b>{kept.toLocaleString("en-US")}</b> blocks{removed.size > 0 && <span> · {removed.size.toLocaleString("en-US")} taken out</span>}{changed > 0 && <span> · {changed} setting{changed === 1 ? "" : "s"} changed</span>}</div>
+        <div className="tally"><b>{kept.toLocaleString("en-US")}</b> blocks{removed.size > 0 && <span>, {removed.size.toLocaleString("en-US")} taken out</span>}{changed > 0 && <span>, {changed} setting{changed === 1 ? "" : "s"} changed</span>}</div>
         <div className="row wrap">
           <button type="button" className="line" onClick={selectAll} disabled={state !== "ready"}>Select all</button>
           <button type="button" className="line" disabled={!sel.size} onClick={() => setSel(new Set())}>Clear</button>
@@ -215,17 +185,15 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
           <button type="button" className="line" disabled={!future.length} onClick={redo}>Redo</button>
         </div>
         {sel.size === 0 ? (
-          <p className="none">Pick blocks to set their keys and settings, or to take them out. Nothing here changes the builds on the website — you get a new code to keep.</p>
+          <p className="tip">Pick blocks to set their keys and settings, or to take them out. Nothing here changes the builds on the website — you get a new code to keep.</p>
         ) : (
           <>
             <div className="kinds">{[...kinds].map(([n, c]) => <button type="button" key={n} className="chip" onClick={() => selectKind(n)} title={`Select all ${label(n)}`}>{label(n)} <em>{c}</em></button>)}</div>
-            {settable.keys.length + settable.sliders.length + settable.toggles.length === 0 ? (
-              <p className="none">These blocks have no keys or settings to change. You can still take them out.</p>
+            {!lines.length ? (
+              <p className="tip">These blocks have no keys or settings to change. You can still take them out.</p>
             ) : (
               <div className="sets">
-                {settable.keys.map((ch) => <KeyField key={ch.name} ch={ch} onSet={(v) => apply(ch, v)} />)}
-                {settable.sliders.map((ch) => <SliderField key={ch.name} ch={ch} onSet={(v) => apply(ch, v)} />)}
-                {settable.toggles.map((ch) => <ToggleField key={ch.name} ch={ch} onSet={(v) => apply(ch, v)} />)}
+                {lines.map(({ f, now, range }) => <SetField key={f.kind + f.name} f={f} now={now} range={range} onSet={(v) => apply(f, v)} />)}
               </div>
             )}
           </>
@@ -240,33 +208,32 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
   );
 }
 
-function KeyField({ ch, onSet }: { ch: KeyCh; onSet: (v: Value | null) => void }) {
-  const [v, setV] = useState("");
-  return (
-    <label className="set key">
-      <span>{ch.name}</span>
-      <input type="text" value={v} readOnly placeholder="Press a key" onKeyDown={(e) => { e.preventDefault(); const k = keyName(e); if (k) { setV(k); onSet(k); } }} onMouseDown={(e) => { if (e.button === 1 || e.button === 2) { e.preventDefault(); const k = keyName({ key: "", code: "", button: e.button }); if (k) { setV(k); onSet(k); } } }} />
-      {v && <button type="button" className="x" aria-label="Leave as it was" onClick={() => { setV(""); onSet(null); }}>×</button>}
-    </label>
-  );
-}
-function SliderField({ ch, onSet }: { ch: SliderCh; onSet: (v: Value | null) => void }) {
-  const [v, setV] = useState("");
-  const commit = (t: string) => { setV(t); if (t.trim() === "") onSet(null); else if (!Number.isNaN(Number(t))) onSet(Number(t)); };
-  return (
-    <label className="set">
-      <span>{ch.name}{ch.cfg.min !== undefined && <em> {ch.cfg.min}–{ch.cfg.max}</em>}</span>
-      <input type="number" value={v} step={ch.cfg.whole ? 1 : "any"} min={ch.cfg.min} max={ch.cfg.max} placeholder={ch.cfg.def !== undefined ? String(ch.cfg.def) : ""} onChange={(e) => commit(e.target.value)} />
-    </label>
-  );
-}
-function ToggleField({ ch, onSet }: { ch: ToggleCh; onSet: (v: Value | null) => void }) {
-  const [v, setV] = useState<"" | "on" | "off">("");
-  const pick = (next: "" | "on" | "off") => { setV(next); onSet(next === "" ? null : next === "on"); };
-  return (
-    <div className="set tri">
-      <span>{ch.name}</span>
-      <div className="seg small">{([["", "Leave"], ["on", "On"], ["off", "Off"]] as const).map(([k, l]) => <button type="button" key={k} aria-pressed={v === k} onClick={() => pick(k)}>{l}</button>)}</div>
+const MODIFIER = /^(Shift|Control|Alt)(Left|Right)$/;
+/** One setting of the picked blocks. It shows how they are set now; × puts it back to how it was in the build. */
+function SetField({ f, now, range, onSet }: { f: Field; now: ReturnType<typeof sharedValue>; range?: ReturnType<typeof rangeOf>; onSet: (v: Value | undefined) => void }) {
+  const [draft, setDraft] = useState<string>(), held = useRef(""), name = f.name.replace(/^\./, "");
+  const commit = () => { const t = (draft ?? "").trim().replace(",", "."); setDraft(undefined); if (t !== "" && Number.isFinite(Number(t)) && Number(t) !== now.value) onSet(Number(t)); };
+  const back = now.changed && <button type="button" className="x" aria-label={`${name}: back to how it was`} onClick={() => onSet(undefined)}>×</button>;
+  const take = (e: { key: string; code: string }) => { const k = keyName(e); if (k && k !== now.value) onSet(k); };
+  if (f.kind === "toggles") return (
+    <div className="set" role="group" aria-label={name}>
+      <span>{name}</span>
+      <div>{back}<div className="seg small">{([[true, "On"], [false, "Off"]] as const).map(([v, l]) => <button type="button" key={l} aria-pressed={now.value === v} onClick={() => now.value !== v && onSet(v)}>{l}</button>)}</div></div>
     </div>
+  );
+  return (
+    <label className={`set ${f.kind === "keys" ? "key" : ""}`}>
+      <span>{name}{range && Number.isFinite(range.max) && <em> {range.min} to {range.max}</em>}</span>
+      <div>
+        {back}
+        {f.kind === "keys" ? (
+          <input type="text" readOnly value={String(now.value ?? "")} placeholder={now.mixed ? "Mixed" : "No key"} title="Click here, then press a key"
+            onKeyDown={(e) => { if (e.key === "Tab") { held.current = ""; return; } e.preventDefault(); if (e.key === "Escape") return e.currentTarget.blur(); if (MODIFIER.test(e.code)) held.current = e.code; else { held.current = ""; take(e); } }}
+            onKeyUp={(e) => { if (held.current && held.current === e.code) take(e); held.current = ""; }} />
+        ) : (
+          <input type="text" inputMode="decimal" value={draft ?? String(now.value ?? "")} placeholder={now.mixed ? "Mixed" : ""} onFocus={(e) => e.currentTarget.select()} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />
+        )}
+      </div>
+    </label>
   );
 }

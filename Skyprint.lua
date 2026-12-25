@@ -1,4 +1,4 @@
--- Skyprint 4.5, the auto-cloner for Plane Crazy.
+-- Skyprint 4.6, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -13,6 +13,10 @@
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
 --
+-- New in 4.6
+--   * A build that you change on the website a second time: what you set back there is set back in your library too, instead of keeping the first change.
+--   * While the website's owner has the list of starts on, the first screen says in one line that the Skyprint staff can see who uses the script and where.
+--
 -- New in 4.5
 --   * Import also takes a short code. On the website "Copy code" now gives the build's eight-character code (like 22DE8935) instead of the whole long string;
 --     paste that, the "#"/"SKY-" forms, or the build's link into Import and the script loads the rest from the website. A full pasted code still works offline.
@@ -20,7 +24,7 @@
 -- New in 4.4
 --   * "Send to website" puts a player's build (or your own plot) on the website without saving it in your library. It only asks for a name.
 --   * When the owner of the website turns it on, the staff of the Skyprint Discord see who starts the script (Roblox name, picture, ID, executor and the
---     public server), so they can help and come along.
+--     server), so they can help and come along.
 --   * Builds that you change on the website (keys, settings, blocks taken out) are imported as a build of their own, next to the one they come from, and
 --     stay with you: they do not go back on the website by themselves.
 --
@@ -2250,7 +2254,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.5"
+FIX.VERSION = "4.6"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -3025,7 +3029,8 @@ function FIX.libSave(snap)
 		-- value says so), and the spawned shape when that copy has none.
 		local cols = #have.records == #snap.records and FIX.colorCount(snap) > 0 and not FIX.colorSame(have, snap)
 		-- (your own plot over an older save of it: what was set back to the standard since is standard again)
-		local again = snap.full and have.source == snap.source
+		-- (the same for a build changed on the website: the code that comes in last says how all of it is set)
+		local again = (snap.full or snap.source == FIX.EDITED) and have.source == snap.source
 		local sets = false
 		if #have.records == #snap.records then
 			for i, r in ipairs(snap.records) do
@@ -6924,9 +6929,14 @@ function FIX.buildUI()
 	local altB = button(stops[2].o, "Paint with the camera", 0, 101, 160, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
 	local laterB = button(stops[1].o, "Not now", 0, 101, 100, 22, 13, "quiet", { TextXAlignment = Enum.TextXAlignment.Left })
 	local keysL = label(main, "", 16, STEP.Y + 68, PW - 32, 13, "regular", C.haze, { Name = "Keys", RichText = true, TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
-		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(PW - 32, 44) })
+		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(PW - 32, 62) })
 	local function key(k, does) return ("<b><font color=\"#F6F3FF\">%s</font></b> %s"):format(k, does) end
-	keysL.Text = "While it builds: " .. key("Home", "pauses and goes on") .. ", " .. key("End", "stops") .. ", " .. key("Page Down", "skips this block") .. ".\n" .. key("Insert", "hides this window and brings it back") .. "."
+	function ui.keysLook() -- (and, while the website's owner has the list of starts on, that there is one)
+		keepIdentity()
+		keysL.Text = "While it builds: " .. key("Home", "pauses and goes on") .. ", " .. key("End", "stops") .. ", " .. key("Page Down", "skips this block") .. ".\n" .. key("Insert", "hides this window and brings it back") .. "."
+			.. (FIX.web and FIX.web.log and "\nThe Skyprint staff can see that you use it, and which server you are in." or "")
+	end
+	ui.keysLook()
 	-- `now`: the number of the step that comes next (nil: they are all the same width)
 	local function setRoom(now, quick)
 		local all, x = PW - 32 - 2 * STEP.GAP, 16
@@ -7819,6 +7829,7 @@ function FIX.buildUI()
 	-- What is known about your own builds there.
 	function ui.webLook()
 		keepIdentity()
+		ui.keysLook()
 		ui.libLook()
 		ui.webLink()
 		local mine = FIX.web.key ~= nil
@@ -14417,17 +14428,17 @@ end
 ---- who starts the script
 -- The website's owner can have a list of who starts the script, in a channel that only the staff of their Discord sees: for helping, and to come along.
 -- The owner turns it on or off on their /owner page (w.log). When it is on, every start of the script is sent, once. What is sent is the player's own
--- Roblox name, picture, ID and account age (all public on Roblox), their executor, and the public server they are in, so the staff can join them.
+-- Roblox name, picture, ID and account age (all public on Roblox), their executor, and the server they are in, so the staff can join them.
+-- (A script can't see whether a server is private: Roblox only tells the server itself.) The window's first screen says so in one line: see ui.keysLook.
 function FIX.runInfo()
 	local Players = game:GetService("Players")
 	local info = { v = 1, id = lp.UserId, name = lp.Name, display = lp.DisplayName, age = lp.AccountAge, skyprint = FIX.VERSION, game = game.PlaceVersion, place = game.PlaceId,
-		job = game.JobId, players = #Players:GetPlayers(), max = Players.MaxPlayers, starts = FIX.settings.starts, closed = false, device = "PC" }
+		job = game.JobId, players = #Players:GetPlayers(), max = Players.MaxPlayers, starts = FIX.settings.starts, device = "PC" }
 	pcall(function()
 		local ask = env.identifyexecutor or env.getexecutorname
 		local name, version = ask()
 		info.executor = (tostring(name or "") .. " " .. tostring(version or "")):match("^%s*(.-)%s*$")
 	end)
-	pcall(function() info.closed = type(game.PrivateServerId) == "string" and game.PrivateServerId ~= "" end)
 	pcall(function()
 		local input = game:GetService("UserInputService")
 		if game:GetService("GuiService"):IsTenFootInterface() == true then info.device = "Console" elseif input.TouchEnabled == true and not input.KeyboardEnabled then info.device = "Phone or tablet" end

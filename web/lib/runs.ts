@@ -1,12 +1,13 @@
-// Who starts the script. Only people who said yes to that in the script are sent here: one message each in the staff's channel on Discord, with
-// what the staff needs to know them again and to join them. Nothing of it is kept on the website.
+// Who starts the script, while the owner has that on: one message each in the staff's channel on Discord, with what the staff needs to know them again
+// and to join them. The script, its README and the script page say that this happens. Nothing of it is kept on the website. It is what a script on
+// somebody's computer says about itself, so it can be made up; only that the account exists and has that name is checked with Roblox.
 import { DiscordError, bot, change, settings } from "./discord.ts";
 import { SITE } from "./links.ts";
 import { Refused } from "./site.ts";
 
 /** The places where the script works. */
 export const PLACES: Record<string, string> = { "166986752": "Plane Crazy", "844929123": "Plane Crazy Arena" };
-export type Run = { id: number; name: string; display: string; age?: number; executor: string; skyprint: string; game?: number; place: string; job: string; closed: boolean; players?: number; max?: number; device: string; starts?: number };
+export type Run = { id: number; name: string; display: string; age?: number; executor: string; skyprint: string; game?: number; place: string; job: string; players?: number; max?: number; device: string; starts?: number };
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The page that opens Roblox in that very server. (Discord only takes web addresses, and Roblox's own web address for it leaves out which server.) */
 export const joinUrl = (place: string, job: string) => `${SITE}/join?place=${place}&job=${job}`;
@@ -20,7 +21,7 @@ export function readRun(raw: unknown): Run {
   const id = count("id", 1e13), name = words("name", 20), place = String(count("place", 1e13) ?? ""), job = words("job", 36);
   if (!id || !/^\w{3,20}$/.test(name)) throw new Refused(400, "That is no Roblox account.");
   if (!PLACES[place] || !GUID.test(job)) throw new Refused(400, "That is no server of Plane Crazy.");
-  return { id, name, display: words("display", 20) || name, age: count("age", 20000), executor: words("executor", 40), skyprint: words("skyprint", 12), game: count("game", 1e7), place, job, closed: d.closed === true, players: count("players", 200), max: count("max", 200), device: words("device", 20), starts: count("starts", 1e7) };
+  return { id, name, display: words("display", 20) || name, age: count("age", 20000), executor: words("executor", 40), skyprint: words("skyprint", 12), game: count("game", 1e7), place, job, players: count("players", 200), max: count("max", 200), device: words("device", 20), starts: count("starts", 1e7) };
 }
 
 /** What Roblox itself says about an account. Without an answer the script's word has to do. */
@@ -56,12 +57,12 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
       ...field("Roblox ID", `\`${r.id}\``), ...field("Executor", plain(r.executor) || "It does not say"), ...field("Account made", since !== undefined && `<t:${Math.floor(since / 1000)}:D>, <t:${Math.floor(since / 1000)}:R>`),
       ...field("Device", plain(r.device)), ...field("Players there", r.players !== undefined && `${r.players}${r.max ? ` of ${r.max}` : ""}`), ...field("Times started", r.starts !== undefined && r.starts > 0 && r.starts.toLocaleString("en-US")),
       ...field("Job ID", "```\n" + r.job + "\n```", false),
-      ...field(r.closed ? "This is a private server" : "To join them, run this in Plane Crazy", r.closed ? "You can only get in with an invite." : "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance(" + r.place + ", \"" + r.job + "\", game:GetService(\"Players\").LocalPlayer)\n```", false),
+      ...field("To join them, run this in Plane Crazy", "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance(" + r.place + ", \"" + r.job + "\", game:GetService(\"Players\").LocalPlayer)\n```", false),
     ],
-    footer: { text: r.closed ? "Only you and the staff see this." : "Only you and the staff see this. The server is public." },
+    footer: { text: "If their server is private or full, neither way gets you in." },
   };
   const link = (label: string, url: string) => ({ type: 2, style: 5, label, url });
-  try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [...(r.closed ? [] : [link("Join their server", joinUrl(r.place, r.job))]), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
+  try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [link("Join their server", joinUrl(r.place, r.job)), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
   catch (e) {
     last.delete(key);
     // (the channel was deleted: then nobody is asked in the script any more either)

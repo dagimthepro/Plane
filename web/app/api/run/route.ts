@@ -3,7 +3,7 @@ import { logRun } from "../../../lib/runs";
 import { Refused } from "../../../lib/site";
 
 export const maxDuration = 30;
-/** The script was started by somebody who said yes to being shown to the staff. */
+/** The script was started. */
 export async function POST(request: Request) {
   try {
     const text = await request.text();

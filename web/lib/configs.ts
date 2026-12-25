@@ -9,11 +9,6 @@ export type Config = { keys?: Key[]; sliders?: Slider[]; toggles?: Toggle[]; tex
 
 const CONFIGS = raw as Record<string, Config>;
 export const configOf = (block: string): Config | undefined => CONFIGS[block];
-export const canSet = (block: string): boolean => {
-  const c = CONFIGS[block];
-  return !!c && !!(c.keys?.length || c.sliders?.length || c.toggles?.length);
-};
-
 /** Puts a number inside the slider's range, and makes it whole where the game only takes whole numbers. */
 export function fit(s: Slider, want: number): number {
   let v = want;
@@ -22,20 +17,20 @@ export function fit(s: Slider, want: number): number {
   return s.whole ? Math.round(v) : Math.round(v * 1000) / 1000;
 }
 
-// Turns a key the browser reports into the name the game uses (Roblox KeyCode). Enough for the keys that are used in builds.
-const SPECIAL: Record<string, string> = {
-  " ": "Space", Space: "Space", Enter: "Return", Backspace: "Backspace", Tab: "Tab", Escape: "Escape",
-  ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
-  Shift: "LeftShift", Control: "LeftControl", Alt: "LeftAlt", ShiftLeft: "LeftShift", ShiftRight: "RightShift", ControlLeft: "LeftControl", ControlRight: "RightControl",
+// Turns a key the browser reports into the name the game uses (Roblox's KeyCode; the names are checked against Roblox's own list in edittest.mjs).
+const CODES: Record<string, string> = {
+  Space: "Space", Enter: "Return", Backspace: "Backspace", CapsLock: "CapsLock", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+  ShiftLeft: "LeftShift", ShiftRight: "RightShift", ControlLeft: "LeftControl", ControlRight: "RightControl", AltLeft: "LeftAlt", AltRight: "RightAlt",
+  Comma: "Comma", Period: "Period", Slash: "Slash", Backslash: "BackSlash", Semicolon: "Semicolon", Quote: "Quote", BracketLeft: "LeftBracket", BracketRight: "RightBracket",
+  Minus: "Minus", Equal: "Equals", Backquote: "Backquote", Insert: "Insert", Delete: "Delete", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+  NumpadEnter: "KeypadEnter", NumpadAdd: "KeypadPlus", NumpadSubtract: "KeypadMinus", NumpadMultiply: "KeypadMultiply", NumpadDivide: "KeypadDivide", NumpadDecimal: "KeypadPeriod",
 };
 const DIGIT = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
-export function keyName(e: { key: string; code: string; button?: number }): string | null {
-  if (e.button !== undefined) return e.button === 0 ? "MouseButton1" : e.button === 2 ? "MouseButton2" : e.button === 1 ? "MouseButton3" : null;
-  const k = e.key;
-  if (SPECIAL[k]) return SPECIAL[k];
-  if (SPECIAL[e.code]) return SPECIAL[e.code];
-  if (/^[a-zA-Z]$/.test(k)) return k.toUpperCase();
-  if (/^[0-9]$/.test(k)) return DIGIT[+k];
-  if (/^F[0-9]{1,2}$/.test(k)) return k;
-  return null;
+export function keyName(e: { key: string; code: string }): string | null {
+  if (CODES[e.code]) return CODES[e.code];
+  const digit = e.code.match(/^(Digit|Numpad)([0-9])$/);
+  if (digit) return (digit[1] === "Numpad" ? "Keypad" : "") + DIGIT[+digit[2]];
+  if (/^F([1-9]|1[0-2])$/.test(e.code)) return e.code;
+  if (/^[a-zA-Z]$/.test(e.key)) return e.key.toUpperCase();
+  return e.code.match(/^Key([A-Z])$/)?.[1] ?? null; // (a keyboard set to another alphabet)
 }

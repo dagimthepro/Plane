@@ -242,10 +242,10 @@ export class Stage {
     }
   }
 
-  /** Where a world point lands on the canvas, 0..1 from the top left. */
-  project(x: number, y: number, z: number): [number, number] {
+  /** Where a world point lands on the canvas, 0..1 from the top left. Nothing for a point behind the camera. */
+  project(x: number, y: number, z: number): [number, number] | undefined {
     const v = new THREE.Vector3(x, y, z).project(this.camera);
-    return [(v.x + 1) / 2, (1 - v.y) / 2];
+    return v.z > 1 ? undefined : [(v.x + 1) / 2, (1 - v.y) / 2];
   }
   /** Paints the parts of the blocks in `cur` (current block indices) in `on`, and puts every other block back to its own colour. */
   highlight(cur: Set<number>, on: [number, number, number]) {

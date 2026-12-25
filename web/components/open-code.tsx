@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { decode, type Build } from "../lib/codec.ts";
 import { codeUrl, number } from "../lib/links.ts";
@@ -15,6 +16,7 @@ export function OpenCode({ items }: { items: Item[] }) {
     const mine = ++job.current;
     setText(t); setBuild(undefined); setWrong(""); setFull("");
     if (!t.trim()) return;
+    if (/^\s*(#|sky[-_ ]?|sk?)?[0-9a-f]{0,7}\s*$/i.test(t)) return; // (a short code that is still being typed)
     const id = shortId(t);
     try {
       let code = t;
@@ -48,7 +50,7 @@ export function OpenCode({ items }: { items: Item[] }) {
         </div>
         {wrong && <p className="wrong" role="alert">{wrong}</p>}
       </div>
-      {build && <><h2>{build.name}<span>{number(build.blocks.length)} blocks</span></h2><Viewer key={build.id + text.length} build={build} /><SendIn key={"s" + build.id} code={(full || text).trim()} name={build.name} /></>}
+      {build && <><h2>{build.name}<span>{number(build.blocks.length)} blocks</span></h2><Viewer key={build.id + text.length} build={build} />{shortId(text) ? <p><Link href={`/b/${shortId(text)}`}>This build is on the website. Open its page</Link></p> : <SendIn key={"s" + build.id} code={full.trim()} name={build.name} />}</>}
       {!build && items.length > 0 && <section className="try"><h2>No code yet? Look at one of these</h2><Posters items={items} /></section>}
     </div>
   );
