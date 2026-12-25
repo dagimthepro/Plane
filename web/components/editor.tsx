@@ -123,7 +123,7 @@ export function Editor({ id, rev, title }: { id: string; rev: string; title: str
     o.blocks.forEach((b, i) => { if (removed.has(i)) return; const ov = withEdits && edits.get(i); keep.push(ov ? { ...b, set: { ...(b.set ?? {}), ...ov } } : b); });
     return { ...o, blocks: keep, pose: removed.size ? undefined : o.pose };
   }, [removed, edits]);
-  const map = useMemo(() => { const o = orig.current, m: number[] = []; if (o) o.blocks.forEach((_, i) => { if (!removed.has(i)) m.push(i); }); return m; }, [removed]);
+  const map = useMemo(() => { const o = orig.current, m: number[] = []; if (o) o.blocks.forEach((_, i) => { if (!removed.has(i)) m.push(i); }); return m; }, [removed, state]);
   const mapRef = useRef<number[]>([]);
   useEffect(() => { mapRef.current = map; }, [map]);
 
