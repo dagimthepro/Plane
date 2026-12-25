@@ -426,3 +426,9 @@ footer .last { font-weight: 900; font-size: 20.9vw; line-height: .67; height: .5
 .panel .seg.small button { min-height: 30px; padding: 0 10px; font-size: 13px; }
 .panel .out { display: grid; gap: 8px; border-top: 1px solid var(--plum); padding-top: 14px; }
 .panel .said { color: var(--done); font-size: 14px; line-height: 1.45; }
+
+/* the short code on a build page */
+.codeline { display: flex; align-items: center; gap: 10px; }
+.codeline > span { color: var(--haze); font-size: 14px; }
+.codeline code { flex: 1; min-width: 0; font: 700 21px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .1em; padding: 11px 13px; background: var(--dark); border-radius: 4px; user-select: all; overflow-x: auto; }
+.codeline .line { min-height: 44px; padding: 0 16px; }

@@ -2,8 +2,17 @@
 import { CopyButton, PASTE } from "./copy-button";
 import { loadCode } from "./data";
 import { LOADSTRING } from "../lib/links.ts";
+import { shortCode } from "../lib/shortcode.ts";
 
-export const CopyCode = ({ id, rev }: { id: string; rev: string }) => <CopyButton className="main" get={() => loadCode(id, rev)} note={PASTE}>Copy code</CopyButton>;
+export const CopyCode = ({ id }: { id: string; rev?: string }) => <CopyButton className="main" get={() => shortCode(id)} note={PASTE}>Copy code</CopyButton>;
+/** The short code as selectable text, with a copy button. */
+export const CodeLine = ({ id }: { id: string }) => (
+  <div className="codeline">
+    <span>Code</span>
+    <code>{shortCode(id)}</code>
+    <CopyButton className="line" get={() => shortCode(id)} note={PASTE} label="Copy the code">Copy</CopyButton>
+  </div>
+);
 export const CopyLink = ({ id }: { id: string }) => <CopyButton className="line" get={() => `${location.origin}/b/${id}`} done="Link copied">Copy link</CopyButton>;
 export const CopyScript = ({ big = false }: { big?: boolean }) => <CopyButton className={big ? "main" : "inline"} get={() => LOADSTRING} done="Copied" note="Script copied. Paste it into your executor while you are in Plane Crazy.">Copy the script</CopyButton>;
 export function Download({ id, rev, title }: { id: string; rev: string; title: string }) {

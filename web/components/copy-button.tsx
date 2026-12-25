@@ -28,4 +28,4 @@ export function Notes() {
   }, []);
   return <div className={`note ${text ? "on" : ""}`} role="status">{text}</div>;
 }
-export const PASTE = "Code copied. In Skyprint open Library, press Import and paste it.";
+export const PASTE = "Code copied. In Skyprint open Library, press Import and paste it — the script loads the build from here.";

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CopyCode, CopyLink, CopyScript, Download } from "../../../components/code-buttons";
+import { CodeLine, CopyCode, CopyLink, CopyScript, Download } from "../../../components/code-buttons";
 import { Viewer } from "../../../components/viewer";
 import { FREE_HEIGHT, TYPES, newerOf, type Entry } from "../../../lib/facts";
 import { Posters } from "../../../components/gallery";
@@ -55,7 +55,8 @@ export default async function BuildPage({ params }: Props) {
           <dt>Settings</dt><dd>{e.settings ? `Saved for ${number(e.settings)} blocks` : "Not in the code"}</dd>
         </dl>
         <div className="acts">
-          <CopyCode id={e.id} rev={e.rev} />
+          <CodeLine id={e.id} />
+          <CopyCode id={e.id} />
           <div className="pair"><CopyLink id={e.id} /><Download id={e.id} rev={e.rev} title={e.title} /></div>
           <SaveBuild id={e.id} title={e.title} />
           <Link className="edit-link" href={`/b/${e.id}/edit`}>Change it before you build — remove blocks, set keys and settings</Link>

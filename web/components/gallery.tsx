@@ -6,7 +6,8 @@ import { TYPES, type Entry, type Type } from "../lib/facts.ts";
 import { number, picture } from "../lib/links.ts";
 import { SKIES, lay, skyVars, type SkyName } from "../lib/sky.ts";
 import { CopyButton, PASTE } from "./copy-button";
-import { calm, hasWebGL, loadBuild, loadCatalog, loadCode } from "./data";
+import { calm, hasWebGL, loadBuild, loadCatalog } from "./data";
+import { shortCode } from "../lib/shortcode.ts";
 import { Heart, useSaved } from "./saved";
 import type { Turning } from "./turning";
 
@@ -173,7 +174,7 @@ function Card({ item: e, eager, live, saved }: { item: Item; eager: boolean; liv
         <img src={picture(e.id, e.rev, other[0])} alt="" width={720} height={540} loading="lazy" decoding="async" />
         <span>{other[1]}</span>
       </button>
-      <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`} done={<CopyIcon />}><CopyIcon /><span>Copy code</span></CopyButton>
+      <CopyButton className="quick" get={() => shortCode(e.id)} note={PASTE} label={`Copy the code of ${e.title}`} done={<CopyIcon />}><CopyIcon /><span>Copy code</span></CopyButton>
     </article>
   );
 }
@@ -208,7 +209,7 @@ function Pick({ item: e }: { item: Item }) {
         <Scene e={e} view={view} l={l} eager />
         <span className="name"><i>Today&apos;s pick</i><b>{e.title}</b><span>{sizeOf(e)}</span></span>
       </Link>
-      <CopyButton className="quick" get={() => loadCode(e.id, e.rev)} note={PASTE} label={`Copy the code of ${e.title}`}><CopyIcon /><span>Copy code</span></CopyButton>
+      <CopyButton className="quick" get={() => shortCode(e.id)} note={PASTE} label={`Copy the code of ${e.title}`}><CopyIcon /><span>Copy code</span></CopyButton>
     </article>
   );
 }
