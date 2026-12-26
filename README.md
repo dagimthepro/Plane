@@ -34,6 +34,7 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 - Builds only go to the website when you send them.
 - The Skyprint staff can see who runs the script: every start shows them your Roblox name, picture, ID and account age (all public on Roblox), your executor, and the server you are in, so they can join. While you run it your name also stays on a staff "on now" list that clears a few minutes after you stop. Only the staff can read those channels.
 - The owner can show a short message to everyone running the script. It appears once in the window.
+- From the staff's log, the staff can send one person a short message (it appears once in their window, as plain text), or ban an account from the tool: Skyprint then won't run for them and shows the reason. A ban is lifted again with Unban. None of this runs anything on your machine or touches your game — a ban only stops Skyprint itself from running.
 
 ## Good to know
 
@@ -53,4 +54,4 @@ Got a good one? Press **Send to website** under the build. It asks for a name, a
 - Never shown to other players, so left at the game's standard: their keys, what is drawn on a Logic Board, how strong a piston or a hinge is, what a gyro, magnet or explosive is set to.
 - The game takes one new sign text a minute, so a build with many different texts needs a while for those.
 
-Version 4.11, made for game version 7632.
+Version 4.12, made for game version 7632.

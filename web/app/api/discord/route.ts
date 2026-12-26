@@ -83,6 +83,25 @@ async function form(i: Interaction, t: Tag, m: Message | undefined): Promise<Res
   return later(i, m.embeds[0], "Renaming it", async () => { const e = await rename(t.id, name); return { embed: show({ ...embed, title: e.title }, "on", nameOf(i)), components: buttons("on", { id: t.id, rev: e.rev, from: t.from }) }; }, was);
 }
 
+// The Message / Ban / Unban buttons under a line in the run log. Only the staff (Manage Server) get this far.
+function runButton(i: Interaction): Response {
+  const [, act = "", id = "", name = ""] = (i.data?.custom_id ?? "").split("|");
+  if (!/^\d+$/.test(id)) return whisper("That log entry is from an older version.");
+  if (act === "unban") { after(() => change((s) => (s ? { ...s, banned: (s.banned ?? []).filter((b) => String(b.id) !== id) } : s)).then(() => {}, (e) => console.error("not unbanned", e))); return whisper(`@${name} can use Skyprint again.`); }
+  if (act !== "ban" && act !== "tell") return whisper("That button is from an older version.");
+  const tell = act === "tell";
+  return answer(9, { custom_id: `run${act}|${id}|${name}`, title: (tell ? "Message @" : "Ban @") + name.slice(0, 20), components: [{ type: 18, label: tell ? "A message to show them (text only, never run)" : "Why — they see this, and Skyprint won't run for them", component: { type: 4, custom_id: "text", style: 2, min_length: 1, max_length: 300, required: true } }] });
+}
+async function runForm(i: Interaction): Promise<Response> {
+  const [kind = "", id = "", name = ""] = (i.data?.custom_id ?? "").split("|"), rid = Number(id);
+  const text = typed(i.data?.components, "text").replace(/\s+/g, " ").trim().slice(0, 300);
+  if (!Number.isInteger(rid) || rid <= 0) return whisper("That log entry is from an older version.");
+  if (!text) return whisper("Type something first.");
+  const by = nameOf(i);
+  if (kind === "runban") { await change((s) => (s ? { ...s, banned: [...(s.banned ?? []).filter((b) => b.id !== rid), { id: rid, reason: text, at: Date.now(), by }].slice(-500) } : s)); return whisper(`@${name} is banned from Skyprint. They will see: “${text}”`); }
+  await change((s) => (s ? { ...s, tells: [...(s.tells ?? []).filter((t) => t.id !== rid || t.sent), { id: rid, key: String(Date.now()), text, at: Date.now(), by }].slice(-200) } : s));
+  return whisper(`Message queued for @${name}. They'll see it in Skyprint: “${text}”`);
+}
 async function command(i: Interaction): Promise<Response> {
   if (i.data?.name === "script") return soon(i, true, async () => script());
   if (i.data?.name === "build") return soon(i, false, async () => { const all = await list(), q = String(i.data?.options?.[0]?.value ?? ""), e = q ? all.find((x) => x.id === q.toUpperCase()) ?? all.find((x) => x.title.toLowerCase().includes(q.toLowerCase())) : all[Math.floor(Math.random() * all.length)]; return e ? card(e) : { content: "No build has that name. Pick one of those that come up while you type, or leave it empty for a random one." }; });
@@ -123,6 +142,8 @@ export async function POST(request: Request) {
   if (!open && !mayDecide(i)) return i.type === TYPING ? answer(8, { choices: [] }) : whisper("You need the Manage Server permission for that.");
   if (i.type === COMMAND) return command(i);
   if (i.type === TYPING) return suggest(i);
+  if (i.type === BUTTON && go_ === "run") return runButton(i);
+  if (i.type === FORM && (go_ === "runban" || go_ === "runtell")) return runForm(i);
   const t = readTag(i.data?.custom_id);
   if (i.type === BUTTON && i.message) return press(i, s, t, i.message);
   if (i.type === FORM) return form(i, t, i.message);

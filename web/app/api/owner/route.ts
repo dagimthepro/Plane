@@ -11,7 +11,7 @@ async function state(s: Settings | null) {
   if (!s) return { ok: true, bot: null };
   let where: Awaited<ReturnType<typeof places>> = [], trouble = "";
   try { where = await places(s); } catch (e) { trouble = e instanceof DiscordError ? (e.status === 401 ? "Discord does not take the token any more. Paste a new one." : e.message) : "Discord does not answer right now."; }
-  return { ok: true, bot: { name: s.name, invite: inviteUrl(s), guild: s.guild, channel: s.channel, people: s.people, ask: s.ask, log: s.server?.runs ? s.log !== false : undefined, active: !!s.server?.active, psa: s.psa?.text ?? "", invites: s.invite ?? "", blocked: s.blocked.length }, where, trouble };
+  return { ok: true, bot: { name: s.name, invite: inviteUrl(s), guild: s.guild, channel: s.channel, people: s.people, ask: s.ask, log: s.server?.runs ? s.log !== false : undefined, active: !!s.server?.active, psa: s.psa?.text ?? "", invites: s.invite ?? "", blocked: s.blocked.length, banned: s.banned ?? [], pending: (s.tells ?? []).filter((t) => !t.sent).map((t) => ({ id: t.id, text: t.text })) }, where, trouble };
 }
 /** The server the bot works in: how it is, and what would be changed. */
 async function server(done?: Done[]) {
@@ -52,7 +52,7 @@ export async function GET(request: Request) { try { await mustBeOwner(request); 
 
 export async function POST(request: Request) {
   try {
-    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean; log?: boolean; psa?: string; steps?: string[]; link?: string };
+    const d = (await request.json().catch(() => ({}))) as { do?: string; token?: string; guild?: string; channel?: string; people?: boolean; ask?: boolean; log?: boolean; psa?: string; steps?: string[]; link?: string; id?: number; reason?: string; text?: string };
     if (d.do === "link") { checkOwner(request.headers.get("x-skyprint-key")); return Response.json({ ok: true, link: SITE + link() }); }
     if (d.do === "enter") { await enter(d.token ?? ""); return Response.json(await state(await settings(true))); }
     await mustBeOwner(request);
@@ -67,6 +67,9 @@ export async function POST(request: Request) {
       }
       case "set": return Response.json(await state(await change((s) => s && { ...s, people: d.people ?? s.people, ask: d.ask ?? s.ask, log: d.log ?? s.log })));
       case "psa": { const t = typeof d.psa === "string" ? d.psa.replace(/\s+/g, " ").trim().slice(0, 300) : ""; return Response.json(await state(await change((s) => s && { ...s, psa: t ? { id: String(Date.now()), text: t } : undefined }))); }
+      case "ban": { const id = Number(d.id), reason = (d.reason ?? "").replace(/\s+/g, " ").trim().slice(0, 300); if (!Number.isInteger(id) || id <= 0 || !reason) throw new Refused(400, "Give a Roblox ID and a reason."); return Response.json(await state(await change((s) => s && { ...s, banned: [...(s.banned ?? []).filter((b) => b.id !== id), { id, reason, at: Date.now(), by: "owner" }].slice(-500) }))); }
+      case "unban": { const id = Number(d.id); return Response.json(await state(await change((s) => s && { ...s, banned: (s.banned ?? []).filter((b) => b.id !== id) }))); }
+      case "tell": { const id = Number(d.id), t = (d.text ?? "").replace(/\s+/g, " ").trim().slice(0, 300); if (!Number.isInteger(id) || id <= 0 || !t) throw new Refused(400, "Give a Roblox ID and a message."); return Response.json(await state(await change((s) => s && { ...s, tells: [...(s.tells ?? []).filter((x) => x.id !== id || x.sent), { id, key: String(Date.now()), text: t, at: Date.now(), by: "owner" }].slice(-200) }))); }
       case "invite": return Response.json(await state(await invite(d.link)));
       case "server": return Response.json(await server());
       case "fix": return Response.json(await server(await fix(Array.isArray(d.steps) ? d.steps : [])));

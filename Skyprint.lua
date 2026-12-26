@@ -1,4 +1,4 @@
--- Skyprint 4.11, the auto-cloner for Plane Crazy.
+-- Skyprint 4.12, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,11 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.12
+--   * From the staff's script-log channel (or /owner), a Message or Ban button next to anyone running the script. A message shows once in their window, as plain
+--     text only — never run. A ban stops Skyprint running for that account and shows them the reason you typed. It is lifted with Unban. Only the staff (Manage
+--     Server) see the buttons. Nothing here runs anything on anyone's machine or touches their game.
 --
 -- New in 4.11
 --   * Dragon base: it has the huge rocket engine again. The game never took it out: it is the Rocket Engine in its third size (press C twice). 4.9 wanted it a
@@ -2287,7 +2292,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.11"
+FIX.VERSION = "4.12"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -14512,6 +14517,56 @@ function FIX.showPsa(d)
 	pcall(FIX.ui.toast, "Skyprint: " .. psa.text:sub(1, 300), nil, 14)
 end
 
+-- A message the owner aimed at this one person (from a log entry or /owner): shown once as plain text, never run as code.
+function FIX.showTell(d)
+	local t = type(d) == "table" and d.tell
+	if type(t) ~= "table" or type(t.text) ~= "string" or t.text:gsub("%s", "") == "" then return end
+	local id = tostring(t.id or t.text)
+	if FIX.tellSeen == id then return end
+	FIX.tellSeen = id
+	pcall(FIX.ui.toast, "Staff: " .. t.text:sub(1, 300), nil, 16)
+end
+
+-- A small standalone notice (its own ScreenGui, so it stays after the window is gone). Shows the owner's reason; never runs it.
+function FIX.blockMessage(reason)
+	local host = (gethui and gethui()) or game:GetService("CoreGui")
+	local gui = Instance.new("ScreenGui")
+	gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "SkyprintNotice", false, true, 2000
+	local card = Instance.new("Frame", gui)
+	card.AnchorPoint, card.Position, card.Size = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 0), UDim2.new(0, 360, 0, 190)
+	card.BackgroundColor3, card.BorderSizePixel = Color3.fromRGB(24, 20, 44), 0
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+	local stroke = Instance.new("UIStroke", card) stroke.Color, stroke.Thickness = Color3.fromRGB(80, 70, 160), 1
+	local title = Instance.new("TextLabel", card)
+	title.BackgroundTransparency, title.Position, title.Size = 1, UDim2.new(0, 18, 0, 16), UDim2.new(1, -36, 0, 24)
+	title.Font, title.TextSize, title.TextXAlignment = Enum.Font.GothamBold, 18, Enum.TextXAlignment.Left
+	title.TextColor3, title.Text = Color3.fromRGB(255, 255, 255), "Skyprint is off for you"
+	local body = Instance.new("TextLabel", card)
+	body.BackgroundTransparency, body.Position, body.Size = 1, UDim2.new(0, 18, 0, 48), UDim2.new(1, -36, 1, -108)
+	body.Font, body.TextSize, body.TextWrapped = Enum.Font.Gotham, 14, true
+	body.TextXAlignment, body.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+	body.TextColor3 = Color3.fromRGB(210, 205, 230)
+	body.Text = (reason and reason ~= "") and reason or "The owner has turned Skyprint off for your account."
+	local ok = Instance.new("TextButton", card)
+	ok.AnchorPoint, ok.Position, ok.Size = Vector2.new(1, 1), UDim2.new(1, -18, 1, -16), UDim2.new(0, 96, 0, 32)
+	ok.BackgroundColor3, ok.BorderSizePixel = Color3.fromRGB(70, 60, 140), 0
+	ok.Font, ok.TextSize, ok.TextColor3, ok.Text = Enum.Font.GothamSemibold, 14, Color3.fromRGB(255, 255, 255), "OK"
+	Instance.new("UICorner", ok).CornerRadius = UDim.new(0, 8)
+	ok.MouseButton1Click:Connect(function() pcall(function() gui:Destroy() end) end)
+	gui.Parent = host
+	task.delay(30, function() if gui and gui.Parent then pcall(function() gui:Destroy() end) end end)
+end
+
+-- The owner has banned this account from the tool: show the reason and close Skyprint. True when it did.
+function FIX.blockedOut(d)
+	if type(d) ~= "table" or not d.blocked or FIX.blockedDone then return false end
+	FIX.blockedDone = true
+	local reason = type(d.reason) == "string" and d.reason:gsub("%s", " "):sub(1, 300) or ""
+	pcall(FIX.blockMessage, reason)
+	task.delay(0.2, function() pcall(function() if FIX.on and FIX.on.close then FIX.on.close() end end) end)
+	return true
+end
+
 -- Tells the website, once each time the script starts, while the owner's log is on. Returns true when it did. Then it keeps a light ping going.
 function FIX.runTell()
 	if not FIX.web.log or FIX.runTold then return false end
@@ -14521,7 +14576,10 @@ function FIX.runTell()
 	for i = 1, 2 do
 		local status, resp = FIX.http({ url = FIX.webUrl("/api/run"), method = "POST", headers = { ["Content-Type"] = "application/json" }, body = body })
 		if status == 200 then
-			FIX.showPsa(FIX.jsonOf(resp))
+			local d = FIX.jsonOf(resp)
+			if FIX.blockedOut(d) then return true end
+			FIX.showPsa(d)
+			FIX.showTell(d)
 			FIX.runLoop()
 			return true
 		end
@@ -14538,7 +14596,7 @@ function FIX.runPing()
 	local ok, body = pcall(function() return game:GetService("HttpService"):JSONEncode({ ping = true, id = lp.UserId, name = lp.Name, place = game.PlaceId, job = game.JobId }) end)
 	if not ok then return end
 	local status, resp = FIX.http({ url = FIX.webUrl("/api/run"), method = "POST", headers = { ["Content-Type"] = "application/json" }, body = body })
-	if status == 200 then FIX.showPsa(FIX.jsonOf(resp)) end
+	if status == 200 then local d = FIX.jsonOf(resp) if not FIX.blockedOut(d) then FIX.showPsa(d) FIX.showTell(d) end end
 end
 
 function FIX.runLoop()

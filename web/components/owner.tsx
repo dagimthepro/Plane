@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { FixServer } from "./server";
 
-type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; log?: boolean; active?: boolean; psa?: string; invites: string; blocked: number };
+type Bot = { name: string; invite: string; guild?: string; channel?: string; people: boolean; ask: boolean; log?: boolean; active?: boolean; psa?: string; invites: string; blocked: number; banned: { id: number; reason: string; at: number; by?: string }[]; pending: { id: number; text: string }[] };
 type State = { ok: boolean; error?: string; bot?: Bot | null; where?: { id: string; name: string; channels: { id: string; name: string }[] }[]; trouble?: string };
 
 export function Owner() {
-  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false), [link, setLink] = useState<string>(), [psa, setPsa] = useState<string | null>(null);
+  const [s, set] = useState<State>(), [wrong, setWrong] = useState(""), [busy, setBusy] = useState(""), [token, setToken] = useState(""), [channel, setChannel] = useState(""), [anew, again] = useState(false), [link, setLink] = useState<string>(), [psa, setPsa] = useState<string | null>(null), [banId, setBanId] = useState(""), [banReason, setBanReason] = useState(""), [tellId, setTellId] = useState(""), [tellText, setTellText] = useState("");
   const ask = useCallback(async (body?: object, what = "load") => {
     setBusy(what); setWrong("");
     try {
@@ -73,6 +73,20 @@ export function Owner() {
           <button type="submit" className="line" disabled={!!busy}>{busy === "psa" ? "Sending" : (bot!.psa ? "Change it" : "Show this")}</button>
           {bot!.psa && <button type="button" className="line" disabled={!!busy} onClick={() => ask({ do: "psa", psa: "" }, "psa").then((ok) => ok && setPsa(null))}>Clear</button>}
         </form>}
+        {bot!.log && <div className="runmod">
+          <p className="note">From a line in <b>#script-log</b> you can press <b>Message</b> or <b>Ban</b>. You can also do it here by Roblox ID. A message shows once in their window (text only). A ban stops Skyprint running for them and shows your reason.</p>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); const id = Number(tellId); if (!id) return; ask({ do: "tell", id, text: tellText }, "tell").then((ok) => { if (ok) { setTellId(""); setTellText(""); } }); }}>
+            <input value={tellId} onChange={(e) => setTellId(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Roblox ID" aria-label="Roblox ID to message" />
+            <input value={tellText} onChange={(e) => setTellText(e.target.value)} maxLength={300} placeholder="A message they see once" aria-label="Message to that player" />
+            <button type="submit" className="line" disabled={!!busy || !tellId || !tellText.trim()}>{busy === "tell" ? "Sending" : "Message"}</button>
+          </form>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); const id = Number(banId); if (!id) return; ask({ do: "ban", id, reason: banReason }, "ban").then((ok) => { if (ok) { setBanId(""); setBanReason(""); } }); }}>
+            <input value={banId} onChange={(e) => setBanId(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Roblox ID" aria-label="Roblox ID to ban" />
+            <input value={banReason} onChange={(e) => setBanReason(e.target.value)} maxLength={300} placeholder="Why — they see this, Skyprint won't run for them" aria-label="Reason for the ban" />
+            <button type="submit" className="line" disabled={!!busy || !banId || !banReason.trim()}>{busy === "ban" ? "Saving" : "Ban"}</button>
+          </form>
+          {bot!.banned.length > 0 && <ul className="banned">{bot!.banned.map((b) => <li key={b.id}><b>{b.id}</b> — {b.reason} <button type="button" className="line" disabled={!!busy} onClick={() => ask({ do: "unban", id: b.id }, "unban")}>Unban</button></li>)}</ul>}
+        </div>}
         <form className="row" onSubmit={(e) => { e.preventDefault(); ask({ do: "channel", channel }, "channel"); }}>
           <select value={channel || bot!.channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel for new builds">{where.map((g) => <optgroup key={g.id} label={g.name}>{g.channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}</optgroup>)}</select>
           <button type="submit" className="line" disabled={!!busy || !channel || channel === bot!.channel}>{busy === "channel" ? "Trying it" : "Move there"}</button>

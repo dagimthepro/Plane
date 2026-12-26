@@ -35,20 +35,33 @@ async function account(id: number): Promise<{ name?: string; display?: string; s
   return { name: who.d?.name, display: who.d?.displayName, since: Number.isFinite(since) ? since : undefined, face, body, gone: who.status === 404 };
 }
 
+/** For one Roblox id: whether the owner has banned them from the tool (with the reason they are shown), and any one personal message waiting for them. */
+export async function runExtra(s: Settings, id: number): Promise<{ blocked?: true; reason?: string; tell?: { id: string; text: string } }> {
+  const ban = (s.banned ?? []).find((b) => b.id === id);
+  if (ban) return { blocked: true, reason: ban.reason };
+  const now = Date.now(), t = (s.tells ?? []).find((x) => x.id === id && !x.sent && now - x.at < 7 * 864e5);
+  if (!t) return {};
+  // (seen once: mark it sent, and drop old ones. Rare — only on the run that first carries it.)
+  await change((x) => (x ? { ...x, tells: (x.tells ?? []).map((y) => (y.key === t.key ? { ...y, sent: true } : y)).filter((y) => now - y.at < 30 * 864e5).slice(-200) } : x)).catch(() => {});
+  return { tell: { id: t.key, text: t.text } };
+}
+
 const last = new Map<string, number>(), often = new Map<string, number[]>(); // for as long as this server lives
 const plain = (s: string) => s.replace(/([\\*_~`|>#\[\]()<@:-])/g, "\\$1");
 /** One start of the script. `from`: a short number for where it came from (see senderOf), so that nobody can fill the channel. */
-export async function logRun(raw: unknown, from: string): Promise<{ shown: boolean; psa?: Settings["psa"] }> {
+export async function logRun(raw: unknown, from: string): Promise<{ shown: boolean; psa?: Settings["psa"]; blocked?: true; reason?: string; tell?: { id: string; text: string } }> {
   const s = await settings(), channel = s?.server?.runs;
   if (!s?.guild || !channel || s.log === false) throw new Refused(403, "There is no log at the moment.");
   const r = readRun(raw), now = Date.now(), lately = (often.get(from) ?? []).filter((t) => now - t < 60_000), key = `${r.id}|${r.job}`;
   if (lately.length >= 5) throw new Refused(429, "That was a lot in one minute.");
   if (often.size > 500) often.clear();
   often.set(from, [...lately, now]);
+  const extra = await runExtra(s, r.id); // ban / a personal message for this id
+  if (extra.blocked) return { shown: false, ...extra }; // banned: the script stops, so no log line and no Roblox lookup
   // they are on now, whether or not this exact start goes in the log
   await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
   await refresh(s).catch(() => {});
-  if (now - (last.get(key) ?? 0) < 600_000) return { shown: false, psa: s.psa }; // (the same person started it again in the same server)
+  if (now - (last.get(key) ?? 0) < 600_000) return { shown: false, psa: s.psa, ...extra }; // (the same person started it again in the same server)
   if (last.size > 2000) last.clear();
   const a = await account(r.id);
   if (a.gone || (a.name && a.name.toLowerCase() !== r.name.toLowerCase())) throw new Refused(400, "That is no Roblox account.");
@@ -66,7 +79,10 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
     footer: { text: "If their server is private or full, neither way gets you in." },
   };
   const link = (label: string, url: string) => ({ type: 2, style: 5, label, url });
-  try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: [link("Join their server", joinUrl(r.place, r.job)), link("Roblox profile", page)] }], allowed_mentions: { parse: [] } }); }
+  const act = (style: number, label: string, cid: string) => ({ type: 2, style, label, custom_id: cid });
+  const isBanned = (s.banned ?? []).some((b) => b.id === r.id);
+  const row = [link("Join their server", joinUrl(r.place, r.job)), link("Roblox profile", page), act(2, "Message", `run|tell|${r.id}|${r.name}`), isBanned ? act(3, "Unban", `run|unban|${r.id}|${r.name}`) : act(4, "Ban", `run|ban|${r.id}|${r.name}`)];
+  try { await bot(s, "POST", `/channels/${channel}/messages`, { embeds: [embed], components: [{ type: 1, components: row }], allowed_mentions: { parse: [] } }); }
   // falls through to the shared return below
   catch (e) {
     last.delete(key);
@@ -74,11 +90,11 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
     if (e instanceof DiscordError && e.status === 404) { await change((x) => x && x.server?.runs === channel ? { ...x, server: { ...x.server, runs: undefined } } : x); throw new Refused(403, "There is no log at the moment."); }
     throw e;
   }
-  return { shown: true, psa: s.psa };
+  return { shown: true, psa: s.psa, ...extra };
 }
 
 /** A light ping while the script runs: it keeps the "on now" list right and carries any PSA the owner set. No Roblox lookup, so it stays cheap to call often. */
-export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Settings["psa"] }> {
+export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Settings["psa"]; blocked?: true; reason?: string; tell?: { id: string; text: string } }> {
   const s = await settings();
   if (!s?.guild || s.log === false) return {};
   const now = Date.now(), lately = (often.get(from) ?? []).filter((t) => now - t < 60_000);
@@ -87,7 +103,8 @@ export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Set
   often.set(from, [...lately, now]);
   let r: Run;
   try { r = readRun(raw); } catch { return { psa: s.psa }; }
+  const extra = await runExtra(s, r.id);
   await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
   await refresh(s).catch(() => {});
-  return { psa: s.psa };
+  return { psa: s.psa, ...extra };
 }
