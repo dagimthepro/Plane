@@ -1,4 +1,4 @@
--- Skyprint 4.12, the auto-cloner for Plane Crazy.
+-- Skyprint 4.13, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,11 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.13
+--   * Options -> Trolling panel -> Spell it with the parts: type words in the box, press Spell it, and your spawned plane's small parts fly up into the
+--     air and spell them out. Because the parts really move there (same as the other microbot shapes), everyone in the server sees the words. A 5x7
+--     letter shape holds A-Z, 0-9, space and . , ! ? ' - : (up to 14 characters). Switch off and they land like the other shapes.
 --
 -- New in 4.12
 --   * From the staff's script-log channel (or /owner), a Message or Ban button next to anyone running the script. A message shows once in their window, as plain
@@ -2292,7 +2297,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.12"
+FIX.VERSION = "4.13"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -16012,7 +16017,7 @@ end
 -- a plate itself would be pushed away by your feet. (In 4.8 there was no floor at all, so you fell through both.)
 -- MOST: how many fly (nil = all). TILE: studs from plate to plate in a floor (a small part is 1.5 wide). BATCH: let go in one frame. AGAIN, LATEST: seconds after
 -- which a part that is still held is asked for once more, and given up. REACH: most studs a plate flies in a second. LAND: seconds they get to lie down.
-FIX.bots = { shape = "swarm", most = 800, TILE = 1.55, BATCH = 60, AGAIN = 3, LATEST = 9, REACH = 700, LAND = 1.3, KINDS = { SmallPart = true, SmallCylinder = true, SmallWedge = true } }
+FIX.bots = { shape = "swarm", most = 800, words = "", TILE = 1.55, BATCH = 60, AGAIN = 3, LATEST = 9, REACH = 700, LAND = 1.3, KINDS = { SmallPart = true, SmallCylinder = true, SmallWedge = true } }
 do
 	local B = FIX.bots
 	local V, GOLD, UP, SOUTH = Vector3.new, 2.399963229728653, Vector3.new(0, 1, 0), Vector3.new(0, 0, 1)
@@ -16124,6 +16129,27 @@ do
 				return who.Position + who.AssemblyLinearVelocity * 0.15 + d * (4 + 2 * sin(t * 5 + i)), d
 			end
 		end },
+		-- The parts stand up in the air in front of you and spell B.words (everyone sees it, because the parts really move there). Not in the shape grid; the text box drives it.
+		{ id = "text", name = "Text", note = "The parts spell what you type. Set the words below, then switch on.", make = function(n)
+			local pts = B.textPoints(B.words) or B.textPoints("...")
+			local P = #pts
+			if P > n then
+				local keep = { W = pts.W }
+				for i = 1, n do keep[i] = pts[floor((i - 1) * P / n) + 1] end
+				pts, P = keep, n
+			end
+			local CELL, x0 = 1.6, ((pts.W or 1) - 1) / 2
+			-- more plates than pixels just thicken the letters: each extra sits within a small box around its pixel (kept bounded so the whole sign stays near you).
+			-- the jitter is a touch wider than a cell so the dots of a stroke run together into a solid line instead of a dotted one.
+			return function(i, t, c)
+				local p = pts[(i - 1) % P + 1]
+				local x = (p[1] - x0) * CELL + (luck(i, 5) - 0.5) * 1.5
+				local y = (3 - p[2]) * CELL + sin(t * 1.4 + p[1] * 0.3) * 0.3 + (luck(i, 6) - 0.5) * 1.5
+				local depth = (luck(i, 7) - 0.5) * 0.9
+				local center = c.at + c.ahead * 20 + V(0, 9, 0)
+				return center + c.right * x + V(0, y, 0) - c.ahead * depth, -c.ahead
+			end
+		end },
 	}
 	-- (not on a button: they lie down on the ground around you when they are switched off)
 	B.REST = { id = "rest", make = function(n, c)
@@ -16135,6 +16161,89 @@ do
 	end }
 	function B.shapeNamed(id)
 		for _, s in ipairs(B.SHAPES) do if s.id == id then return s end end
+	end
+
+	B.FONT = {
+		["A"] = { "01110", "10001", "10001", "11111", "10001", "10001", "10001" },
+		["B"] = { "11110", "10001", "10001", "11110", "10001", "10001", "11110" },
+		["C"] = { "01111", "10000", "10000", "10000", "10000", "10000", "01111" },
+		["D"] = { "11100", "10010", "10001", "10001", "10001", "10010", "11100" },
+		["E"] = { "11111", "10000", "10000", "11110", "10000", "10000", "11111" },
+		["F"] = { "11111", "10000", "10000", "11110", "10000", "10000", "10000" },
+		["G"] = { "01111", "10000", "10000", "10011", "10001", "10001", "01111" },
+		["H"] = { "10001", "10001", "10001", "11111", "10001", "10001", "10001" },
+		["I"] = { "11111", "00100", "00100", "00100", "00100", "00100", "11111" },
+		["J"] = { "00111", "00010", "00010", "00010", "10010", "10010", "01100" },
+		["K"] = { "10001", "10010", "10100", "11000", "10100", "10010", "10001" },
+		["L"] = { "10000", "10000", "10000", "10000", "10000", "10000", "11111" },
+		["M"] = { "10001", "11011", "10101", "10101", "10001", "10001", "10001" },
+		["N"] = { "10001", "11001", "10101", "10101", "10011", "10001", "10001" },
+		["O"] = { "01110", "10001", "10001", "10001", "10001", "10001", "01110" },
+		["P"] = { "11110", "10001", "10001", "11110", "10000", "10000", "10000" },
+		["Q"] = { "01110", "10001", "10001", "10001", "10101", "10010", "01101" },
+		["R"] = { "11110", "10001", "10001", "11110", "10100", "10010", "10001" },
+		["S"] = { "01111", "10000", "10000", "01110", "00001", "00001", "11110" },
+		["T"] = { "11111", "00100", "00100", "00100", "00100", "00100", "00100" },
+		["U"] = { "10001", "10001", "10001", "10001", "10001", "10001", "01110" },
+		["V"] = { "10001", "10001", "10001", "10001", "10001", "01010", "00100" },
+		["W"] = { "10001", "10001", "10001", "10101", "10101", "11011", "10001" },
+		["X"] = { "10001", "10001", "01010", "00100", "01010", "10001", "10001" },
+		["Y"] = { "10001", "10001", "01010", "00100", "00100", "00100", "00100" },
+		["Z"] = { "11111", "00001", "00010", "00100", "01000", "10000", "11111" },
+		["0"] = { "01110", "10001", "10011", "10101", "11001", "10001", "01110" },
+		["1"] = { "00100", "01100", "00100", "00100", "00100", "00100", "01110" },
+		["2"] = { "01110", "10001", "00001", "00010", "00100", "01000", "11111" },
+		["3"] = { "11111", "00010", "00100", "00010", "00001", "10001", "01110" },
+		["4"] = { "00010", "00110", "01010", "10010", "11111", "00010", "00010" },
+		["5"] = { "11111", "10000", "11110", "00001", "00001", "10001", "01110" },
+		["6"] = { "01110", "10000", "10000", "11110", "10001", "10001", "01110" },
+		["7"] = { "11111", "00001", "00010", "00100", "01000", "01000", "01000" },
+		["8"] = { "01110", "10001", "10001", "01110", "10001", "10001", "01110" },
+		["9"] = { "01110", "10001", "10001", "01111", "00001", "00001", "01110" },
+		["."] = { "00000", "00000", "00000", "00000", "00000", "01100", "01100" },
+		[","] = { "00000", "00000", "00000", "00000", "01100", "01100", "01000" },
+		["!"] = { "00100", "00100", "00100", "00100", "00100", "00000", "00100" },
+		["?"] = { "01110", "10001", "00001", "00010", "00100", "00000", "00100" },
+		["'"] = { "01100", "01100", "01000", "00000", "00000", "00000", "00000" },
+		["-"] = { "00000", "00000", "00000", "11111", "00000", "00000", "00000" },
+		[":"] = { "00000", "01100", "01100", "00000", "01100", "01100", "00000" },
+	}
+
+	-- The on-pixels of B.words as a list of { col, row } (row 0 = top, 7 rows), with .W = how many columns wide. nil when there is nothing to show.
+	function B.textPoints(words)
+		local str = tostring(words or ""):upper():gsub("[^%w %.%,%?%!%'%-:]", "")
+		if str:gsub("%s", "") == "" then return nil end
+		str = str:sub(1, 14)
+		local pts, col, maxX = {}, 0, 0
+		for i = 1, #str do
+			local ch = str:sub(i, i)
+			if ch == " " then
+				col = col + 4
+			else
+				local g = B.FONT[ch] or B.FONT["?"]
+				for row = 0, 6 do
+					local line = g[row + 1]
+					for gx = 0, 4 do
+						if line:sub(gx + 1, gx + 1) == "1" then
+							local x = col + gx
+							pts[#pts + 1] = { x, row }
+							if x > maxX then maxX = x end
+						end
+					end
+				end
+				col = col + 6
+			end
+		end
+		if #pts == 0 then return nil end
+		pts.W = maxX + 1
+		return pts
+	end
+
+	-- Set the words the Text shape spells, and if it is the one flying, build it again at once.
+	function B.setWords(w)
+		B.words = tostring(w or ""):sub(1, 14)
+		local R = B.run
+		if R and R.want ~= B.REST and B.shape == "text" then R.n = -1 end
 	end
 
 	-- One step of the flight. `S` = { n, pos, face, cf, lag } (one entry per plate); `at` is the function of the shape. Fills S.cf (where every plate goes)
@@ -16453,7 +16562,7 @@ function FIX.trollPanel()
 	if FIX.trollGui then FIX.trollOff() return false end -- (the button in Options opens and closes it)
 	local B, M, K = FIX.bots, FIX.make, FIX.ui.kit
 	local C, box, label, button, press, style = K.C, K.box, K.label, K.button, K.press, K.style
-	local W, H, X, IN = 324, 562, 18, 288
+	local W, H, X, IN = 324, 652, 18, 288
 	local sg = K.new("ScreenGui", { Name = "SkyprintTrolling", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
 	sg.Parent = gethui and gethui() or game:GetService("CoreGui")
 	FIX.trollGui = sg
@@ -16547,7 +16656,29 @@ function FIX.trollPanel()
 
 	-- what is going on
 	local say = label(win, "", X, 498, IN, 12.5, "semi", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top,
-		Size = UDim2.fromOffset(IN, 56) })
+		Size = UDim2.fromOffset(IN, 34) })
+
+	-- spell it with the parts
+	rule(542)
+	label(win, "Spell it with the parts", X, 551, IN, 14.5, "semi")
+	label(win, "Type, then Spell it: your plane's small parts fly up and spell the words, and everyone in the server sees them.", X, 571, IN, 12.5, "regular", C.haze,
+		{ TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(IN, 34) })
+	local field = box(win, X, 608, 202, 32, C.plum, { Name = "SayField" })
+	K.corner(field, 6)
+	K.stroke(field, C.faint, 1)
+	local tb = K.new("TextBox", { Name = "Words", Text = B.words or "", PlaceholderText = "Type your words", PlaceholderColor3 = C.line, ClearTextOnFocus = false,
+		TextColor3 = C.paper, TextSize = 14, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
+		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(182, 32) }, field)
+	local function spell()
+		keepIdentity()
+		if tb.Text:gsub("%s", "") == "" then M.say("Type something first.", "warn") return end
+		B.setWords(tb.Text)
+		B.pick("text")
+		if not (B.run and B.run.want ~= B.REST) then B.on() end
+		M.look()
+	end
+	press(button(win, "Spell it", X + 210, 608, 78, 32, 13.5, "next"), spell)
+	tb.FocusLost:Connect(function(enter) if enter then spell() end end)
 	function M.look()
 		keepIdentity()
 		local on = B.run ~= nil and B.run.want ~= B.REST
