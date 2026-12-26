@@ -1,4 +1,4 @@
--- Skyprint 4.13, the auto-cloner for Plane Crazy.
+-- Skyprint 4.14, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -12,6 +12,16 @@
 -- and clicks only when the preview sits exactly on the spot. After the click the block itself is checked; a wrong one is taken out
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
+--
+-- New in 4.14
+--   * Options -> Trolling panel -> Talk with small parts: what you type stands behind you, over your head, and turns with you. It has nothing to do with the
+--     camera any more. It comes by itself while you type, stays while you walk or fly, and comes back with your next plane. Clear takes it down.
+--   * Every key has a letter of its own now, "_" and all other signs too. A letter is a few long straight pieces (about six) instead of up to a hundred dots, so
+--     it is solid, easy to read, and hardly any work for your game: 60 pieces fly where 800 did.
+--   * "Build letter pieces" makes them for you: 200, 400 or 800 small parts in four lengths, in the color you pick, with their sizes set. They go on free ground in the
+--     corners of your plot. On a full plot it asks, and then small parts that have no size yet become the pieces.
+--   * Three sizes of letters, and you choose whether they can be read from behind you or from in front of you. Without letter pieces the words are dotted with the small
+--     parts you have.
 --
 -- New in 4.13
 --   * Options -> Trolling panel -> Spell it with the parts: type words in the box, press Spell it, and your spawned plane's small parts fly up into the
@@ -2297,7 +2307,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.13"
+FIX.VERSION = "4.14"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -3204,6 +3214,7 @@ function FIX.settingsLoad()
 	if okJson and type(data) == "table" and type(data.webSave) == "boolean" then FIX.settings.webSave = data.webSave end
 	if okJson and type(data) == "table" and type(data.starts) == "number" then FIX.settings.starts = math.max(0, math.floor(data.starts)) end
 	if okJson and type(data) == "table" and type(data.scale) == "number" then FIX.settings.scale = math.clamp(data.scale, 0.6, 1.5) end
+	if okJson and type(data) == "table" and type(data.letters) == "table" then FIX.settings.letters = data.letters end -- (looked through by FIX.letters.options)
 end
 function FIX.settingsSave()
 	if not FIX.canSave() then return end
@@ -7261,7 +7272,7 @@ function FIX.buildUI()
 				ui.toast("The panel is on the left side of your screen")
 			end
 		end)
-		label(options, "Microbots made of small parts, and the base for the dragon script", 180, rowY + 14, PW - 200, 12.5, "regular", C.haze)
+		label(options, "Words behind you and microbots, made of small parts, and the dragon base", 180, rowY + 14, PW - 200, 12.5, "regular", C.haze)
 		rowY = rowY + 44
 		box(options, 20, rowY - 1, PW - 40, 1, C.plum)
 		label(options, table.concat({ key("Home", "pause or go on"), key("End", "stop"), key("Page Down", "skip this block"), key("Insert", "show or hide") }, "     "),
@@ -9556,8 +9567,8 @@ local function run(given)
 	local title = FIX.titleIn(src)
 	local made = type(src) == "table" and src.made or nil
 
-	-- (in the fill everything stands on what is under it, the seat too: no scaffold)
-	local plan = made == "fill" and { tower = {}, notes = {}, loose = 0 } or supportPlan(items, anchor, mineRef)
+	-- (in the fill, and with the letter pieces, everything stands on what is under it, the seat too: no scaffold)
+	local plan = (made == "fill" or made == "letters") and { tower = {}, notes = {}, loose = 0 } or supportPlan(items, anchor, mineRef)
 	activeZone = anchor.zone
 	local premarked = true
 	do -- blocks that already stand on your plot (a resumed build) count as done from the start
@@ -15709,10 +15720,11 @@ pcall(function()
 end)
 
 ---------------------------------------------------------------- builds the script lays out by itself
--- Two builds that come from nobody's plot and from no library. They are made up as a saved build (see FIX.restore) and go through the same run, paint
+-- Builds that come from nobody's plot and from no library. They are made up as a saved build (see FIX.restore) and go through the same run, paint
 -- and settings as any other:
 --   "fill"    a small part that faces up in every cell of the plot, and a block on each of them (for the Microbots, see 82_troll.lua)
 --   "dragon"  what the dragon script (Drake All-in-One) has to find on the plot before it can start
+--   "letters" the pieces that the words behind you are made of: small parts in four lengths (see 83_letters.lua)
 -- Facing up is a small part turned over: it sits at the top of its cell, and the side it holds on with is against the block over it. MEASURED in a picture
 -- of a plot filled that way by hand: 2.29 studs over the plot, and 2.28 by the game's block table.
 -- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). ASK: seconds a question stays open.
@@ -15801,10 +15813,124 @@ do
 		return list
 	end
 
-	-- One of them as a saved build for this plot, or nil and why not.
-	function M.snap(kind, zone, n)
+	-- The lengths of n letter pieces, one after the other, so that any number of them from the front has the right mix. `have` = pieces of each that are there already.
+	function M.lengths(n, have)
+		local L, got, list, sum = FIX.letters, table.clone(have or { 0, 0, 0, 0 }), {}, 0
+		for _, c in ipairs(got) do sum = sum + c end
+		for i = 1, n do
+			local best, most = 1, -math.huge
+			for k, share in ipairs(L.SHARE) do
+				local lack = share * (sum + i) - got[k]
+				if lack > most + 1e-9 then best, most = k, lack end
+			end
+			got[best] = got[best] + 1
+			list[i] = best
+		end
+		return list
+	end
+	-- The pieces for the letters: small parts on the ground with nothing beside them, so that they are loose the moment your plane comes out. They begin in the four corners
+	-- of the plot: its middle and the ways out of it stay free the longest. MEASURED: the game welds two long ones together when their ends touch, and a long one to a block
+	-- it touches. So every other column stays empty, and so does the ground next to your own blocks. `taken(i, j, k)` = the name of the block in a cell.
+	function M.letters(reach, n, taken)
+		local list, cells = {}, {}
+		local function free(i, k)
+			local on = taken(i, 0, k)
+			if on then return on == "SmallPart" end -- (a piece from an earlier time)
+			if taken(i, 1, k) then return false end
+			for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+				local by = taken(i + d[1], 0, k + d[2])
+				if by and by ~= "SmallPart" then return false end
+			end
+			return true
+		end
+		for a = reach, 0, -2 do
+			for _, i in ipairs(a > 0 and { a, -a } or { 0 }) do
+				for k = -reach, reach do
+					if free(i, k) then cells[#cells + 1] = { i, k, math.min(a, math.abs(k)), a + math.abs(k) } end
+				end
+			end
+		end
+		table.sort(cells, function(p, q)
+			if p[3] ~= q[3] then return p[3] > q[3] end
+			if p[4] ~= q[4] then return p[4] > q[4] end
+			if p[1] ~= q[1] then return p[1] < q[1] end
+			return p[2] < q[2]
+		end)
+		for c, k in ipairs(M.lengths(math.min(n, #cells))) do
+			list[c] = { name = "SmallPart", i = cells[c][1], j = 0, k = cells[c][2], turn = UP, stage = 1, set = FIX.letters.setOf(k) }
+		end
+		local pieces = #list
+		for i = 0, reach do -- (a plane needs a seat to come out; the one you have will do)
+			if free(i, 0) and not taken(i, 0, 0) then
+				list[#list + 1] = { name = GAME.SEAT, i = i, j = 0, k = 0, turn = UP, stage = 2 }
+				break
+			end
+		end
+		return list, pieces
+	end
+	-- Small parts of yours that could be letter pieces: those without a size (the ones on top first), and those that have the size of one already.
+	function M.spare(S)
+		local L, plain, have, ready = FIX.letters, {}, {}, {}
+		for k = 1, #L.LONG do have[k] = 0 end
+		for _, e in ipairs(S and S.entries or {}) do
+			if e.name == "SmallPart" then
+				local v = {}
+				for _, side in ipairs({ "X", "Y", "Z" }) do
+					local val = FIX.setVal(e.m, "Size " .. side)
+					v[#v + 1] = val and val.Value or 0
+				end
+				local k = L.kindOf(Vector3.new(v[1], v[2], v[3]) * 2.5)
+				if k then
+					have[k] = have[k] + 1
+					ready[#ready + 1] = { e, k }
+				elseif FIX.setEqual(v[1], 0.1) and FIX.setEqual(v[2], 0.1) and FIX.setEqual(v[3], 0.1) then
+					plain[#plain + 1] = e
+				end
+			end
+		end
+		table.sort(plain, function(a, b)
+			local p, q = a.cf.Position, b.cf.Position
+			if math.abs(p.Y - q.Y) > 0.5 then return p.Y > q.Y end
+			if math.abs(p.X - q.X) > 0.5 then return p.X < q.X end
+			return p.Z < q.Z
+		end)
+		return plain, ready, have
+	end
+	-- The pieces as a saved build. On a plot that is full, `reuse`: small parts that stand there without a size become the pieces.
+	function M.lettersSnap(zone, n, mine, reuse)
+		activeZone = zone
+		local S = mine and FIX.cellMap(mine) or nil
 		local reach = math.floor((math.min(zone.Size.X, zone.Size.Z) / 2 - G / 2) / G + 0.001)
-		local list = kind == "dragon" and M.dragon(reach) or M.fill(reach, n or 2 * reach + 1)
+		local records, pieces, color = {}, 0, { FIX.letters.options().color }
+		if reuse then
+			local plain, ready, have = M.spare(S)
+			for _, r in ipairs(ready) do
+				if pieces < n then
+					pieces = pieces + 1
+					records[pieces] = { name = "SmallPart", rel = zone.CFrame:ToObjectSpace(r[1].cf), stage = 1, set = FIX.letters.setOf(r[2]), cols = color }
+				end
+			end
+			for i, k in ipairs(M.lengths(math.max(0, math.min(n - pieces, #plain)), have)) do
+				pieces = pieces + 1
+				records[pieces] = { name = "SmallPart", rel = zone.CFrame:ToObjectSpace(plain[i].cf), stage = 1, set = FIX.letters.setOf(k), cols = color }
+			end
+		else
+			local list
+			list, pieces = M.letters(reach, n, function(i, j, k)
+				local e = S and S.cells[FIX.cellKey(i, j, k)]
+				return e and e.name or nil
+			end)
+			for _, p in ipairs(list) do p.cols = p.name == "SmallPart" and color or nil end
+			local why
+			records, why = M.records(list, zone)
+			if not records then return nil, why end
+		end
+		return { saved = true, made = "letters", name = "Letter pieces", source = "", mode = 0, stamp = os.time(), version = game.PlaceVersion, unknown = 0,
+			records = records, count = #records, pieces = pieces, reuse = reuse }
+	end
+
+	-- A list of { name, i, j, k, turn, ... } as the blocks of a saved build, or nil and why not.
+	function M.records(list, zone)
 		local o, records, types = FIX.cellMiddle(zone), {}, FIX.blockTypes()
 		for i, p in ipairs(list) do
 			local def = types[p.name] and FIX.def(p.name)
@@ -15812,6 +15938,15 @@ do
 			records[i] = { name = p.name, rel = CFrame.new(o + Vector3.new(p.i, p.j, p.k) * G) * p.turn * CFrame.new(def.offset), stage = p.stage, set = p.set,
 				cols = p.cols }
 		end
+		return records
+	end
+
+	-- One of them as a saved build for this plot, or nil and why not.
+	function M.snap(kind, zone, n)
+		local reach = math.floor((math.min(zone.Size.X, zone.Size.Z) / 2 - G / 2) / G + 0.001)
+		local list = kind == "dragon" and M.dragon(reach) or M.fill(reach, n or 2 * reach + 1)
+		local records, why = M.records(list, zone)
+		if not records then return nil, why end
 		return { saved = true, made = kind, name = kind == "dragon" and "Dragon base" or "Plot fill", source = "", mode = 0,
 			stamp = os.time(), version = game.PlaceVersion, unknown = 0, records = records, count = #records, tower = list.tower,
 			strip = list.strip }
@@ -15862,7 +15997,7 @@ do
 			end
 		end
 		for _, e in ipairs(S and S.entries or {}) do
-			if not used[e] and not M.scaffold(snap, e.m, zone) then
+			if not used[e] and not M.scaffold(snap, e.m, zone) and not (snap.made == "letters" and e.name == GAME.SEAT) then
 				r.others = r.others + 1
 				if way[e] then r.way = r.way + 1 end
 			end
@@ -15871,16 +16006,21 @@ do
 		return r
 	end
 
-	-- "about 25 min" for one of them. (`n`: cells along one side of the fill)
+	-- "about 25 min" for one of them. (`n`: cells along one side of the fill, or how many letter pieces)
 	function M.time(kind, n)
+		if kind == "letters" then -- (MEASURED: 16 pieces a second get their size)
+			local sec = FIX.estimate(n, 8) + n / 16 + 6 + (FIX.letters.options().color ~= FIX.letters.COLORS[1] and n / 20 + 5 or 0)
+			return FIX.rangeText(sec, sec)
+		end
 		local count = kind == "dragon" and M.PARTS * 1.6 or 2 * n * n
 		return FIX.rangeText(FIX.estimate(count, 8), FIX.estimate(count, 8))
 	end
 
-	-- What is going on, for the panel (and a note in the window).
-	function M.say(text, kind)
+	-- What is going on, for the panel (and a note in the window). What is about the letters shows next to them.
+	function M.say(text, kind, what)
 		keepIdentity()
-		M.status = { text = text, kind = kind }
+		local where = what == "letters" and FIX.letters or M
+		where.status = { text = text, kind = kind }
 		if M.look then pcall(M.look) end
 		print("[skyprint] " .. text)
 		return kind == nil
@@ -15933,42 +16073,92 @@ do
 		return gaps
 	end
 
+	-- Gives the letter pieces their color and their sizes, and says how it went.
+	function M.sizes(snap)
+		cancel = false -- (from a run that was stopped earlier)
+		FIX.on.paint("fast", false, snap)
+		if not cancel then FIX.on.settings(snap) end
+		if cancel then return M.say("Stopped. Press again to go on, what is done stays.", "warn", "letters") end
+		local mine = myBuild()
+		local anchor, items = FIX.io.prepare(snap, mine)
+		local left = snap.pieces
+		if anchor and mine then
+			local jobs, tally = FIX.setJobs(items, mine)
+			left = #jobs + tally.absent
+		end
+		if left > 0 then return M.say(("%s of %s have no size yet. Press again to try that once more."):format(plural(left, "piece"), FIX.commas(snap.pieces)), "warn", "letters") end
+		return M.say(("%s letter pieces are ready, enough for about %d letters. Spawn your plane and type."):format(FIX.commas(snap.pieces), math.floor(snap.pieces / 6.2)), nil,
+			"letters")
+	end
+	-- The letter pieces for this plot: on free ground, or (after asking) out of the small parts that stand there. nil when it cannot begin yet.
+	function M.lettersReady(zone, n)
+		local mine = myBuild()
+		local snap, why = M.lettersSnap(zone, n, mine)
+		if not snap then M.say(why, "bad", "letters") return nil end
+		if snap.pieces >= math.min(n, 120) then return snap end
+		local plain, ready = M.spare(mine and FIX.cellMap(mine))
+		local can = math.min(n, #plain + #ready)
+		if can <= snap.pieces then
+			if snap.pieces >= 40 then return snap end
+			M.say("There is no room for the letter pieces. They need free ground on your plot with nothing next to it.", "warn", "letters")
+			return nil
+		end
+		local asked = M.asked
+		M.asked = nil
+		if #plain > 0 and #ready < n and not (asked and asked.key == "reuse" .. n and os.clock() - asked.at < M.ASK) then
+			M.asked = { key = "reuse" .. n, at = os.clock() }
+			M.say(("Your plot is full. Press again, and %s of your %s small parts without a size get one and become letter pieces."):format(FIX.commas(math.min(n - #ready, #plain)),
+				FIX.commas(#plain)), "warn", "letters")
+			return nil
+		end
+		return M.lettersSnap(zone, n, mine, true)
+	end
+
 	-- Builds one of them. What stands already counts, so another press goes on where the last one stopped. Returns false when it does not start.
 	function M.start(kind, n)
-		if busy or running then return M.say("Something is still running. Wait until it is done, or stop it with End.", "warn") end
+		local function say(text, how) return M.say(text, how, kind) end
+		if busy or running then return say("Something is still running. Wait until it is done, or stop it with End.", "warn") end
 		local zone = findZone(lp.Name)
-		if not zone then return M.say("You have no building plot yet. Claim one first.", "warn") end
-		if workspace:FindFirstChild(lp.Name .. " Aircraft") then return M.say("Your plane is out. Go back to building first.", "warn") end
-		local snap, why = M.snap(kind, zone, n)
-		if not snap then return M.say(why, "bad") end
+		if not zone then return say("You have no building plot yet. Claim one first.", "warn") end
+		if workspace:FindFirstChild(lp.Name .. " Aircraft") then return say("Your plane is out. Go back to building first.", "warn") end
+		local snap, why
+		if kind == "letters" then
+			snap = M.lettersReady(zone, n)
+			if not snap then return false end
+		else
+			snap, why = M.snap(kind, zone, n)
+			if not snap then return say(why, "bad") end
+		end
 		local fit = M.fit(snap, zone, myBuild())
 		if fit.way > 0 then
-			return M.say(("The dragon's ropes, cylinders and engine need space of their own, and in it: %s of yours. Delete that (or clear the plot) and press again."):format(
+			return say(("The dragon's ropes, cylinders and engine need space of their own, and in it: %s of yours. Delete that (or clear the plot) and press again."):format(
 				plural(fit.way, "block")), "warn")
 		end
 		local key, asked = kind .. tostring(n), M.asked
 		M.asked = nil
-		if fit.others > 0 and not (asked and asked.key == key and os.clock() - asked.at < M.ASK) then
+		if fit.others > 0 and not snap.reuse and not (asked and asked.key == key and os.clock() - asked.at < M.ASK) then
 			M.asked = { key = key, at = os.clock() }
-			return M.say(("Your plot has %s. What is there stays, and this is built around it. Press again to go ahead."):format(plural(fit.others, "other block")), "warn")
+			return say(("Your plot has %s. What is there stays, and this is built around it. Press again to go ahead."):format(plural(fit.others, "other block")), "warn")
 		end
-		M.say(fit.there > 0 and ("%s of %s blocks are there already, going on."):format(FIX.commas(fit.there), FIX.commas(snap.count))
+		say(fit.there > 0 and ("%s of %s blocks are there already, going on."):format(FIX.commas(fit.there), FIX.commas(snap.count))
 			or ("Placing %s blocks."):format(FIX.commas(snap.count)))
 		task.spawn(function()
 			keepIdentity()
+			if kind == "letters" and fit.there == snap.count then return M.sizes(snap) end -- (all of them stand)
 			guarded(run)(snap)
 			local b = FIX.lastBuild
-			if not (b and b.of == snap) then return M.say(out.Text, "bad") end -- (it did not get as far as the first block)
+			if not (b and b.of == snap) then return say(out.Text, "bad") end -- (it did not get as far as the first block)
 			local placed = ("%s of %s blocks are placed"):format(FIX.commas(b.built), FIX.commas(b.total))
-			if b.reason ~= "Finished" then return M.say(b.reason .. ". " .. placed .. ". Press again to go on.", "warn") end
+			if b.reason ~= "Finished" then return say(b.reason .. ". " .. placed .. ". Press again to go on.", "warn") end
+			if kind == "letters" then return M.sizes(snap) end
 			if kind == "fill" then
-				return M.say((b.built == b.total and "The plot is filled" or placed) .. ". Spawn your plane, switch the microbots on and pick a shape.")
+				return say((b.built == b.total and "The plot is filled" or placed) .. ". Spawn your plane, switch the microbots on and pick a shape.")
 			end
 			local gaps = M.finish(snap)
-			if not gaps then return M.say("Stopped. " .. placed .. ". Press again: only colors and settings that are missing are done.", "warn") end
+			if not gaps then return say("Stopped. " .. placed .. ". Press again: only colors and settings that are missing are done.", "warn") end
 			if b.built < b.total then table.insert(gaps, 1, plural(b.total - b.built, "block") .. " missing") end
-			if #gaps > 0 then return M.say("Not all of the dragon base is there: " .. table.concat(gaps, ", ") .. ". Press again to try that once more.", "warn") end
-			M.say("The dragon base is ready. Start the dragon script, press its 1 and wait until it says Done. Then spawn your plane and press 2 to 5.")
+			if #gaps > 0 then return say("Not all of the dragon base is there: " .. table.concat(gaps, ", ") .. ". Press again to try that once more.", "warn") end
+			say("The dragon base is ready. Start the dragon script, press its 1 and wait until it says Done. Then spawn your plane and press 2 to 5.")
 		end)
 		return true
 	end
@@ -16017,7 +16207,7 @@ end
 -- a plate itself would be pushed away by your feet. (In 4.8 there was no floor at all, so you fell through both.)
 -- MOST: how many fly (nil = all). TILE: studs from plate to plate in a floor (a small part is 1.5 wide). BATCH: let go in one frame. AGAIN, LATEST: seconds after
 -- which a part that is still held is asked for once more, and given up. REACH: most studs a plate flies in a second. LAND: seconds they get to lie down.
-FIX.bots = { shape = "swarm", most = 800, words = "", TILE = 1.55, BATCH = 60, AGAIN = 3, LATEST = 9, REACH = 700, LAND = 1.3, KINDS = { SmallPart = true, SmallCylinder = true, SmallWedge = true } }
+FIX.bots = { shape = "swarm", most = 800, TILE = 1.55, BATCH = 60, AGAIN = 3, LATEST = 9, REACH = 700, LAND = 1.3, KINDS = { SmallPart = true, SmallCylinder = true, SmallWedge = true } }
 do
 	local B = FIX.bots
 	local V, GOLD, UP, SOUTH = Vector3.new, 2.399963229728653, Vector3.new(0, 1, 0), Vector3.new(0, 0, 1)
@@ -16129,27 +16319,6 @@ do
 				return who.Position + who.AssemblyLinearVelocity * 0.15 + d * (4 + 2 * sin(t * 5 + i)), d
 			end
 		end },
-		-- The parts stand up in the air in front of you and spell B.words (everyone sees it, because the parts really move there). Not in the shape grid; the text box drives it.
-		{ id = "text", name = "Text", note = "The parts spell what you type. Set the words below, then switch on.", make = function(n)
-			local pts = B.textPoints(B.words) or B.textPoints("...")
-			local P = #pts
-			if P > n then
-				local keep = { W = pts.W }
-				for i = 1, n do keep[i] = pts[floor((i - 1) * P / n) + 1] end
-				pts, P = keep, n
-			end
-			local CELL, x0 = 1.6, ((pts.W or 1) - 1) / 2
-			-- more plates than pixels just thicken the letters: each extra sits within a small box around its pixel (kept bounded so the whole sign stays near you).
-			-- the jitter is a touch wider than a cell so the dots of a stroke run together into a solid line instead of a dotted one.
-			return function(i, t, c)
-				local p = pts[(i - 1) % P + 1]
-				local x = (p[1] - x0) * CELL + (luck(i, 5) - 0.5) * 1.5
-				local y = (3 - p[2]) * CELL + sin(t * 1.4 + p[1] * 0.3) * 0.3 + (luck(i, 6) - 0.5) * 1.5
-				local depth = (luck(i, 7) - 0.5) * 0.9
-				local center = c.at + c.ahead * 20 + V(0, 9, 0)
-				return center + c.right * x + V(0, y, 0) - c.ahead * depth, -c.ahead
-			end
-		end },
 	}
 	-- (not on a button: they lie down on the ground around you when they are switched off)
 	B.REST = { id = "rest", make = function(n, c)
@@ -16161,89 +16330,6 @@ do
 	end }
 	function B.shapeNamed(id)
 		for _, s in ipairs(B.SHAPES) do if s.id == id then return s end end
-	end
-
-	B.FONT = {
-		["A"] = { "01110", "10001", "10001", "11111", "10001", "10001", "10001" },
-		["B"] = { "11110", "10001", "10001", "11110", "10001", "10001", "11110" },
-		["C"] = { "01111", "10000", "10000", "10000", "10000", "10000", "01111" },
-		["D"] = { "11100", "10010", "10001", "10001", "10001", "10010", "11100" },
-		["E"] = { "11111", "10000", "10000", "11110", "10000", "10000", "11111" },
-		["F"] = { "11111", "10000", "10000", "11110", "10000", "10000", "10000" },
-		["G"] = { "01111", "10000", "10000", "10011", "10001", "10001", "01111" },
-		["H"] = { "10001", "10001", "10001", "11111", "10001", "10001", "10001" },
-		["I"] = { "11111", "00100", "00100", "00100", "00100", "00100", "11111" },
-		["J"] = { "00111", "00010", "00010", "00010", "10010", "10010", "01100" },
-		["K"] = { "10001", "10010", "10100", "11000", "10100", "10010", "10001" },
-		["L"] = { "10000", "10000", "10000", "10000", "10000", "10000", "11111" },
-		["M"] = { "10001", "11011", "10101", "10101", "10001", "10001", "10001" },
-		["N"] = { "10001", "11001", "10101", "10101", "10011", "10001", "10001" },
-		["O"] = { "01110", "10001", "10001", "10001", "10001", "10001", "01110" },
-		["P"] = { "11110", "10001", "10001", "11110", "10000", "10000", "10000" },
-		["Q"] = { "01110", "10001", "10001", "10001", "10101", "10010", "01101" },
-		["R"] = { "11110", "10001", "10001", "11110", "10100", "10010", "10001" },
-		["S"] = { "01111", "10000", "10000", "01110", "00001", "00001", "11110" },
-		["T"] = { "11111", "00100", "00100", "00100", "00100", "00100", "00100" },
-		["U"] = { "10001", "10001", "10001", "10001", "10001", "10001", "01110" },
-		["V"] = { "10001", "10001", "10001", "10001", "10001", "01010", "00100" },
-		["W"] = { "10001", "10001", "10001", "10101", "10101", "11011", "10001" },
-		["X"] = { "10001", "10001", "01010", "00100", "01010", "10001", "10001" },
-		["Y"] = { "10001", "10001", "01010", "00100", "00100", "00100", "00100" },
-		["Z"] = { "11111", "00001", "00010", "00100", "01000", "10000", "11111" },
-		["0"] = { "01110", "10001", "10011", "10101", "11001", "10001", "01110" },
-		["1"] = { "00100", "01100", "00100", "00100", "00100", "00100", "01110" },
-		["2"] = { "01110", "10001", "00001", "00010", "00100", "01000", "11111" },
-		["3"] = { "11111", "00010", "00100", "00010", "00001", "10001", "01110" },
-		["4"] = { "00010", "00110", "01010", "10010", "11111", "00010", "00010" },
-		["5"] = { "11111", "10000", "11110", "00001", "00001", "10001", "01110" },
-		["6"] = { "01110", "10000", "10000", "11110", "10001", "10001", "01110" },
-		["7"] = { "11111", "00001", "00010", "00100", "01000", "01000", "01000" },
-		["8"] = { "01110", "10001", "10001", "01110", "10001", "10001", "01110" },
-		["9"] = { "01110", "10001", "10001", "01111", "00001", "00001", "01110" },
-		["."] = { "00000", "00000", "00000", "00000", "00000", "01100", "01100" },
-		[","] = { "00000", "00000", "00000", "00000", "01100", "01100", "01000" },
-		["!"] = { "00100", "00100", "00100", "00100", "00100", "00000", "00100" },
-		["?"] = { "01110", "10001", "00001", "00010", "00100", "00000", "00100" },
-		["'"] = { "01100", "01100", "01000", "00000", "00000", "00000", "00000" },
-		["-"] = { "00000", "00000", "00000", "11111", "00000", "00000", "00000" },
-		[":"] = { "00000", "01100", "01100", "00000", "01100", "01100", "00000" },
-	}
-
-	-- The on-pixels of B.words as a list of { col, row } (row 0 = top, 7 rows), with .W = how many columns wide. nil when there is nothing to show.
-	function B.textPoints(words)
-		local str = tostring(words or ""):upper():gsub("[^%w %.%,%?%!%'%-:]", "")
-		if str:gsub("%s", "") == "" then return nil end
-		str = str:sub(1, 14)
-		local pts, col, maxX = {}, 0, 0
-		for i = 1, #str do
-			local ch = str:sub(i, i)
-			if ch == " " then
-				col = col + 4
-			else
-				local g = B.FONT[ch] or B.FONT["?"]
-				for row = 0, 6 do
-					local line = g[row + 1]
-					for gx = 0, 4 do
-						if line:sub(gx + 1, gx + 1) == "1" then
-							local x = col + gx
-							pts[#pts + 1] = { x, row }
-							if x > maxX then maxX = x end
-						end
-					end
-				end
-				col = col + 6
-			end
-		end
-		if #pts == 0 then return nil end
-		pts.W = maxX + 1
-		return pts
-	end
-
-	-- Set the words the Text shape spells, and if it is the one flying, build it again at once.
-	function B.setWords(w)
-		B.words = tostring(w or ""):sub(1, 14)
-		local R = B.run
-		if R and R.want ~= B.REST and B.shape == "text" then R.n = -1 end
 	end
 
 	-- One step of the flight. `S` = { n, pos, face, cf, lag } (one entry per plate); `at` is the function of the shape. Fills S.cf (where every plate goes)
@@ -16279,14 +16365,19 @@ do
 	end
 
 	function B.plane() return workspace:FindFirstChild(lp.Name .. " Aircraft") end
-	-- The small parts of the plane, at most `most` of them.
+	-- The small parts of the plane, at most `most` of them. The pieces for the letters come last, and the ones that are up as letters stay there.
 	function B.find(plane, most)
-		local list = {}
+		local L = FIX.letters
+		local list, pieces, up = {}, {}, L.run and L.run.used or {}
 		for _, d in ipairs(plane:GetDescendants()) do
-			if d.Name == "SPart" and d:IsA("BasePart") and d.Parent and B.KINDS[d.Parent.Name] then
-				list[#list + 1] = d
-				if most and #list >= most then break end
+			if d.Name == "SPart" and d:IsA("BasePart") and d.Parent and B.KINDS[d.Parent.Name] and not up[d] then
+				if d.Parent.Name == "SmallPart" and L.kindOf(d.Size) then pieces[#pieces + 1] = d else list[#list + 1] = d end
+				if most and #list >= most then return list end
 			end
+		end
+		for _, d in ipairs(pieces) do
+			if most and #list >= most then break end
+			list[#list + 1] = d
 		end
 		return list
 	end
@@ -16465,14 +16556,16 @@ do
 		if FIX.make.look then pcall(FIX.make.look) end
 	end
 
-	-- Your game looks after loose parts only near you. This makes it "near" for as long as they fly (the dragon script does the same).
-	local function reach(on)
+	-- Your game looks after loose parts only near you. This makes it "near" for as long as somebody (`who`: "bots" or "letters") flies some (the dragon script does the same).
+	local far = {}
+	function B.near(who, on)
+		far[who] = on or nil
 		pcall(function()
 			if not sethiddenproperty then return end
 			if on then
 				B.reachWas = B.reachWas or (gethiddenproperty and gethiddenproperty(lp, "SimulationRadius")) or nil
 				sethiddenproperty(lp, "SimulationRadius", 1e9)
-			elseif B.reachWas then
+			elseif B.reachWas and not next(far) then
 				sethiddenproperty(lp, "SimulationRadius", B.reachWas)
 				B.reachWas = nil
 			end
@@ -16497,7 +16590,7 @@ do
 			if not B.free(part) then R.ask[#R.ask + 1] = part end
 		end
 		B.run = R
-		reach(true)
+		B.near("bots", true)
 		R.conn = RunService.Heartbeat:Connect(function(dt)
 			local ok, err = pcall(frame, R, dt)
 			if not ok then
@@ -16524,7 +16617,7 @@ do
 		end
 		B.run = nil
 		R.conn:Disconnect()
-		reach(false)
+		B.near("bots", false)
 		for i = 1, R.S.n do handBack(R, R.S.part[i]) end
 		if B.board then B.board:Destroy() end
 		B.board = nil
@@ -16542,7 +16635,7 @@ do
 end
 
 ---------------------------------------------------------------- the panel
--- A small window of its own: fill the plot, let the small parts fly, pick a shape, and the dragon base. It is out of the way while the script builds (the
+-- A small window of its own: fill the plot, let the small parts fly, pick a shape, the dragon base, and words behind you. It is out of the way while the script builds (the
 -- script clicks in the game with your mouse, and must not click in here).
 function FIX.trollOff()
 	if FIX.trollGui then pcall(function() FIX.trollGui:Destroy() end) end
@@ -16562,7 +16655,7 @@ function FIX.trollPanel()
 	if FIX.trollGui then FIX.trollOff() return false end -- (the button in Options opens and closes it)
 	local B, M, K = FIX.bots, FIX.make, FIX.ui.kit
 	local C, box, label, button, press, style = K.C, K.box, K.label, K.button, K.press, K.style
-	local W, H, X, IN = 324, 652, 18, 288
+	local W, H, X, IN = 324, 828, 18, 288
 	local sg = K.new("ScreenGui", { Name = "SkyprintTrolling", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
 	sg.Parent = gethui and gethui() or game:GetService("CoreGui")
 	FIX.trollGui = sg
@@ -16658,27 +16751,66 @@ function FIX.trollPanel()
 	local say = label(win, "", X, 498, IN, 12.5, "semi", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top,
 		Size = UDim2.fromOffset(IN, 34) })
 
-	-- spell it with the parts
+	-- words behind you (see 83_letters.lua)
+	local L = FIX.letters
 	rule(542)
-	label(win, "Spell it with the parts", X, 551, IN, 14.5, "semi")
-	label(win, "Type, then Spell it: your plane's small parts fly up and spell the words, and everyone in the server sees them.", X, 571, IN, 12.5, "regular", C.haze,
-		{ TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(IN, 34) })
-	local field = box(win, X, 608, 202, 32, C.plum, { Name = "SayField" })
+	label(win, "Talk with small parts", X, 551, IN, 14.5, "semi")
+	local field = box(win, X, 575, 216, 32, C.plum, { Name = "SayField" })
 	K.corner(field, 6)
 	K.stroke(field, C.faint, 1)
-	local tb = K.new("TextBox", { Name = "Words", Text = B.words or "", PlaceholderText = "Type your words", PlaceholderColor3 = C.line, ClearTextOnFocus = false,
+	local tb = K.new("TextBox", { Name = "Words", Text = L.words, PlaceholderText = "Type your words", PlaceholderColor3 = C.line, ClearTextOnFocus = false,
 		TextColor3 = C.paper, TextSize = 14, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, BorderSizePixel = 0,
-		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(182, 32) }, field)
-	local function spell()
+		ClipsDescendants = true, TextWrapped = false, Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(196, 32) }, field)
+	local typed = 0
+	tb:GetPropertyChangedSignal("Text"):Connect(function() -- (by itself, a moment after the last key)
+		typed = typed + 1
+		local now = typed
+		task.delay(0.35, function()
+			if now ~= typed or FIX.trollGui ~= sg or tb.Text == L.words and L.want then return end
+			keepIdentity()
+			L.say(tb.Text)
+		end)
+	end)
+	tb.FocusLost:Connect(function(enter)
+		if not enter then return end
+		typed = typed + 1
 		keepIdentity()
-		if tb.Text:gsub("%s", "") == "" then M.say("Type something first.", "warn") return end
-		B.setWords(tb.Text)
-		B.pick("text")
-		if not (B.run and B.run.want ~= B.REST) then B.on() end
-		M.look()
+		L.say(tb.Text)
+	end)
+	press(button(win, "Clear", X + 224, 575, 64, 32, 13.5, "line"), function()
+		tb.Text = ""
+		typed = typed + 1
+		L.say("")
+	end)
+	local talk = label(win, "", X, 612, IN, 12.5, "semi", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None, TextYAlignment = Enum.TextYAlignment.Top,
+		Size = UDim2.fromOffset(IN, 50) })
+	local pieces, piecesTo = 400, nil
+	label(win, "Size", X, 672, 84, 13, "regular", C.haze)
+	local sizeOf = row(666, 64, 4, X + 88, { { "Small", 0.5 }, { "Normal", 1 }, { "Big", 2 } }, function(v) L.set("size", v) end)
+	label(win, "Read it from", X, 702, 84, 13, "regular", C.haze)
+	local sideOf = row(696, 98, 4, X + 88, { { "Behind me", false }, { "In front", true } }, function(v) L.set("front", v) end)
+	label(win, "Color", X, 732, 84, 13, "regular", C.haze)
+	local swatches = {}
+	for i, c in ipairs(L.COLORS) do
+		local b = K.new("TextButton", { Name = "Color" .. i, Text = "", AutoButtonColor = false, BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(FIX.colRGB(c)),
+			Position = UDim2.fromOffset(X + 88 + (i - 1) * 25.4, 729), Size = UDim2.fromOffset(22, 22) }, win)
+		K.corner(b, 4)
+		swatches[i] = { c, K.stroke(b, C.faint, 1) }
+		press(b, function()
+			L.set("color", c)
+			piecesTo(pieces)
+		end)
 	end
-	press(button(win, "Spell it", X + 210, 608, 78, 32, 13.5, "next"), spell)
-	tb.FocusLost:Connect(function(enter) if enter then spell() end end)
+	local enough, piecesOf
+	function piecesTo(n)
+		pieces = n
+		piecesOf(n)
+		enough.Text = ("For about %d letters in this color, %s to build."):format(math.floor(n / 62) * 10, M.time("letters", n))
+	end
+	piecesOf = row(764, 46, 4, X, { { "200", 200 }, { "400", 400 }, { "800", 800 } }, piecesTo)
+	press(button(win, "Build letter pieces", X + 154, 762, 134, 30, 13.5, "line"), function() M.start("letters", pieces) end)
+	enough = label(win, "", X, 798, IN, 12.5, "regular", C.haze)
+	piecesTo(pieces)
 	function M.look()
 		keepIdentity()
 		local on = B.run ~= nil and B.run.want ~= B.REST
@@ -16687,9 +16819,16 @@ function FIX.trollPanel()
 		mostMark(B.most or 0)
 		for _, mark in ipairs(marks) do mark(B.shape) end
 		note.Text = B.shapeNamed(B.shape).note
+		local o = L.options()
+		sizeOf(o.size)
+		sideOf(o.front)
+		for _, s in ipairs(swatches) do s[2].Color, s[2].Thickness = s[1] == o.color and C.trace or C.faint, s[1] == o.color and 2.5 or 1 end
 		local s = M.status
 		say.Text = s and s.text or ""
 		say.TextColor3 = s and (s.kind == "bad" and C.red or s.kind == "warn" and C.trace) or C.haze
+		local t = L.status
+		talk.Text = t and t.text or "Type, and it stands behind you for everyone to see."
+		talk.TextColor3 = t and (t.kind == "bad" and C.red or t.kind == "warn" and C.trace) or C.haze
 	end
 	M.look()
 	if running then sg.Enabled = false end
@@ -16701,6 +16840,759 @@ do
 	FIX.ui.mode = function(on)
 		mode(on)
 		if FIX.trollGui then FIX.trollGui.Enabled = not on end
+	end
+end
+
+---------------------------------------------------------------- Letters
+-- What you type, written in the air behind you with loose small parts. Everybody sees it, because the parts really are there.
+-- Every key has a set of strokes of its own (FONT), and one or two long pieces fill a stroke: a letter takes about six of them, where 4.13 needed a hundred dots.
+-- MEASURED on 7632: 800 loose parts cost your game 4 ms of every picture, near you or far away, small or big. Only how many there are counts.
+-- The sign hangs on your body and not on your camera: behind your back, over your head, and it turns when you turn.
+-- The pieces are small parts in four lengths, FIX.make builds them ("letters"). With none of them on the plane the strokes are dotted with the small parts there are.
+-- TALL, THICK, DEEP: studs of a letter of size 1, of a stroke, and of a piece from front to back. LONG: the lengths of the pieces, SHARE: how many there are of each
+-- (by how often normal messages need them). GAP, SPACE, LINE, WIDE: studs between two letters, for a space, from line to line, and of the longest line (at size 1).
+-- SHORT, EXTRA: how many studs a single piece may be too short or too long for its stroke. BACK, UP: studs behind you and over your middle, SEAT: how much more of
+-- both while you sit in your plane. TURN: how quickly it turns with you. CHARS: most characters. DOTS: most small parts when there are no pieces, FEW: with
+-- less than that of one size they are left alone (they are part of what you built). COLORS: what the pieces
+-- can be painted with when they are built (the first one is how the game makes them).
+FIX.letters = { words = "", want = false, TALL = 5, THICK = 0.75, DEEP = 0.375, LONG = { 2.5, 1.75, 1.25, 0.75 }, SHARE = { 0.42, 0.28, 0.23, 0.07 }, GAP = 0.8, SPACE = 2,
+	LINE = 7, WIDE = 56, SHORT = 0.17, EXTRA = 0.22, BACK = 4.5, UP = 3.4, SEAT = 6, TURN = 12, CHARS = 120, DOTS = 800, FEW = 60,
+	COLORS = { 0xF8F8F8, 0x111111, 0xE8362E, 0xFF8A1F, 0xFFD21E, 0x2FD463, 0x2F7BFF, 0xFF5AC0 } }
+do
+	local L, B = FIX.letters, FIX.bots
+	local V, UP, pi = Vector3.new, Vector3.new(0, 1, 0), math.pi
+
+	-- One line for each key: how wide it is, then its strokes as "from x y to x y" (studs, 0 0 is its lower left corner). A stroke is a bar THICK wide around that line.
+	L.FONT = {
+		A = "3.8, .45 .1 1.9 4.89, 3.35 .1 1.9 4.89, 1.02 1.45 2.77 1.45",
+		B = "3.2, .38 0 .38 5, .6 4.62 2.36 4.62, 2.09 4.73 2.93 3.89, 2.83 4.16 2.83 2.97, 2.93 3.23 2.09 2.39, 2.36 2.5 .6 2.5, 1.93 2.77 2.93 1.77, 2.83 2.03 2.83 .84, 2.93 1.11 2.09 .27, 2.36 .38 .6 .38",
+		C = "3.4, 3.29 3.48 2.04 4.73, 2.31 4.62 1.22 4.62, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.31 .38, 2.04 .27 3.29 1.52",
+		D = "3.5, .38 0 .38 5, .6 4.62 2.28 4.62, 2.02 4.73 3.23 3.52, 3.12 3.78 3.12 1.22, 3.23 1.48 2.02 .27, 2.28 .38 .6 .38",
+		E = "3.25, .38 0 .38 5, .75 4.62 3.25 4.62, .7 2.5 2.45 2.5, .75 .38 3.25 .38",
+		F = "3.25, .38 0 .38 5, .75 4.62 3.25 4.62, .7 2.4 2.45 2.4",
+		G = "3.5, 3.39 3.48 2.14 4.73, 2.41 4.62 1.22 4.62, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 2.6, 1.9 2.23 3.5 2.23",
+		H = "3.5, .38 0 .38 5, 3.12 0 3.12 5, .5 2.5 3 2.5",
+		I = ".75, .38 0 .38 5",
+		J = "3.1, 2.73 5 2.73 1.22, 2.83 1.48 1.62 .27, 1.88 .38 .79 .38, 1.06 .27 .17 1.15",
+		K = "3.5, .38 0 .38 5, .6 1.75 3.1 4.85, 1.35 2.65 3.15 .1",
+		L = "3.2, .38 0 .38 5, .7 .38 3.2 .38",
+		M = "4.5, .38 0 .38 5, 4.12 0 4.12 5, .4 4.55 2.25 2, 4.1 4.55 2.25 2",
+		N = "3.75, .38 0 .38 5, 3.38 0 3.38 5, .5 4.7 3.25 .3",
+		O = "3.5, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 3.78, 3.23 3.52 2.02 4.73, 2.28 4.62 1.22 4.62",
+		P = "3.3, .38 0 .38 5, .6 4.62 2.46 4.62, 2.19 4.73 3.03 3.89, 2.92 4.16 2.92 2.87, 3.03 3.13 2.19 2.29, 2.46 2.4 .6 2.4",
+		Q = "3.5, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 3.78, 3.23 3.52 2.02 4.73, 2.28 4.62 1.22 4.62, 1.9 1.6 3.45 -.1",
+		R = "3.4, .38 0 .38 5, .6 4.62 2.46 4.62, 2.19 4.73 3.03 3.89, 2.92 4.16 2.92 2.87, 3.03 3.13 2.19 2.29, 2.46 2.4 .6 2.4, 1.8 2.35 3.05 .18",
+		S = "3.4, 3.18 3.85 2.29 4.73, 2.56 4.62 .84 4.62, 1.11 4.73 .27 3.89, .38 4.16 .38 2.97, .27 3.23 1.11 2.39, .84 2.5 2.56 2.5, 2.29 2.61 3.13 1.77, 3.02 2.03 3.02 .84, 3.13 1.11 2.29 .27, 2.56 .38 .84 .38, 1.11 .27 .22 1.15",
+		T = "3.75, 0 4.62 3.75 4.62, 1.88 0 1.88 4.25",
+		U = "3.5, .38 5 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 5",
+		V = "3.8, .45 4.9 1.9 .11, 3.35 4.9 1.9 .11",
+		W = "5.4, .4 4.93 1.6 .07, 5 4.93 3.8 .07, 1.6 .15 2.7 4.25, 3.8 .15 2.7 4.25",
+		X = "3.6, .5 .25 3.1 4.75, 3.1 .25 .5 4.75",
+		Y = "3.7, .45 4.9 1.85 2.35, 3.25 4.9 1.85 2.35, 1.85 0 1.85 2.5",
+		Z = "3.5, 0 4.62 3.5 4.62, 0 .38 3.5 .38, .5 .35 3 4.65",
+		["0"] = "3, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 1.78 .38, 1.52 .27 2.73 1.48, 2.62 1.22 2.62 3.78, 2.73 3.52 1.52 4.73, 1.78 4.62 1.22 4.62",
+		["1"] = "2.5, 1.3 .75 1.3 5, 0 .38 2.5 .38, .25 3.85 1.13 4.73",
+		["2"] = "3.35, .11 3.36 1.48 4.73, 1.22 4.62 2.13 4.62, 1.87 4.73 3.08 3.52, 2.98 3.78 2.98 3.05, 3.08 3.31 .5 .55, 0 .38 3.25 .38",
+		["3"] = "3.3, .22 3.85 1.11 4.73, .84 4.62 2.46 4.62, 2.19 4.73 3.03 3.89, 2.92 4.16 2.92 2.97, 3.03 3.23 2.19 2.39, 2.46 2.5 1.1 2.5, 2.03 2.77 3.03 1.77, 2.92 2.03 2.92 .84, 3.03 1.11 2.19 .27, 2.46 .38 .84 .38, 1.11 .27 .22 1.15",
+		["4"] = "3.5, 2.6 0 2.6 5, 2.6 4.8 .45 1.45, 0 1.35 3.5 1.35",
+		["5"] = "3.4, .6 4.62 3.1 4.62, .38 5 .38 2.5, .2 2.88 2.18 2.88, 1.92 2.98 3.13 1.77, 3.02 2.03 3.02 1.22, 3.13 1.48 1.92 .27, 2.18 .38 .84 .38, 1.11 .27 .22 1.15",
+		["6"] = "3.5, 3.03 3.85 2.14 4.73, 2.41 4.62 1.22 4.62, 1.48 4.73 .27 3.52, .38 3.78 .38 1.22, .27 1.48 1.48 .27, 1.22 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 2.03, 3.23 1.77 2.02 2.98, 2.28 2.88 .6 2.88",
+		["7"] = "3.4, 0 4.62 3.4 4.62, 3 4.4 1.2 .05",
+		["8"] = "3.4, 1.11 4.73 .27 3.89, .38 4.16 .38 2.97, .27 3.23 1.27 2.23, 1.27 2.77 .27 1.77, .38 2.03 .38 .84, .27 1.11 1.11 .27, .84 .38 2.56 .38, 2.29 .27 3.13 1.11, 3.02 .84 3.02 2.03, 3.13 1.77 2.13 2.77, 2.13 2.23 3.13 3.23, 3.02 2.97 3.02 4.16, 3.13 3.89 2.29 4.73, 2.56 4.62 .84 4.62, .9 2.5 2.5 2.5",
+		["9"] = "3.5, .47 1.15 1.36 .27, 1.09 .38 2.28 .38, 2.02 .27 3.23 1.48, 3.12 1.22 3.12 3.78, 3.23 3.52 2.02 4.73, 2.28 4.62 1.22 4.62, 1.48 4.73 .27 3.52, .38 3.78 .38 2.97, .27 3.23 1.48 2.02, 1.22 2.12 2.9 2.12",
+		["!"] = ".75, .38 1.5 .38 5, .38 0 .38 .75",
+		['"'] = "2, .38 3.75 .38 5, 1.62 3.75 1.62 5",
+		["#"] = "3.9, 1.2 .1 1.45 4.9, 2.45 .1 2.7 4.9, 0 1.65 3.75 1.65, .15 3.35 3.9 3.35",
+		["$"] = "3.25, 3.18 3.85 2.29 4.73, 2.56 4.62 .84 4.62, 1.11 4.73 .27 3.89, .38 4.16 .38 2.97, .27 3.23 1.11 2.39, .84 2.5 2.56 2.5, 2.29 2.61 3.13 1.77, 3.02 2.03 3.02 .84, 3.13 1.11 2.29 .27, 2.56 .38 .84 .38, 1.11 .27 .22 1.15, 1.62 4.85 1.62 5.85, 1.62 .15 1.62 -.85",
+		["%"] = "4, 1.15 .14 2.85 4.84, .45 3.6 .45 4.85, 3.55 .15 3.55 1.4",
+		["&"] = "4, 3.7 .1 .95 3.4, .95 2.88 .95 4.15, .85 3.89 1.66 4.74, 1.39 4.62 2.21 4.62, 1.94 4.74 2.75 3.89, 2.65 4.15 2.65 3.42, 2.79 3.71 .24 1.64, .38 1.93 .38 .84, .27 1.11 1.11 .27, .84 .38 2.07 .38, 1.79 .25 3.65 2.3",
+		["'"] = ".75, .38 3.75 .38 5",
+		["("] = "1.6, 1.4 5.1 .3 3.65, .38 3.88 .38 1.12, .3 1.35 1.4 -.1",
+		[")"] = "1.6, .2 5.1 1.3 3.65, 1.23 3.88 1.23 1.12, 1.3 1.35 .2 -.1",
+		["*"] = "2.6, 1.3 2.5 1.3 5, .22 3.12 2.38 4.38, 2.38 3.12 .22 4.38",
+		["+"] = "2.5, 0 2.25 2.5 2.25, 1.25 1 1.25 3.5",
+		[","] = "1, .7 .75 .4 -.46",
+		["-"] = "2.5, 0 2.35 2.5 2.35",
+		["."] = ".75, .38 0 .38 .75",
+		["/"] = "2.5, .4 .14 2.1 4.84",
+		[":"] = ".75, .38 .4 .38 1.15, .38 2.65 .38 3.4",
+		[";"] = "1, .7 2.65 .7 3.4, .75 1.15 .45 -.06",
+		["<"] = "2.6, 2.35 3.85 .35 2.35, 2.35 .85 .35 2.35",
+		["="] = "2.5, 0 3.2 2.5 3.2, 0 1.5 2.5 1.5",
+		[">"] = "2.6, .25 3.85 2.25 2.35, .25 .85 2.25 2.35",
+		["?"] = "3.1, .11 3.53 1.31 4.73, 1.04 4.62 2.06 4.62, 1.79 4.73 2.83 3.69, 2.73 3.96 2.73 3.03, 2.86 3.31 1.47 2.14, 1.6 2.42 1.6 1.5, 1.6 0 1.6 .75",
+		["@"] = "5, 4.28 .38 1.22 .38, 1.48 .27 .27 1.48, .38 1.22 .38 3.78, .27 3.52 1.48 4.73, 1.22 4.62 3.78 4.62, 3.52 4.73 4.73 3.52, 4.62 3.78 4.62 1.12, 5 1.5 3.4 1.5, 2.11 3.41 1.64 2.94, 1.75 3.21 1.75 1.59, 1.64 1.86 2.11 1.39, 1.84 1.5 3.67 1.5, 3.3 1.12 3.3 3.67, 3.67 3.3 1.84 3.3",
+		["["] = "1.85, .38 0 .38 5, .6 4.62 1.85 4.62, .6 .38 1.85 .38",
+		["\\"] = "2.5, 2.1 .14 .4 4.84",
+		["]"] = "1.85, 1.48 0 1.48 5, 1.25 4.62 0 4.62, 1.25 .38 0 .38",
+		["^"] = "2.8, .35 3.4 1.4 4.8, 2.45 3.4 1.4 4.8",
+		["_"] = "3.5, 0 -.12 3.5 -.12",
+		["`"] = "1.5, .3 4.85 1.13 3.92",
+		["{"] = "2.1, 2.1 4.62 1.57 4.62, 1.83 4.73 .99 3.89, 1.1 4.16 1.1 2.92, 1.24 3.21 .35 2.5, .35 2.5 1.24 1.79, 1.1 2.08 1.1 .84, .99 1.11 1.83 .27, 1.57 .38 2.1 .38",
+		["|"] = ".75, .38 -.6 .38 5.65",
+		["}"] = "2.1, 0 4.62 .53 4.62, .27 4.73 1.11 3.89, 1 4.16 1 2.92, .86 3.21 1.75 2.5, 1.75 2.5 .86 1.79, 1 2.08 1 .84, 1.11 1.11 .27 .27, .53 .38 0 .38",
+		["~"] = "3.4, .3 1.9 1.38 2.98, .89 2.94 2.51 1.76, 2.02 1.72 3.1 2.8",
+	}
+	-- Characters that are drawn like others (small letters are drawn as capitals).
+	L.LIKE = { ["\t"] = " " }
+	for to, from in pairs({ A = "ÀÁÂÃÄÅàáâãäå", C = "Çç", E = "ÈÉÊËèéêë", I = "ÌÍÎÏìíîï", N = "Ññ", O = "ÒÓÔÕÖØòóôõöø", U = "ÙÚÛÜùúûü", Y = "Ýýÿ", SS = "ß", ["'"] = "‘’´", ['"'] = "“”„",
+		["-"] = "–—", ["..."] = "…" }) do
+		for ch in from:gmatch("[\194-\244][\128-\191]*") do L.LIKE[ch] = to end
+	end
+
+	local shapes = {} -- [character] = { wide = studs, { x1, y1, x2, y2 }, ... }
+	function L.shape(ch)
+		local s = shapes[ch]
+		if not s then
+			s = {}
+			for stroke in L.FONT[ch]:gmatch("[^,]+") do
+				local at = {}
+				for n in stroke:gmatch("%S+") do at[#at + 1] = tonumber(n) end
+				if s.wide then s[#s + 1] = at else s.wide = at[1] end
+			end
+			shapes[ch] = s
+		end
+		return s
+	end
+
+	-- The characters of a text as the ones they are drawn with (" " and "\n" stay), and a list of those that nothing can be drawn for.
+	function L.read(words)
+		local list, odd = {}, {}
+		for ch in tostring(words):gmatch("[\1-\127\194-\244][\128-\191]*") do
+			local to = L.LIKE[ch] or ch:upper()
+			if L.FONT[to] or to == " " or to == "\n" then
+				list[#list + 1] = to
+			elseif L.LIKE[ch] then
+				for one in to:gmatch(".") do list[#list + 1] = one end
+			elseif not table.find(odd, ch) then
+				odd[#odd + 1] = ch
+			end
+		end
+		return list, odd
+	end
+
+	-- Puts them in lines, each in the middle. Returns the strokes { letter = the how manieth, x, y = the middle, dx, dy = the direction, long }, with 0, 0 in the middle
+	-- of the lowest line's foot, how wide and how tall it all is, and how many letters it has.
+	function L.layout(list, size)
+		local lines, line, word, gap = {}, nil, { wide = 0 }, 0
+		local function close()
+			lines[#lines + 1] = line or { wide = 0 }
+			line = nil
+		end
+		local function flush() -- the word goes onto this line, or begins the next one
+			if #word == 0 then return end
+			if line and line.wide + gap + word.wide > L.WIDE then close() end
+			local x = line and line.wide + gap or 0
+			line = line or { wide = 0 }
+			for _, ch in ipairs(word) do
+				local wide = L.shape(ch).wide
+				if x > 0 and x + wide > L.WIDE then -- (a word that is longer than a line)
+					close()
+					line, x = { wide = 0 }, 0
+				end
+				line[#line + 1] = { ch, x }
+				line.wide = x + wide
+				x = line.wide + L.GAP
+			end
+			word, gap = { wide = 0 }, L.GAP
+		end
+		for _, ch in ipairs(list) do
+			if ch == " " then
+				flush()
+				gap = gap + L.SPACE
+			elseif ch == "\n" then
+				flush()
+				close()
+				gap = 0
+			else
+				word.wide = word.wide + (#word > 0 and L.GAP or 0) + L.shape(ch).wide
+				word[#word + 1] = ch
+			end
+		end
+		flush()
+		if line then close() end
+		local strokes, wide, letters = {}, 0, 0
+		for i, ln in ipairs(lines) do
+			wide = math.max(wide, ln.wide)
+			local left, foot = -ln.wide / 2, (#lines - i) * L.LINE
+			for _, e in ipairs(ln) do
+				letters = letters + 1
+				for _, s in ipairs(L.shape(e[1])) do
+					local dx, dy = s[3] - s[1], s[4] - s[2]
+					local long = math.sqrt(dx * dx + dy * dy)
+					strokes[#strokes + 1] = { letter = letters, x = (left + e[2] + (s[1] + s[3]) / 2) * size, y = (foot + (s[2] + s[4]) / 2) * size, dx = dx / long,
+						dy = dy / long, long = long * size }
+				end
+			end
+		end
+		return strokes, wide * size, (math.max(#lines - 1, 0) * L.LINE + L.TALL) * size, letters
+	end
+
+	-- Which pieces fill a stroke that long: numbers of L.LONG, as few as can be, and of those the ones that fit best. `have` = how many there are of each; what is used
+	-- is taken off. nil when the pieces that are left cannot do it.
+	function L.cover(long, have)
+		local best, score
+		local function try(from, more, sum, set)
+			if more == 0 then
+				local waste = sum - long
+				if waste < -L.SHORT or #set == 1 and waste > L.EXTRA then return end
+				waste = waste < 0 and -2 * waste or waste
+				if not score or waste < score - 1e-6 then best, score = table.clone(set), waste end
+				return
+			end
+			for k = from, #L.LONG do
+				if have[k] > 0 and L.LONG[k] <= long + L.EXTRA then
+					have[k] = have[k] - 1
+					set[#set + 1] = k
+					try(k, more - 1, sum + L.LONG[k], set)
+					set[#set] = nil
+					have[k] = have[k] + 1
+				end
+			end
+		end
+		for n = 1, 8 do
+			if not best then try(1, n, 0, {}) end
+		end
+		if not best then -- (only longer ones are left: the shortest of them, it sticks out a little)
+			for k = 1, #L.LONG do
+				if have[k] > 0 and L.LONG[k] > long then best = { k } end
+			end
+		end
+		for _, k in ipairs(best or {}) do have[k] = have[k] - 1 end
+		return best
+	end
+
+	-- Where every piece belongs: { spots = { { k = its length, letter, x, y, dx, dy } ... }, letters, out = letters at the end that there are no pieces for, odd, wide, tall }.
+	function L.plan(words, size, have, only)
+		local list, odd = L.read(words)
+		if only then -- (just so many letters from the front)
+			local n, i = 0, 0
+			while n < only do
+				i = i + 1
+				if list[i] ~= " " and list[i] ~= "\n" then n = n + 1 end
+			end
+			list = table.move(list, 1, i, 1, {})
+		end
+		local strokes, wide, tall, letters = L.layout(list, size)
+		local spots, left, i, out = {}, table.clone(have), 1, 0
+		local function fill(s, set, side) -- side by side along the stroke; what is too much overlaps
+			local sum = 0
+			for _, k in ipairs(set) do sum = sum + L.LONG[k] end
+			local lap = #set > 1 and math.max(0, (sum - s.long) / (#set - 1)) or 0
+			local at = (lap > 0 and -s.long or -sum) / 2
+			for _, k in ipairs(set) do
+				local o = at + L.LONG[k] / 2
+				at = at + L.LONG[k] - lap
+				spots[#spots + 1] = { k = k, letter = s.letter, x = s.x + s.dx * o - s.dy * side, y = s.y + s.dy * o + s.dx * side, dx = s.dx, dy = s.dy }
+			end
+		end
+		local sides = size > 1 and { -L.THICK / 2, L.THICK / 2 } or { 0 } -- (big letters: two next to each other)
+		while strokes[i] and out == 0 do
+			local letter, first, before, ok = strokes[i].letter, #spots, table.clone(left), true
+			while strokes[i] and strokes[i].letter == letter do
+				for _, side in ipairs(sides) do
+					local set = ok and L.cover(strokes[i].long, left)
+					if set then fill(strokes[i], set, side) else ok = false end
+				end
+				i = i + 1
+			end
+			if not ok then -- (half a letter is no letter)
+				for n = #spots, first + 1, -1 do spots[n] = nil end
+				left, out = before, letters - letter + 1
+			end
+		end
+		if out > 0 and out < letters then -- (what fits stands in the middle again)
+			local short = L.plan(words, size, have, letters - out)
+			short.letters, short.out = letters, out
+			return short
+		end
+		return { spots = spots, letters = letters, out = out, odd = odd, wide = wide, tall = tall }
+	end
+
+	-- The same with plain small parts of one size (`part` = that size): the strokes are filled with rows of them, as close together as `most` parts allow.
+	function L.dots(words, size, part, most)
+		local list, odd = L.read(words)
+		local strokes, wide, tall, letters = L.layout(list, size)
+		local s = { part.X, part.Y, part.Z }
+		table.sort(s, function(a, b) return a > b end)
+		local thick, pitch, spots = L.THICK * size, 0.2, {}
+		local function rows(stroke)
+			return math.max(1, math.floor(stroke.long / math.max(pitch, s[1]) + 0.5)), math.max(1, math.floor(thick / math.max(pitch, s[2]) + 0.5))
+		end
+		local n
+		repeat
+			n, pitch = 0, pitch * 1.1
+			for _, stroke in ipairs(strokes) do
+				local a, b = rows(stroke)
+				n = n + a * b
+			end
+		until n <= most or pitch > 3
+		for _, t in ipairs(strokes) do
+			local a, b = rows(t)
+			for i = 1, a do
+				for j = 1, b do
+					local o, side = ((i - 0.5) / a - 0.5) * t.long, ((j - 0.5) / b - 0.5) * thick
+					if #spots < most then
+						spots[#spots + 1] = { k = 0, letter = t.letter, x = t.x + t.dx * o - t.dy * side, y = t.y + t.dy * o + t.dx * side, dx = t.dx, dy = t.dy }
+					end
+				end
+			end
+		end
+		return { spots = spots, letters = letters, out = 0, odd = odd, wide = wide, tall = tall, dotted = true }
+	end
+
+	-- The number of the length a small part of that size has, nil when it is no letter piece.
+	function L.kindOf(size)
+		local s = { size.X, size.Y, size.Z }
+		table.sort(s, function(a, b) return a > b end)
+		if math.abs(s[2] - L.THICK) > 0.06 or math.abs(s[3] - L.DEEP) > 0.06 then return nil end
+		for k, long in ipairs(L.LONG) do
+			if math.abs(s[1] - long) < 0.06 then return k end
+		end
+		return nil
+	end
+	-- What the game's configure menu has to say for a piece of that length (it goes in steps of 2.5 studs).
+	function L.setOf(k) return { ["Size X"] = L.LONG[k] / 2.5, ["Size Y"] = L.DEEP / 2.5, ["Size Z"] = L.THICK / 2.5 } end
+
+	-- The place of a part on the sign (x to the right, y up, z to the reader): its longest side along the stroke, the next one across it. `thin`: the thinnest one across it
+	-- (for small letters). `layer` keeps the fronts of pieces that overlap a hair apart, or they flicker.
+	function L.place(s, size, thin, layer)
+		local by = { { size.X, 1 }, { size.Y, 2 }, { size.Z, 3 } }
+		table.sort(by, function(a, b)
+			if a[1] ~= b[1] then return a[1] > b[1] end
+			return a[2] < b[2]
+		end)
+		local across, front = by[thin and 3 or 2][2], by[thin and 2 or 3][2]
+		local axis = {}
+		axis[by[1][2]], axis[across], axis[front] = V(s.dx, s.dy, 0), V(-s.dy, s.dx, 0), V(0, 0, 1)
+		if axis[1]:Cross(axis[2]):Dot(axis[3]) < 0 then axis[front] = V(0, 0, -1) end
+		return CFrame.fromMatrix(V(s.x, s.y, (layer % 5) * 0.012), axis[1], axis[2], axis[3])
+	end
+
+	---- flying them
+	-- L.run = { plane, list = the pieces that are up, idle = { [k] = parts that wait (0: small parts that are no letter pieces) }, dot = the size of those, used = { [part] = piece },
+	-- base = where the sign is, yaw, turned (0 = the back of the sign is to the front of you, pi = the other way round), sit }. A piece = { part, k, rel = its place on the sign
+	-- (nil: on its way home), n, home = where it lay, held = something still holds it, from, at, takes = the flight it is on, last = where it was, was = how it collided }.
+	local function options()
+		local o = FIX.settings.letters
+		if type(o) ~= "table" then
+			o = {}
+			FIX.settings.letters = o
+		end
+		o.size = (o.size == 0.5 or o.size == 2) and o.size or 1
+		o.front = o.front == true
+		o.color = table.find(L.COLORS, o.color) and o.color or L.COLORS[1]
+		return o
+	end
+	L.options = options
+
+	-- The small parts of the plane that nobody uses yet, by their length. Of those that are no letter pieces only the biggest lot of one size counts.
+	local function gather(R)
+		local lots, most = {}, nil
+		R.looked = os.clock()
+		R.idle = { [0] = {} }
+		for k = 1, #L.LONG do R.idle[k] = {} end
+		for _, d in ipairs(R.plane:GetDescendants()) do
+			if d.Name == "SPart" and d:IsA("BasePart") and d.Parent and d.Parent.Name == "SmallPart" and not R.used[d] and not (B.run and B.run.was[d]) then
+				local s = d.Size
+				local k = L.kindOf(s)
+				if k then
+					table.insert(R.idle[k], d)
+				else
+					local key = ("%.2f %.2f %.2f"):format(s.X, s.Y, s.Z)
+					local lot = lots[key] or { size = s }
+					lots[key] = lot
+					lot[#lot + 1] = d
+					if not most or #lot > #most then most = lot end
+				end
+			end
+		end
+		if most and #most >= L.FEW then R.idle[0], R.dot = most, most.size end
+	end
+	local function count(R) -- how many pieces of each length there are, up or not
+		local have = {}
+		for k = 0, #L.LONG do have[k] = #R.idle[k] end
+		for _, p in ipairs(R.list) do have[p.k] = have[p.k] + 1 end
+		return have
+	end
+
+	local function grab(p)
+		local part = p.part
+		p.was = { part.CanCollide, part.CanTouch, part.CanQuery }
+		part.CanCollide, part.CanTouch, part.CanQuery = false, false, false
+	end
+	local function letGo(R, p) -- the game has it back
+		R.used[p.part] = nil
+		if not p.part.Parent then return end
+		pcall(function()
+			p.part.AssemblyLinearVelocity, p.part.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+			if p.was then p.part.CanCollide, p.part.CanTouch, p.part.CanQuery = p.was[1], p.was[2], p.was[3] end
+		end)
+	end
+	local function fly(p, now, wait, to) -- (across the whole map in less than a second, and in a bow, over the heads of the others)
+		p.from, p.at = p.part.CFrame, now + wait
+		local far = (p.from.Position - to).Magnitude
+		p.takes, p.bow = 0.25 + math.min(0.65, far / 900), far > 25 and math.min(40, far * 0.2) or 0
+	end
+
+	-- A piece of that length for the sign: one that is on its way home (`back`), or one that waits.
+	local function take(R, k, back)
+		if back[k] and #back[k] > 0 then return table.remove(back[k]) end
+		local idle = R.idle[k]
+		while #idle > 0 do
+			local part = table.remove(idle)
+			if part.Parent and not (B.run and B.run.was[part]) then
+				local p = { part = part, k = k }
+				if B.free(part) then
+					p.home = part.CFrame
+					grab(p)
+				else
+					p.held = true
+				end
+				R.used[part] = p
+				R.list[#R.list + 1] = p
+				return p
+			end
+		end
+		return nil
+	end
+
+	-- Sends a piece away: to where it lay, or (one that came off your plane) down to the ground behind you.
+	local function sendHome(R, p, now)
+		p.rel, p.n = nil, nil
+		if p.held then return end -- (it never came off: `frame` leaves it where it is)
+		if not p.home then
+			R.heap = (R.heap or 0) + 1
+			local a = R.heap - 1
+			p.home = CFrame.new(R.base.Position.X + (a % 20 - 9.5) * 1.6, R.ground + 0.3 + math.floor(a / 400) * 0.5, R.base.Position.Z + (math.floor(a / 20) % 20 - 9.5) * 2.8) *
+				CFrame.Angles(0, pi / 2, 0)
+		end
+		fly(p, now, 0, p.home.Position)
+	end
+
+	-- Gives every piece its place. The ones that are up keep the letters they are in as far as those are still there; what is too much goes home.
+	local function deal(R)
+		R.again = false
+		local o, have, now = options(), count(R), os.clock()
+		local plan = L.plan(L.words, o.size, have)
+		if plan.out > 0 and now > R.looked + 2 then
+			gather(R)
+			have = count(R)
+			plan = L.plan(L.words, o.size, have)
+		end
+		local real = 0
+		for k = 1, #L.LONG do real = real + have[k] end
+		if have[0] > 0 and plan.letters > 0 and (#plan.spots == 0 or plan.out > plan.letters / 2 and have[0] > 200 and real < 40) then
+			plan = L.dots(L.words, o.size, R.dot, math.min(have[0], L.DOTS))
+		end
+		local up, at, back = {}, {}, {}
+		for _, p in ipairs(R.list) do
+			local where = p.rel and up or back
+			where[p.k] = where[p.k] or {}
+			table.insert(where[p.k], p)
+		end
+		for k, q in pairs(up) do
+			at[k] = 0
+			table.sort(q, function(a, b) return a.n < b.n end)
+		end
+		for n, s in ipairs(plan.spots) do
+			local p, new = nil, false
+			if up[s.k] and up[s.k][at[s.k] + 1] then
+				at[s.k] = at[s.k] + 1
+				p = up[s.k][at[s.k]]
+			else
+				p, new = take(R, s.k, back), true
+			end
+			if p then
+				local rel = L.place(s, p.part.Size, o.size < 1, n)
+				if new or (rel.Position - p.rel.Position).Magnitude > 0.02 or rel.RightVector:Dot(p.rel.RightVector) < 0.999 or rel.UpVector:Dot(p.rel.UpVector) < 0.999 then
+					if not p.held then fly(p, now, new and math.min(s.letter * 0.02, 0.6) or 0, (R.base * rel).Position) end
+				end
+				p.rel, p.n = rel, n
+			else
+				R.again = true -- (a part went away in this moment: once more with what is there)
+			end
+		end
+		for k, q in pairs(up) do
+			for i = at[k] + 1, #q do sendHome(R, q[i], now) end
+		end
+		R.plan = plan
+		L.tell()
+	end
+
+	-- Where the sign is right now: R.base, looking out of its front, 0 0 0 at the foot of the lowest line. It goes by your body: the way your chest looks, without
+	-- the tilt, so in a plane it stays upright.
+	function L.stand(R, dt)
+		local char = lp.Character
+		local root, hum = char and char:FindFirstChild("HumanoidRootPart"), char and char:FindFirstChildOfClass("Humanoid")
+		local before = R.yaw
+		if root then
+			local look = root.CFrame.LookVector
+			if look.X * look.X + look.Z * look.Z > 0.05 then
+				local want = math.atan2(-look.X, -look.Z)
+				R.yaw = R.yaw or want
+				R.yaw = R.yaw + ((want - R.yaw + pi) % (2 * pi) - pi) * (1 - math.exp(-L.TURN * dt))
+			end
+			local sit = hum and hum.SeatPart and 1 or 0
+			R.sit = R.sit and R.sit + (sit - R.sit) * (1 - math.exp(-4 * dt)) or sit
+			R.at = root.Position
+		end
+		if not (R.at and R.yaw) then return false end
+		local want, was = options().front and 0 or pi, R.turned
+		R.turned = R.turned and R.turned + (want - R.turned) * (1 - math.exp(-8 * dt)) or want
+		local ahead = V(-math.sin(R.yaw), 0, -math.cos(R.yaw))
+		local size = options().size
+		local back, up = L.BACK + R.sit * L.SEAT, L.UP + R.sit * L.SEAT
+		-- (its front looks where you look, or, turned by pi, the other way: CFrame.Angles(0, yaw + pi, 0) has its z axis there)
+		R.base = CFrame.new(R.at - ahead * back + UP * (up + (size > 1 and 1 or 0))) * CFrame.Angles(0, R.yaw + pi + R.turned, 0)
+		R.spin = ((R.yaw - (before or R.yaw)) + (R.turned - (was or R.turned))) / dt
+		return true
+	end
+
+	local function frame(R, dt)
+		dt = math.clamp(dt, 1 / 240, 0.1)
+		local now = os.clock()
+		if not R.plane.Parent then return L.over() end
+		if not L.stand(R, dt) then return end
+		if now > R.swept + 0.25 then
+			R.swept = now
+			for i = #R.list, 1, -1 do -- (something holds it again: moving it would move the whole plane)
+				local p = R.list[i]
+				if not p.held and p.part.Parent and not B.free(p.part) then
+					letGo(R, p)
+					table.remove(R.list, i)
+					R.again = L.want
+				end
+			end
+		end
+		if (B.run ~= nil) ~= R.bots then -- (the microbots give their parts back)
+			R.bots = B.run ~= nil
+			if R.plan and R.plan.out > 0 and not R.bots then R.again, R.looked = L.want, 0 end
+		end
+		if R.again then deal(R) end
+		-- the parts that something still holds: asked for (the message the game's own parachute uses), a few in every picture
+		local remotes, asks = nil, 0
+		local list, base, keep = R.list, R.base, 0
+		local parts, cfs = R.parts, R.cfs
+		local look = now > R.look
+		if look then R.look = now + 0.1 end
+		for i = 1, #list do
+			local p = list[i]
+			local part, stay = p.part, true
+			if not part.Parent then
+				stay, R.again = false, L.want
+				R.used[part] = nil
+			elseif p.held then
+				if not p.rel then -- (not wanted any more, and still where it belongs)
+					stay = false
+					R.used[part] = nil
+					table.insert(R.idle[p.k], part)
+				elseif look and B.free(part) then
+					p.held = nil
+					grab(p)
+					fly(p, now, math.min(R.plan.spots[p.n].letter * 0.02, 0.6), (base * p.rel).Position)
+				elseif (not p.asked or now - p.asked > B.AGAIN) and asks < B.BATCH then
+					if (p.tries or 0) >= 3 then
+						stay, R.again, R.stuck = false, true, (R.stuck or 0) + 1
+						R.used[part] = nil
+					else
+						remotes = remotes or ReplicatedStorage:FindFirstChild("Remotes")
+						local remote = remotes and remotes:FindFirstChild("UnanchorWelds")
+						if remote then remote:FireServer(part, "Break") end
+						asks, p.asked, p.tries = asks + 1, now, (p.tries or 0) + 1
+					end
+				end
+			end
+			if stay then
+				keep = keep + 1
+				list[keep] = p
+			end
+		end
+		for i = #list, keep + 1, -1 do list[i] = nil end
+		-- the others: on the sign, or on their way
+		local n, landed = 0, nil
+		local fast = dt > 0 and 1 / dt or 60
+		for i = 1, #list do
+			local p = list[i]
+			if not p.held then
+				local goal = p.rel and base * p.rel or p.home
+				if p.from then
+					local s = (now - p.at) / p.takes
+					if s >= 1 then
+						p.from = nil
+						if not p.rel then
+							landed = landed or {}
+							landed[#landed + 1] = p
+						end
+					elseif s > 0 then
+						goal = p.from:Lerp(goal, s * s * (3 - 2 * s)) + UP * (p.bow * 4 * s * (1 - s))
+					else
+						goal = p.from
+					end
+				end
+				n = n + 1
+				parts[n], cfs[n] = p.part, goal
+				local at = goal.Position
+				p.go = p.last and (at - p.last) * fast or Vector3.zero -- (as fast as it really goes: gravity does not add up, and the others see it glide)
+				p.last = at
+			end
+		end
+		for i = #parts, n + 1, -1 do parts[i], cfs[i] = nil, nil end
+		if n > 0 then workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged) end
+		local spin = math.abs(R.spin) > 0.02 and V(0, R.spin, 0) or nil
+		for i = 1, #list do
+			local p = list[i]
+			if not p.held then
+				p.part.AssemblyLinearVelocity = p.go
+				if spin or p.spins then
+					p.part.AssemblyAngularVelocity = spin or Vector3.zero
+					p.spins = spin ~= nil
+				end
+			end
+		end
+		if landed then
+			for _, p in ipairs(landed) do
+				letGo(R, p)
+				table.remove(list, table.find(list, p))
+				if p.part.Parent then table.insert(R.idle[p.k], p.part) end
+			end
+		end
+		if not L.want and #list == 0 then L.finish() end
+	end
+
+	-- Takes the small parts of this plane.
+	function L.begin(plane)
+		local R = { plane = plane, list = {}, used = {}, parts = {}, cfs = {}, look = 0, swept = 0, again = true, spin = 0 }
+		L.run = R
+		local c = {}
+		R.ground = B.around(c) and B.groundUnder(c, plane) or 0
+		gather(R)
+		local n = 0
+		for k = 0, #L.LONG do n = n + #R.idle[k] end
+		if n == 0 then
+			L.run = nil
+			L.none = plane
+			return FIX.make.say(B.run and "The microbots have all the small parts. Switch them off first." or
+				"There are no letter pieces on your plane. Go back to building and press \"Build letter pieces\".", "warn", "letters")
+		end
+		B.near("letters", true)
+		return true
+	end
+	-- Ends it: every part goes back to the game at once.
+	function L.finish()
+		local R = L.run
+		L.run = nil
+		B.near("letters", false)
+		for _, p in ipairs(R and R.list or {}) do
+			if not p.held then letGo(R, p) end
+		end
+		L.tell()
+	end
+	-- The plane went away, and the letters with it. What you typed comes back with the next one.
+	function L.over()
+		L.finish()
+		FIX.make.say("Your plane is gone, and the letters with it. They come back with the next one.", nil, "letters")
+	end
+
+	-- Runs as long as there is something to show: it waits for a plane, and flies the pieces while there is one.
+	local function tick(dt)
+		if L.run then return frame(L.run, dt) end
+		if not L.want then
+			L.conn:Disconnect()
+			L.conn = nil
+			return
+		end
+		local now = os.clock()
+		if now < (L.next or 0) then return end
+		L.next = now + 0.5
+		local plane = B.plane()
+		if plane ~= L.seen then L.seen, L.parts, L.none = plane, -1, nil end
+		if not plane or plane == L.none then return end
+		local n = #plane:GetDescendants()
+		if n > 0 and n == L.parts then L.begin(plane) else L.parts = n end -- (all of it has arrived when the number stays the same)
+	end
+
+	-- Shows these words behind you, from now on.
+	function L.say(words)
+		words = tostring(words or "")
+		if #words > L.CHARS then
+			words = words:sub(1, L.CHARS):gsub("[\194-\244][\128-\191]*$", "") -- (not half a character)
+		end
+		L.words = words
+		if not words:find("%S") then return L.hush() end
+		L.want, L.none = true, nil
+		if L.run then
+			L.run.again = true
+		elseif not B.plane() then
+			FIX.make.say("Spawn your plane, then the letters come by themselves. They are made of its small parts.", "warn", "letters")
+		end
+		if not L.conn then
+			L.next, L.seen = 0, nil
+			L.conn = RunService.Heartbeat:Connect(function(dt)
+				local ok, err = pcall(tick, dt)
+				if not ok then
+					warn("[skyprint] letters: " .. tostring(err))
+					L.want = false
+					if L.run then L.finish() end
+					FIX.make.say("The letters stopped: " .. tostring(err), "bad", "letters")
+				end
+			end)
+			conns[#conns + 1] = L.conn
+		end
+		return true
+	end
+	-- Takes them down: the pieces go back to where they lay.
+	function L.hush()
+		L.want = false
+		local R = L.run
+		if R then
+			local now = os.clock()
+			R.again = false
+			for _, p in ipairs(R.list) do
+				if p.rel then sendHome(R, p, now) end
+			end
+		end
+		L.tell()
+	end
+	-- At once, when the script is closed.
+	function L.close()
+		L.want = false
+		if L.run then L.finish() end
+		if L.conn then L.conn:Disconnect() end
+		L.conn = nil
+	end
+	-- Another size (0.5, 1 or 2), the other side to read it from, or another color for the pieces that are built next.
+	function L.set(key, value)
+		options()[key] = value
+		FIX.settingsSave()
+		if L.run then L.run.again = L.want end
+		L.tell()
+	end
+
+	-- How it stands, for the panel (L.status = { text, kind }).
+	function L.tell()
+		local R = L.run
+		local plan = R and R.plan
+		local text, kind
+		if not L.want then
+			text = "The letters are down."
+		elseif plan then
+			local n = #plan.spots
+			if plan.letters == 0 then
+				text, kind = "Nothing to draw.", "warn"
+			elseif plan.dotted then
+				text = ("Dotted with %s of your small parts. With letter pieces it is solid and needs far fewer."):format(FIX.commas(n))
+			elseif plan.out > 0 then
+				text, kind = ("There are pieces for %d of %d letters. Build more letter pieces for the rest."):format(plan.letters - plan.out, plan.letters), "warn"
+			else
+				text = ("%s behind you, made of %s. People %s can read it."):format(plural(plan.letters, "letter"), plural(n, "piece"),
+					options().front and "in front of you" or "behind you")
+			end
+			if #plan.odd > 0 then text, kind = text .. " Not drawn: " .. table.concat(plan.odd, " "), "warn" end
+			if (R.stuck or 0) > 0 then text = text .. (" %d would not come off."):format(R.stuck) end
+		end
+		if text then L.status = { text = text, kind = kind } end
+		if FIX.make.look then pcall(FIX.make.look) end
 	end
 end
 
@@ -16798,6 +17690,7 @@ local function destroy()
 	FIX.dead = true -- (the plane watchers stop, and the settings file is no longer written)
 	pcall(FIX.introStop)
 	pcall(FIX.bots.off, nil, true)
+	pcall(FIX.letters.close)
 	pcall(FIX.trollOff)
 	pcall(FIX.showBlockers)
 	pcall(FIX.showGhosts)
