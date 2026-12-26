@@ -18,7 +18,7 @@ async function keyGate(raw: unknown, id: number): Promise<{ blocked: true; reaso
 
 /** The places where the script works. */
 export const PLACES: Record<string, string> = { "166986752": "Plane Crazy", "844929123": "Plane Crazy Arena" };
-export type Run = { id: number; name: string; display: string; age?: number; executor: string; skyprint: string; game?: number; place: string; job: string; players?: number; max?: number; device: string; starts?: number };
+export type Run = { id: number; name: string; display: string; age?: number; executor: string; skyprint: string; game?: number; place: string; job: string; players?: number; max?: number; device: string; starts?: number; hwid?: string };
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The page that opens Roblox in that very server. (Discord only takes web addresses, and Roblox's own web address for it leaves out which server.) */
 export const joinUrl = (place: string, job: string) => `${SITE}/join?place=${place}&job=${job}`;
@@ -32,7 +32,8 @@ export function readRun(raw: unknown): Run {
   const id = count("id", 1e13), name = words("name", 20), place = String(count("place", 1e13) ?? ""), job = words("job", 36);
   if (!id || !/^\w{3,20}$/.test(name)) throw new Refused(400, "That is no Roblox account.");
   if (!PLACES[place] || !GUID.test(job)) throw new Refused(400, "That is no server of Plane Crazy.");
-  return { id, name, display: words("display", 20) || name, age: count("age", 20000), executor: words("executor", 40), skyprint: words("skyprint", 12), game: count("game", 1e7), place, job, players: count("players", 200), max: count("max", 200), device: words("device", 20), starts: count("starts", 1e7) };
+  const hwid = typeof d.hwid === "string" ? d.hwid.replace(/[^\w:-]/g, "").slice(0, 128) || undefined : undefined;
+  return { id, name, display: words("display", 20) || name, age: count("age", 20000), executor: words("executor", 40), skyprint: words("skyprint", 12), game: count("game", 1e7), place, job, players: count("players", 200), max: count("max", 200), device: words("device", 20), starts: count("starts", 1e7), hwid };
 }
 
 /** What Roblox itself says about an account. Without an answer the script's word has to do. */
@@ -46,9 +47,14 @@ async function account(id: number): Promise<{ name?: string; display?: string; s
 }
 
 /** For one Roblox id: whether the owner has banned them from the tool (with the reason they are shown), and any one personal message waiting for them. */
-export async function runExtra(s: Settings, id: number): Promise<{ blocked?: true; reason?: string; tell?: { id: string; text: string } }> {
-  const ban = (s.banned ?? []).find((b) => b.id === id);
-  if (ban) return { blocked: true, reason: ban.reason };
+export async function runExtra(s: Settings, id: number, hwid?: string, learn = false): Promise<{ blocked?: true; reason?: string; tell?: { id: string; text: string } }> {
+  const banned = s.banned ?? [];
+  const ban = banned.find((b) => b.id === id) ?? (hwid ? banned.find((b) => b.hwid && b.hwid === hwid) : undefined);
+  if (ban) {
+    // learn the device the first time a banned account runs after the ban, so the same person on another Roblox account is caught too
+    if (learn && hwid && !ban.hwid && ban.id === id) await change((x) => (x ? { ...x, banned: (x.banned ?? []).map((b) => (b.id === ban.id && !b.hwid ? { ...b, hwid } : b)) } : x)).catch(() => {});
+    return { blocked: true, reason: ban.reason };
+  }
   const now = Date.now(), t = (s.tells ?? []).find((x) => x.id === id && !x.sent && now - x.at < 7 * 864e5);
   if (!t) return {};
   // (seen once: mark it sent, and drop old ones. Rare — only on the run that first carries it.)
@@ -68,7 +74,7 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
   often.set(from, [...lately, now]);
   const gate = await keyGate(raw, r.id); // the license key: no key / revoked / expired / wrong account stops here
   if (gate) return { shown: false, ...gate };
-  const extra = await runExtra(s, r.id); // ban / a personal message for this id
+  const extra = await runExtra(s, r.id, r.hwid, true); // ban (by id or device) / a personal message for this id
   if (extra.blocked) return { shown: false, ...extra }; // banned: the script stops, so no log line and no Roblox lookup
   // they are on now, whether or not this exact start goes in the log
   await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
@@ -117,7 +123,7 @@ export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Set
   try { r = readRun(raw); } catch { return { psa: s.psa }; }
   const gate = await keyGate(raw, r.id);
   if (gate) return { ...gate };
-  const extra = await runExtra(s, r.id);
+  const extra = await runExtra(s, r.id, r.hwid);
   await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
   await refresh(s).catch(() => {});
   return { psa: s.psa, ...extra };

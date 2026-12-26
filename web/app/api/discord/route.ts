@@ -91,17 +91,28 @@ function runButton(i: Interaction): Response {
   if (act === "unban") { after(() => change((s) => (s ? { ...s, banned: (s.banned ?? []).filter((b) => String(b.id) !== id) } : s)).then(() => {}, (e) => console.error("not unbanned", e))); return whisper(`@${name} can use Skyprint again.`); }
   if (act !== "ban" && act !== "tell") return whisper("That button is from an older version.");
   const tell = act === "tell";
-  return answer(9, { custom_id: `run${act}|${id}|${name}`, title: (tell ? "Message @" : "Ban @") + name.slice(0, 20), components: [{ type: 18, label: tell ? "A message to show them (text only, never run)" : "Why — they see this, and Skyprint won't run for them", component: { type: 4, custom_id: "text", style: 2, min_length: 1, max_length: 300, required: true } }] });
+  return answer(9, { custom_id: `run${act}|${id}|${name}`, title: (tell ? "Message @" : "Ban @") + name.slice(0, 20), components: [{ type: 18, label: tell ? "A message to show them (text only, never run)" : "Why — they see this reason when it closes", component: { type: 4, custom_id: "text", style: 2, min_length: 1, max_length: 300, required: true } }] });
 }
-async function runForm(i: Interaction): Promise<Response> {
+// The ban / message modal was submitted. Answer Discord at once (a quick ack) and do the save afterwards, so a slow write never shows "did not respond in time".
+function runForm(i: Interaction): Response {
   const [kind = "", id = "", name = ""] = (i.data?.custom_id ?? "").split("|"), rid = Number(id);
   const text = typed(i.data?.components, "text").replace(/\s+/g, " ").trim().slice(0, 300);
   if (!Number.isInteger(rid) || rid <= 0) return whisper("That log entry is from an older version.");
   if (!text) return whisper("Type something first.");
   const by = nameOf(i);
-  if (kind === "runban") { await change((s) => (s ? { ...s, banned: [...(s.banned ?? []).filter((b) => b.id !== rid), { id: rid, reason: text, at: Date.now(), by }].slice(-500) } : s)); return whisper(`@${name} is banned from Skyprint. They will see: “${text}”`); }
-  await change((s) => (s ? { ...s, tells: [...(s.tells ?? []).filter((t) => t.id !== rid || t.sent), { id: rid, key: String(Date.now()), text, at: Date.now(), by }].slice(-200) } : s));
-  return whisper(`Message queued for @${name}. They'll see it in Skyprint: “${text}”`);
+  after(async () => {
+    const say = (content: string) => ask(null, "PATCH", `/webhooks/${i.application_id}/${i.token}/messages/@original`, { content, allowed_mentions: { parse: [] } }).catch((e) => console.error("not delivered", e));
+    try {
+      if (kind === "runban") {
+        await change((s) => (s ? { ...s, banned: [...(s.banned ?? []).filter((b) => b.id !== rid), { id: rid, reason: text, at: Date.now(), by }].slice(-500) } : s));
+        await say(`🔨 @${name} is banned from Skyprint. They get a 30-second countdown, then it closes and shows your reason and the Discord: “${text}”. The same person on another Roblox account is blocked too, once they next run it on that device.`);
+      } else {
+        await change((s) => (s ? { ...s, tells: [...(s.tells ?? []).filter((t) => t.id !== rid || t.sent), { id: rid, key: String(Date.now()), text, at: Date.now(), by }].slice(-200) } : s));
+        await say(`💬 Message queued for @${name}. They'll see it once in Skyprint: “${text}”`);
+      }
+    } catch (e) { console.error("run form", e); await say(why(e)); }
+  });
+  return answer(5, { flags: 64 });
 }
 // The owner makes and manages keys here. All answers are only for the one who asked.
 function keyCommand(i: Interaction): Response {

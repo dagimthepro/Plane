@@ -17,8 +17,9 @@ export type Settings = {
   log?: boolean;
   /** a short message the owner wants everyone running the script to see once (a PSA); cleared when unset */
   psa?: { id: string; text: string };
-  /** Roblox ids the owner has banned from the tool, with the reason the person is shown; Skyprint will not run for them */
-  banned?: { id: number; reason: string; at: number; by?: string }[];
+  /** Roblox ids the owner has banned from the tool, with the reason the person is shown; Skyprint will not run for them. `hwid` is their device/executor id, learned
+   * the first time they run after the ban, so switching Roblox accounts on the same device does not get around it. */
+  banned?: { id: number; reason: string; at: number; by?: string; hwid?: string }[];
   /** personal messages waiting to be shown once to one Roblox id in their window (display-only, never run as code) */
   tells?: { id: number; key: string; text: string; at: number; by?: string; sent?: boolean }[];
   /** senders that are not taken any more */
