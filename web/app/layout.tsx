@@ -8,7 +8,7 @@ import "./globals.css";
 import { Notes } from "../components/copy-button";
 import { Top } from "../components/top";
 import { settings } from "../lib/discord";
-import { REPO, SITE } from "../lib/links";
+import { DISCORD, REPO, SITE } from "../lib/links";
 
 const base = process.env.VERCEL_ENV === "production" ? SITE : process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000";
 export const metadata: Metadata = {
@@ -35,7 +35,7 @@ export default async function Layout({ children }: { children: React.ReactNode }
           <div>
             <p>The pictures are drawn from the build codes, with the game&apos;s own block shapes. The jet is filmed in Plane Crazy, the script&apos;s window is drawn.</p>
             <p>Builds belong to the players who made them. Yours is here and you want it off, or your name on it? <a href={`${REPO}/issues/new?title=Build%20on%20the%20website&body=Link%20to%20the%20build%3A%20%0AWhat%20should%20change%3A%20`}>Say so</a></p>
-            <p><Link href="/script">Get Skyprint</Link> or read the whole script on <a href={REPO}>GitHub</a>.{invite && <> Questions? <a href={invite}>Ask on Discord</a>.</>} This is a fan site, not made by the developers of Plane Crazy or by Roblox.</p>
+            <p><Link href="/script">Get Skyprint</Link>. You need a key — get one and ask questions in the <a href={invite || DISCORD}>Discord</a>. This is a fan site, not made by the developers of Plane Crazy or by Roblox.</p>
           </div>
         </footer>
         <Notes />

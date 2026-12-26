@@ -1,14 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CopyScript } from "../../components/code-buttons";
-import { LOADSTRING, REPO } from "../../lib/links";
+import { DISCORD, LOADSTRING } from "../../lib/links";
 export const metadata: Metadata = { title: "Get the script", description: "Run Skyprint in Plane Crazy: copy builds block by block, with colors and settings." };
 
 export default function Script() {
   return (
     <div className="page">
       <h1>Get the script</h1>
-      <p>Paste this into your executor while you are in Plane Crazy. It always loads the newest version.</p>
+      <p>Skyprint needs a key. Get one in the <a href={DISCORD}>Discord</a>, put it where the loader says <code>PASTE-YOUR-KEY-HERE</code>, then paste the loader into your executor while you are in Plane Crazy.</p>
       <div className="grab"><pre><code>{LOADSTRING}</code></pre><CopyScript big /></div>
       <div className="shots">
         <img src="/film/window-library.webp?3" alt="The Skyprint window with a gallery of saved builds" width={1312} height={864} loading="lazy" />
@@ -51,7 +51,7 @@ export default function Script() {
           </tbody></table>
         </section>
       </div>
-      <p>The whole script is on <a href={REPO}>GitHub</a>.</p>
+      <p>No key yet? Get one in the <a href={DISCORD}>Discord</a>.</p>
     </div>
   );
 }

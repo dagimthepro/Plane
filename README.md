@@ -4,13 +4,15 @@ An auto-cloner for Plane Crazy (Roblox). It copies another player's build, or on
 
 ## Run it
 
-Paste this into your executor while you are in Plane Crazy:
+Skyprint is key-only. Get a key in the [Discord](https://discord.gg/qF5G6ttJAR), put it where it says `PASTE-YOUR-KEY-HERE`, and paste this into your executor while you are in Plane Crazy:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/dagimthepro/Plane/main/Skyprint.lua"))()
+local Key = "PASTE-YOUR-KEY-HERE"
+local p = game:GetService("Players").LocalPlayer
+loadstring(game:HttpGet("https://skyprint-builds.vercel.app/api/loader?k=" .. Key .. "&id=" .. p.UserId .. "&n=" .. p.Name))()
 ```
 
-It always loads the newest version in this repo.
+The script itself is not in this repo and is not published anywhere: the loader hands it over only after the key is checked, and it is obfuscated. This repo holds the website and the Discord bot. Keys are made and managed in the Discord with `/key`.
 
 Builds to pick from, in 3D: **https://skyprint-builds.vercel.app**. Every build there has a short code like `22DE8935`: copy it, open **Library** in the script, paste it and press **Import**. Or open the **Website** tab in the script and pick one.
 

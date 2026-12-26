@@ -1,7 +1,8 @@
 // What people press and type in Discord arrives here.
 import { after } from "next/server";
-import { DiscordError, ask, change, settings, signed, type Settings } from "../../../lib/discord";
-import { SITE } from "../../../lib/links";
+import { DiscordError, ask, change, settings, signed, tellCommands, type Settings } from "../../../lib/discord";
+import { DISCORD, SITE, loaderLua } from "../../../lib/links";
+import { describe, keyInfo, makeKey, recentKeys, resetKey, revoke, robloxId } from "../../../lib/keys";
 import { buttons, codeOn, forget, lookUrl, readTag, remember, show, type Embed, type Message, type State, type Tag } from "../../../lib/review";
 import { Refused, codeOf, find, list, publish, unpublish } from "../../../lib/site";
 import { announce, card, closeTicket, codeFor, deliver, mayClose, openTicket, script, verify, type Who } from "../../../lib/visitors";
@@ -102,7 +103,28 @@ async function runForm(i: Interaction): Promise<Response> {
   await change((s) => (s ? { ...s, tells: [...(s.tells ?? []).filter((t) => t.id !== rid || t.sent), { id: rid, key: String(Date.now()), text, at: Date.now(), by }].slice(-200) } : s));
   return whisper(`Message queued for @${name}. They'll see it in Skyprint: “${text}”`);
 }
+// The owner makes and manages keys here. All answers are only for the one who asked.
+function keyCommand(i: Interaction): Response {
+  const sub = i.data?.options?.[0], arg = (n: string) => sub?.options?.find((o) => o.name === n)?.value, by = nameOf(i);
+  if (sub?.name === "new") {
+    const v = String(arg("length") ?? "0"), days = v === "0" ? null : Number(v), roblox = String(arg("roblox") ?? "").trim(), note = String(arg("note") ?? "").trim() || undefined;
+    return soon(i, true, async () => {
+      let boundId: number | null = null, boundName: string | undefined, warn = "";
+      if (roblox) { const who = await robloxId(roblox); if (who) { boundId = who.id; boundName = who.name; } else warn = `\n\n⚠️ No Roblox account "${roblox}" found — made it unlocked instead (it locks to whoever uses it first).`; }
+      const made = await makeKey({ days, boundId, boundName, by, note });
+      const life = days == null ? "Lifetime" : `${days} day${days === 1 ? "" : "s"}`, lock = boundId != null ? `Locked to ${boundName} (\`${boundId}\`)` : "Locks to the first account that uses it";
+      return { embeds: [{ color: 0xffd54a, title: "New key", description: [`**\`${made.key}\`**`, `Length: ${life} — the clock starts the first time it is used`, lock, note ? `Note: ${note}` : "", "", "Give the buyer this. They paste it into their executor while in Plane Crazy:", "```lua", loaderLua(made.key), "```"].filter(Boolean).join("\n") + warn }] };
+    });
+  }
+  const raw = String(arg("key") ?? "").trim();
+  if (sub?.name === "revoke") return soon(i, true, async () => ({ content: (await revoke(raw)) ? `🔴 \`${raw}\` is off. New starts are refused at once; anyone already running it is dropped within a couple of minutes.` : "No such key, or it was already off." }));
+  if (sub?.name === "reset") return soon(i, true, async () => ({ content: (await resetKey(raw)) ? `♻️ \`${raw}\` is unlocked and its clock is reset. The next account to use it takes it over.` : "No such key." }));
+  if (sub?.name === "info") return soon(i, true, async () => { const k = await keyInfo(raw); return { embeds: [{ color: 0xffd54a, title: "Key", description: k ? describe(k) : "No such key." }] }; });
+  if (sub?.name === "list") return soon(i, true, async () => { const ks = await recentKeys(15); return { embeds: [{ color: 0xffd54a, title: "Recent keys", description: ks.length ? ks.map((k) => `\`${k.key}\` — ${describe(k).split("\n")[2] ?? ""}${k.boundName ? ` · ${k.boundName}` : ""}`).join("\n") : `No keys yet. Make one with /key new, or join ${DISCORD}.` }] }; });
+  return whisper("I don't know that key command.");
+}
 async function command(i: Interaction): Promise<Response> {
+  if (i.data?.name === "key") return keyCommand(i);
   if (i.data?.name === "script") return soon(i, true, async () => script());
   if (i.data?.name === "build") return soon(i, false, async () => { const all = await list(), q = String(i.data?.options?.[0]?.value ?? ""), e = q ? all.find((x) => x.id === q.toUpperCase()) ?? all.find((x) => x.title.toLowerCase().includes(q.toLowerCase())) : all[Math.floor(Math.random() * all.length)]; return e ? card(e) : { content: "No build has that name. Pick one of those that come up while you type, or leave it empty for a random one." }; });
   const sub = i.data?.options?.[0], arg = (n: string) => sub?.options?.find((o) => o.name === n)?.value, channel = i.channel?.id ?? i.channel_id;
@@ -125,16 +147,24 @@ async function command(i: Interaction): Promise<Response> {
 }
 
 async function suggest(i: Interaction): Promise<Response> {
-  const first = i.data?.options?.[0], q = String((first?.focused ? first : first?.options?.find((o) => o.focused))?.value ?? "").toLowerCase(), all = await list();
+  const first = i.data?.options?.[0], q = String((first?.focused ? first : first?.options?.find((o) => o.focused))?.value ?? "").toLowerCase();
+  if (i.data?.name === "key") {
+    const ks = await recentKeys(25);
+    const label = (k: Awaited<ReturnType<typeof recentKeys>>[number]) => `${k.key}${k.revoked ? " · off" : k.boundName ? ` · ${k.boundName}` : k.activatedAt ? " · active" : " · unused"}${k.note ? ` · ${k.note}` : ""}`.slice(0, 100);
+    return answer(8, { choices: ks.filter((k) => `${k.key} ${k.boundName ?? ""} ${k.note ?? ""}`.toLowerCase().includes(q)).slice(0, 25).map((k) => ({ name: label(k), value: k.key })) });
+  }
+  const all = await list();
   return answer(8, { choices: all.filter((e) => `${e.title} ${e.id}`.toLowerCase().includes(q)).slice(0, 25).map((e) => ({ name: `${e.title}, ${e.blocks} blocks`.slice(0, 100), value: e.id })) });
 }
 
-let looked = 0; // (requests with a wrong signature must not make it read the settings from the file over and over)
+let looked = 0, syncedAt = 0; // (requests with a wrong signature must not make it read the settings from the file over and over)
 export async function POST(request: Request) {
   const body = await request.text(), sig = request.headers.get("x-signature-ed25519"), time = request.headers.get("x-signature-timestamp");
   let s: Settings | null = await settings();
   if ((!s || !signed(s, sig, time, body)) && sig && time && Date.now() - looked > 1500) { looked = Date.now(); s = await settings(true); }
   if (!s || !signed(s, sig, time, body)) return new Response("invalid request signature", { status: 401 });
+  // keep Discord's list of commands in step with the code (tellCommands does nothing when it is already up to date)
+  if (Date.now() - syncedAt > 300_000) { syncedAt = Date.now(); after(() => tellCommands(s).catch((e) => console.error("commands not synced", e))); }
   const i = JSON.parse(body) as Interaction;
   if (i.type === PING) return answer(1);
   const [go_, what = "", more = ""] = (i.data?.custom_id ?? "").split("|"), open = i.data?.name === "script" || i.data?.name === "build";

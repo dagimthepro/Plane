@@ -84,7 +84,7 @@ export function signed(s: Pick<Settings, "key">, signature: string | null, time:
 }
 
 /** Counted up when the list below changes: Discord is told again then. */
-const COMMANDS_VERSION = 2;
+const COMMANDS_VERSION = 3;
 const COMMANDS = [{
   name: "build", description: "Show a build from the website", type: 1, contexts: [0], options: [{ type: 3, name: "name", description: "Which one (empty: a random one)", autocomplete: true }],
 }, {
@@ -97,6 +97,19 @@ const COMMANDS = [{
     { type: 1, name: "mine", description: "Your own library: ask you first, or straight on the website?", options: [{ type: 5, name: "ask", description: "Ask me first", required: true }] },
     { type: 1, name: "rename", description: "Give a build on the website another name", options: [{ type: 3, name: "build", description: "Which one", required: true, autocomplete: true }, { type: 3, name: "name", description: "Its new name", required: true, max_length: 60 }] },
     { type: 1, name: "remove", description: "Take a build off the website", options: [{ type: 3, name: "build", description: "Which one", required: true, autocomplete: true }] },
+  ],
+}, {
+  name: "key", description: "Make and manage Skyprint keys", type: 1, default_member_permissions: "32", contexts: [0],
+  options: [
+    { type: 1, name: "new", description: "Make a key", options: [
+      { type: 3, name: "length", description: "How long it lasts (starts when first used)", required: true, choices: [
+        { name: "1 day", value: "1" }, { name: "3 days", value: "3" }, { name: "7 days", value: "7" }, { name: "14 days", value: "14" }, { name: "30 days", value: "30" }, { name: "90 days", value: "90" }, { name: "Lifetime", value: "0" }] },
+      { type: 3, name: "roblox", description: "Lock it to this Roblox name or id (optional)", max_length: 40 },
+      { type: 3, name: "note", description: "A note for yourself (optional)", max_length: 100 }] },
+    { type: 1, name: "revoke", description: "Turn a key off at once", options: [{ type: 3, name: "key", description: "Which key", required: true, autocomplete: true }] },
+    { type: 1, name: "reset", description: "Let a key be used on a new account", options: [{ type: 3, name: "key", description: "Which key", required: true, autocomplete: true }] },
+    { type: 1, name: "info", description: "Show how a key stands", options: [{ type: 3, name: "key", description: "Which key", required: true, autocomplete: true }] },
+    { type: 1, name: "list", description: "The keys used most recently" },
   ],
 }];
 /** see the channel, write, show pictures, attach files, read what is there */

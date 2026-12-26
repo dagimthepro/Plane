@@ -5,3 +5,6 @@ node_modules
 next-env.d.ts
 *.tsbuildinfo
 public/pic
+
+# the private Skyprint script, only ever uploaded with a deploy
+script.lua

@@ -13,7 +13,7 @@ export const CodeLine = ({ id }: { id: string }) => (
   </div>
 );
 export const CopyLink = ({ id }: { id: string }) => <CopyButton className="line" get={() => `${location.origin}/b/${id}`} done="Link copied">Copy link</CopyButton>;
-export const CopyScript = ({ big = false }: { big?: boolean }) => <CopyButton className={big ? "main" : "inline"} get={() => LOADSTRING} done="Copied" note="Script copied. Paste it into your executor while you are in Plane Crazy.">Copy the script</CopyButton>;
+export const CopyScript = ({ big = false }: { big?: boolean }) => <CopyButton className={big ? "main" : "inline"} get={() => LOADSTRING} done="Copied" note="Loader copied. Put your key where it says PASTE-YOUR-KEY-HERE, then paste it into your executor in Plane Crazy.">Copy the loader</CopyButton>;
 export function Download({ id, rev, title }: { id: string; rev: string; title: string }) {
   const save = async () => {
     try {

@@ -3,8 +3,18 @@
 // somebody's computer says about itself, so it can be made up; only that the account exists and has that name is checked with Roblox.
 import { DiscordError, bot, change, settings, type Settings } from "./discord.ts";
 import { mark, refresh } from "./presence.ts";
-import { SITE } from "./links.ts";
+import { DISCORD, SITE } from "./links.ts";
+import { checkKey } from "./keys.ts";
 import { Refused } from "./site.ts";
+
+/** The license key check. A start with no key, or a revoked / expired / wrong-account key, is turned away the same way a ban is: the script shows the reason
+ * and closes. This is the live kill-switch — revoking a key in Discord drops anyone running it at their next ping. */
+async function keyGate(raw: unknown, id: number): Promise<{ blocked: true; reason: string } | null> {
+  const key = raw && typeof raw === "object" && typeof (raw as { key?: unknown }).key === "string" ? (raw as { key: string }).key : "";
+  if (!key) return { blocked: true, reason: `This copy of Skyprint has no key. Get one in the Discord: ${DISCORD}` };
+  const r = await checkKey(key, id);
+  return r.ok ? null : { blocked: true, reason: `${r.reason ?? "Your key is not valid."} Get a key: ${DISCORD}` };
+}
 
 /** The places where the script works. */
 export const PLACES: Record<string, string> = { "166986752": "Plane Crazy", "844929123": "Plane Crazy Arena" };
@@ -56,6 +66,8 @@ export async function logRun(raw: unknown, from: string): Promise<{ shown: boole
   if (lately.length >= 5) throw new Refused(429, "That was a lot in one minute.");
   if (often.size > 500) often.clear();
   often.set(from, [...lately, now]);
+  const gate = await keyGate(raw, r.id); // the license key: no key / revoked / expired / wrong account stops here
+  if (gate) return { shown: false, ...gate };
   const extra = await runExtra(s, r.id); // ban / a personal message for this id
   if (extra.blocked) return { shown: false, ...extra }; // banned: the script stops, so no log line and no Roblox lookup
   // they are on now, whether or not this exact start goes in the log
@@ -103,6 +115,8 @@ export async function heartbeat(raw: unknown, from: string): Promise<{ psa?: Set
   often.set(from, [...lately, now]);
   let r: Run;
   try { r = readRun(raw); } catch { return { psa: s.psa }; }
+  const gate = await keyGate(raw, r.id);
+  if (gate) return { ...gate };
   const extra = await runExtra(s, r.id);
   await mark({ id: r.id, name: r.name, display: r.display, place: r.place, job: r.job }).catch(() => {});
   await refresh(s).catch(() => {});

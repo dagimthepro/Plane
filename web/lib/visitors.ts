@@ -1,7 +1,7 @@
 // What anybody on the server can do with the bot: verify, open a ticket, copy a build's code, look one up. (Allowing builds is in review.ts.)
 import { DiscordError, ask, bot, type Settings } from "./discord.ts";
 import type { Entry } from "./facts.ts";
-import { LOADSTRING, SITE, number } from "./links.ts";
+import { DISCORD, LOADSTRING, SITE, number } from "./links.ts";
 import { codeOf, find } from "./site.ts";
 
 const YELLOW = 0xffd54a;
@@ -59,7 +59,7 @@ export async function codeFor(id: string): Promise<Reply> {
   if (!e) return { content: "That build is not on the website any more." };
   return { content: `**${e.title}**: open the file, copy all of it, and import it in the Library tab of Skyprint. Or open the Website tab there and pick it.`, files: [{ name: `${e.id}.txt`, data: await codeOf(e), type: "text/plain" }] };
 }
-export const script = (): Reply => ({ embeds: [{ color: YELLOW, title: "Skyprint", description: ["Run this in your executor while you are in Plane Crazy:", "```lua", LOADSTRING, "```"].join("\n") }], components: [{ type: 1, components: [{ type: 2, style: 5, label: "How it works", url: `${SITE}/script` }, { type: 2, style: 5, label: "Pick a build", url: SITE }] }] });
+export const script = (): Reply => ({ embeds: [{ color: YELLOW, title: "Skyprint", description: ["Skyprint needs a key. Get one with **/key** or from the staff, put it where it says `PASTE-YOUR-KEY-HERE`, then run this in your executor in Plane Crazy:", "```lua", LOADSTRING, "```"].join("\n") }], components: [{ type: 1, components: [{ type: 2, style: 5, label: "How it works", url: `${SITE}/script` }, { type: 2, style: 5, label: "Get a key", url: DISCORD }, { type: 2, style: 5, label: "Pick a build", url: SITE }] }] });
 
 /** Fills in an answer that was promised with "thinking". */
 export async function deliver(app: string, token: string, r: Reply): Promise<void> {
