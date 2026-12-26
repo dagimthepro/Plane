@@ -1,4 +1,4 @@
--- Skyprint 4.10, the auto-cloner for Plane Crazy.
+-- Skyprint 4.11, the auto-cloner for Plane Crazy.
 --
 -- Pick a player's build, or one from your library, and press Build: every block goes onto your own plot, at its own spot and turned
 -- the same way, floor by floor. Colors and Settings are the next two stops: Paint puts the colors on, Copy settings sets the motors,
@@ -13,9 +13,15 @@
 -- with the Delete tool and placed again, slowly. The server accepts blocks only from the game's own tool, so placing is done with real
 -- mouse moves and clicks inside Roblox (VirtualInputManager), never with messages of our own.
 --
+-- New in 4.11
+--   * Dragon base: it has the huge rocket engine again. The game never took it out: it is the Rocket Engine in its third size (press C twice). 4.9 wanted it a
+--     block too deep, so it was never placed, and 4.10 took other engines for it. A base from 4.9 or 4.10 only gets what it is missing.
+--   * Dragon base: blocks of your own may stay on the plot now, as long as they do not touch the ropes and the cylinders.
+--   * Dragon base: the ropes are painted dark. Their plates hang in the dragon's body, and white they stick out of it.
+--   * Big blocks that stand on the ground (like that engine) are placed straight away: the script knows now that the game lifts them out of the ground.
+--
 -- New in 4.10
---   * Dragon base: the game no longer has the huge rocket engine, so the fire comes from seven super rocket engines now. A base from 4.9 only gets the 14 blocks
---     that are new. (The dragon script has to be a copy that takes any rocket engine: the first one only knows the huge one.)
+--   * Dragon base: other engines for the fire (see 4.11).
 --
 -- New in 4.9 (all of it in the Trolling panel, see Options)
 --   * Microbots are made of small parts instead of Seats, up to 2,601 of them, and the script puts them on your plot by itself: one facing up in every cell,
@@ -2281,7 +2287,7 @@ end
 -- anchors / mapBuild / prepare treat such a table like a live build, so nothing else in the script has to care which it is.
 -- (Everything hangs off FIX because the script is close to Lua's limit of 200 top-level locals.)
 FIX.ROOT = "PlaneCrazyCloner"
-FIX.VERSION = "4.10"
+FIX.VERSION = "4.11"
 FIX.lib, FIX.libCode = {}, {}
 
 ---------------------------------------------------------------- colours
@@ -5283,10 +5289,14 @@ function FIX.plans(it, mine, prospective, every)
 				if not cellFree(A + R:VectorToWorldSpace(v * g)) then free = false break end
 			end
 			if free then
+				-- MEASURED (7632, the large and the huge rocket engine turned four ways): a block that has cells of its own under its anchor does not
+				-- go into the ground, the game lifts it until it stands on it. The anchor is that many cells over the one the pointer is on.
+				local low = 0
+				for _, v in ipairs(def.voxels) do low = math.min(low, R:VectorToWorldSpace(v).Y) end
 				for di, dir in ipairs(DIRS) do
 					local n = -dir
 					local point, inst, room
-					local onGround = dir.Y < -0.5 and math.abs(A.Y - g / 2 - top) < 0.3
+					local onGround = dir.Y < -0.5 and math.abs(A.Y + low * g - g / 2 - top) < 0.3
 					if prospective then
 						if not onGround and cellFree(A + dir * g) then point, inst = A + dir * (g / 2), false end
 					elseif onGround then
@@ -15642,31 +15652,26 @@ end)
 --   "dragon"  what the dragon script (Drake All-in-One) has to find on the plot before it can start
 -- Facing up is a small part turned over: it sits at the top of its cell, and the side it holds on with is against the block over it. MEASURED in a picture
 -- of a plot filled that way by hand: 2.29 studs over the plot, and 2.28 by the game's block table.
--- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). FIRE: rocket engines for its breath. ASK: seconds
--- a question stays open.
-FIX.make = { PARTS = 5000, BONES = 52, FIRE = 7, ASK = 15 }
+-- PARTS, BONES: small parts and bones of the dragon (its script takes 4,346 small parts, its list says 5,000). ASK: seconds a question stays open.
+FIX.make = { PARTS = 5000, BONES = 52, ASK = 15 }
 do
 	local M, G = FIX.make, CFG.GRID
 	local UP = CFrame.new() -- the way the game's models stand
 	local OVER = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.yAxis) -- upside down
 	local STAND = CFrame.fromMatrix(Vector3.zero, Vector3.xAxis, -Vector3.zAxis) -- its own back side up, its own top to the front
 
-	-- How the dragon's blocks are set. The rope, the cylinders and the anchored block as in the video of the base. The engines only go on and off, and on
-	-- with 5: the dragon script calls them by that key, and on the game's standard W the flame would come with every step the dragon takes.
+	-- How the dragon's blocks are set. The rope, the cylinders and the anchored block as in the video of the base. The engine only goes on and off, and on
+	-- with 5: the dragon script calls it by that key, and on the game's standard W the flame would come with every step the dragon takes.
 	M.ROPE = { Thickness = 0.1, Speed = 80, Restitution = 0, Transparent = true, ["Events/Decrease Length/KeyBind"] = "B", ["Events/Increase Length/KeyBind"] = "N" }
 	M.BONE = { ["Size X"] = 0.04, ["Size Y"] = 0.04, ["Size Z"] = 0.04 }
 	M.ENGINE = { ["On/Off Only Mode"] = true, ["Events/Increase Power/KeyBind"] = "Five" }
 	M.ANCHOR = { Powered = true, Physics = false, ["Strong Physics"] = false, ["Fix Roblox Crash Temp"] = false, ["Bring Connected"] = false,
 		["Events/Anchor/KeyBind"] = "Six" }
 
-	-- The engine the fire comes from. The game no longer has the huge one. Of the ones of a single block the super rocket engine comes first: its flame sits on
-	-- a small invisible part of its own (as with the huge one), which the dragon script can take to the mouth without the rest of the engine.
-	function M.engine()
-		for _, name in ipairs({ "OPRocketEngine", "RocketEngine" }) do
-			if FIX.blockTypes()[name] and FIX.def(name) then return name end
-		end
-		return "RocketEngine"
-	end
+	-- One plate of every rope hangs in the dragon's body: it gets the color most of its bones have (white plates stick out of the wings).
+	M.DARK = { 0x262431, 0x262431 }
+	-- What the dragon script can make its fire with. The base has the huge one: in the game's menu that is the Rocket Engine in its third size.
+	M.FIRE = { HugeRocketEngine = true, LargeRocketEngine = true, OPRocketEngine = true, RocketEngine = true }
 
 	-- Both layouts are lists of { name, i, j, k = the cell it hangs on (0, 0, 0 = on the ground in the middle), turn, stage, set, cols }. `reach` is the
 	-- number of cells from the middle of the plot to its edge.
@@ -15684,8 +15689,9 @@ do
 	end
 
 	-- The dragon script takes the ropes and the cylinders as they stand and welds them somewhere else, without letting go of what they are attached to. So on
-	-- a strip along one side each of them stands on the ground with nothing beside it (the way the base in the video has it). The engines stay where they are,
-	-- only their flames go; each stands on a block with its nozzle up, so when they burn they push down and not away.
+	-- a strip along one side each of them stands on the ground with nothing beside it (the way the base in the video has it). The engine stays where it is,
+	-- only its flame goes; it stands on the ground with its nozzle up, so when it burns it pushes down and not away. (It is 3 x 3 cells wide and hangs on the
+	-- middle one of the second layer: in 4.9 it was wanted a layer deeper, where no block can go.)
 	-- The rest of the plot is for the small parts: facing up on the ground, a floor of blocks on them, and small parts on the floor. That is not enough, so
 	-- the farthest cells get a second floor the same way. Four pillars make it one piece with the first (or it would drop onto it when the plane comes out).
 	-- The seat, the anchored block and the motor hang in the air over the strip, one behind the other; the motor holds the anchored block with its plate.
@@ -15696,16 +15702,12 @@ do
 		end
 		for b = 1, M.BONES do -- (bone b is the cylinder with the color 0, 0, b)
 			local column, row = 2 * math.floor((b - 1) / 13), 2 * ((b - 1) % 13)
-			put("Rope", a + column, 0, a + row, OVER, 1, M.ROPE)
+			put("Rope", a + column, 0, a + row, OVER, 1, M.ROPE, M.DARK)
 			put("SmallCylinder", a + 1 + column, 0, a + 1 + row, UP, 1, M.BONE, { b })
 		end
 		local x = a + 3
 		put("Cylinder", x, 0, a + 29, UP, 1)
-		local engine = M.engine()
-		for n = 1, M.FIRE do
-			put("BlockStd", a + n, 0, a + 34, UP, 1)
-			put(engine, a + n, 1, a + 34, STAND, 2, M.ENGINE)
-		end
+		put("HugeRocketEngine", x, 1, a + 34, STAND, 1, M.ENGINE)
 		put(GAME.SEAT, x, 3, a + 40, UP, 1)
 		put("AnchoredBlockStd", x, 3, a + 41, UP, 1, M.ANCHOR)
 		put("MotorBlock", x, 3, a + 42, STAND, 1)
@@ -15760,29 +15762,38 @@ do
 	end
 
 	-- Compares it with what stands on your plot (`mine`, nil for an empty one). What has another block of yours in its cell is left out of the build.
-	-- Returns { there = how many of its blocks stand, out = how many were left out, others = how many blocks stand that are not part of it, strip = how
-	-- many of those are on the strip that has to be free for the dragon }.
+	-- Returns { there = how many of its blocks stand, out = how many were left out, others = how many blocks stand that are not part of it, way = how many of
+	-- those are in the dragon's way: they touch a rope or a cylinder, or take the place of a block on its strip }.
 	function M.fit(snap, zone, mine)
 		activeZone = zone -- (the map of the cells is made for it)
 		local S = mine and FIX.cellMap(mine) or nil
 		local seat = mine and mine:FindFirstChild(GAME.SEAT)
-		local r, keep, used = { there = 0, out = 0, others = 0, strip = 0 }, {}, {}
+		local r, keep, used, way = { there = 0, out = 0, others = 0, way = 0 }, {}, {}, {}
 		for _, rec in ipairs(snap.records) do
 			local def, at = FIX.def(rec.name), zone.CFrame * rec.rel
 			local cell = at.Position - at:VectorToWorldSpace(def.offset)
-			local same, other
+			local same, other, fire
+			local strip = snap.strip and rec.rel.Position.X / G < snap.strip + 0.5
+			local alone = strip and (rec.name == "Rope" or rec.name:find("Cylinder$") ~= nil)
 			for _, v in ipairs(S and def.voxels or {}) do
-				local i, j, k = FIX.cellAt(zone, cell + at:VectorToWorldSpace(v * G))
+				local spot = cell + at:VectorToWorldSpace(v * G)
+				local i, j, k = FIX.cellAt(zone, spot)
 				local e = S.cells[FIX.cellKey(i, j, k)]
 				if e and e.name == rec.name and (e.cf.Position - at.Position).Magnitude < CFG.POS_TOL then same = e elseif e then other = e end
+				fire = fire or e and M.FIRE[rec.name] and M.FIRE[e.name]
+				for _, d in ipairs(alone and DIRS or {}) do
+					local e2 = S.cells[FIX.cellKey(FIX.cellAt(zone, spot + d * G))]
+					if e2 then way[e2] = true end
+				end
 			end
 			if same then
 				r.there, used[same] = r.there + 1, true
 				keep[#keep + 1] = rec
-			elseif rec.name == GAME.SEAT and seat then
-				-- (the seat you have will do)
+			elseif rec.name == GAME.SEAT and seat or fire then
+				-- (the seat you have will do, and so will the engines that stand where this one goes)
 			elseif other then
 				r.out = r.out + 1
+				if strip then way[other] = true end
 			else
 				keep[#keep + 1] = rec
 			end
@@ -15790,7 +15801,7 @@ do
 		for _, e in ipairs(S and S.entries or {}) do
 			if not used[e] and not M.scaffold(snap, e.m, zone) then
 				r.others = r.others + 1
-				if snap.strip and zone.CFrame:PointToObjectSpace(e.center).X / G < snap.strip + 0.5 then r.strip = r.strip + 1 end
+				if way[e] then r.way = r.way + 1 end
 			end
 		end
 		snap.records, snap.count = keep, #keep
@@ -15868,8 +15879,9 @@ do
 		local snap, why = M.snap(kind, zone, n)
 		if not snap then return M.say(why, "bad") end
 		local fit = M.fit(snap, zone, myBuild())
-		if fit.strip > 0 then
-			return M.say("The dragon base needs an empty plot. The game's delete tool (key 2) has a button that clears it all.", "warn")
+		if fit.way > 0 then
+			return M.say(("The dragon's ropes, cylinders and engine need space of their own, and in it: %s of yours. Delete that (or clear the plot) and press again."):format(
+				plural(fit.way, "block")), "warn")
 		end
 		local key, asked = kind .. tostring(n), M.asked
 		M.asked = nil
@@ -16469,8 +16481,8 @@ function FIX.trollPanel()
 
 	-- the dragon
 	label(win, "Dragon base", X, 385, IN, 14.5, "semi")
-	label(win, ("What the dragon script needs: %s small parts, %d ropes, %d cylinders in their colors, %d rocket engines and the rest. Needs an empty plot, takes %s."):format(
-		FIX.commas(M.PARTS), M.BONES, M.BONES, M.FIRE, M.time("dragon")), X, 405, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
+	label(win, ("What the dragon script needs: %s small parts, %d ropes, %d cylinders in their colors, the huge rocket engine and the rest. Takes %s."):format(
+		FIX.commas(M.PARTS), M.BONES, M.BONES, M.time("dragon")), X, 405, IN, 12.5, "regular", C.haze, { TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
 		TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.fromOffset(IN, 50) })
 	press(button(win, "Build the base", X, 460, 138, 30, 13.5, "line"), function() M.start("dragon") end)
 	press(button(win, "Start dragon script", X + 146, 460, 142, 30, 13.5, "line"), function() M.dragonGo() end)
